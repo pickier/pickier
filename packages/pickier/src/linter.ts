@@ -2639,8 +2639,9 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
     const isVerbose = options.verbose !== undefined ? options.verbose : cfg.verbose
 
     if (reporter === 'json') {
+      const { scannedFiles: _scannedFiles, ...jsonCoverage } = coverage
       // eslint-disable-next-line no-console
-      console.log(JSON.stringify({ errors, warnings, issues: allIssues, coverage }, null, 2))
+      console.log(JSON.stringify({ errors, warnings, issues: allIssues, coverage: jsonCoverage }, null, 2))
     }
     else if (reporter === 'compact') {
       for (const i of allIssues) {
