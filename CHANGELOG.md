@@ -1,3 +1,13 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.1.96...v0.1.97)
+
+## 🐛 Bug Fixes
+
+- **lint**: omit scannedFiles list from JSON reporter coverage summary ([6cfd95e](https://github.com/pickier/pickier/commit/6cfd95e)) _(by Chris Breuer)_ ([#1418](https://github.com/pickier/pickier/issues/1418))
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.1.95...v0.1.96)
 
 ## ✨ Features
