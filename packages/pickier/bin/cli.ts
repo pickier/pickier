@@ -40,6 +40,7 @@ async function main() {
   let cache = false
   let cacheLocation: string | undefined
   let reporter: 'stylish' | 'json' | 'compact' | undefined
+  let noIgnore = false
   const globs: string[] = []
   // Anything the framework below answers itself - the version, the help - is
   // not a run, and must not be taken for a path to lint
@@ -71,6 +72,9 @@ async function main() {
     }
     else if (a === '--ignore-path') {
       i++ // skip value
+    }
+    else if (a === '--no-ignore') {
+      noIgnore = true
     }
     else if (a === '--cache') {
       cache = true
@@ -110,7 +114,7 @@ async function main() {
   // round-trip through auto mode's "default to fix" branch in runUnified.
   if (useFastPath && (mode === 'format' || mode === 'auto' || mode === 'lint') && globs.length > 0) {
     const { runUnified } = await import('../src/run.ts')
-    const code = await runUnified(globs, { mode: mode as 'format' | 'auto' | 'lint', check, write, verbose, config, ext, ...(cache && { cache }), ...(cacheLocation && { cacheLocation }), ...(reporter && { reporter }) })
+    const code = await runUnified(globs, { mode: mode as 'format' | 'auto' | 'lint', check, write, verbose, config, ext, ...(noIgnore && { noIgnore }), ...(cache && { cache }), ...(cacheLocation && { cacheLocation }), ...(reporter && { reporter }) })
     process.exit(code)
   }
 
@@ -126,7 +130,9 @@ async function main() {
   const normalizeActionArgs = (args: unknown[]): [string[], Record<string, unknown>] => {
     const [cmdGlobsRaw, optsRaw] = args
     const cmdGlobs = Array.isArray(cmdGlobsRaw) ? cmdGlobsRaw.filter((item): item is string => typeof item === 'string') : []
-    const opts = optsRaw && typeof optsRaw === 'object' ? optsRaw as Record<string, unknown> : {}
+    const opts = optsRaw && typeof optsRaw === 'object' ? { ...(optsRaw as Record<string, unknown>) } : {}
+    if (opts.noIgnore === true || opts.ignore === false)
+      opts.noIgnore = true
     return [cmdGlobs, opts]
   }
 
@@ -141,6 +147,7 @@ async function main() {
     .option('--reporter <name>', 'stylish|json|compact', { default: 'stylish' })
     .option('--config <path>', 'Path to pickier config')
     .option('--ignore-path <file>', 'Ignore file (like .gitignore)')
+    .option('--no-ignore', 'Bypass default and configured ignore patterns')
     .option('--ext <exts>', 'Comma-separated extensions')
     .option('--cache', 'Enable cache')
     .option('--cache-location <path>', 'Where the cache lives (default .pickiercache)')
@@ -179,6 +186,7 @@ async function main() {
     .option('--reporter <name>', 'stylish|json|compact', { default: 'stylish' })
     .option('--config <path>', 'Path to pickier config')
     .option('--ignore-path <file>', 'Ignore file (like .gitignore)')
+    .option('--no-ignore', 'Bypass default and configured ignore patterns')
     .option('--ext <exts>', 'Comma-separated extensions')
     .option('--cache', 'Enable cache')
     .option('--cache-location <path>', 'Where the cache lives (default .pickiercache)')
@@ -201,6 +209,7 @@ async function main() {
     .option('--check', 'Check without writing (CI-friendly)')
     .option('--config <path>', 'Path to pickier config')
     .option('--ignore-path <file>', 'Ignore file')
+    .option('--no-ignore', 'Bypass default and configured ignore patterns')
     .option('--ext <exts>', 'Comma-separated extensions')
     .option('--verbose', 'Verbose output')
     .example('pickier format . --write')
@@ -224,6 +233,7 @@ async function main() {
     .option('--check', 'Check without writing (format mode)')
     .option('--config <path>', 'Path to pickier config')
     .option('--ignore-path <file>', 'Ignore file (like .gitignore)')
+    .option('--no-ignore', 'Bypass default and configured ignore patterns')
     .option('--ext <exts>', 'Comma-separated extensions')
     .option('--cache', 'Enable cache (lint mode)')
     .option('--cache-location <path>', 'Where the cache lives (default .pickiercache)')

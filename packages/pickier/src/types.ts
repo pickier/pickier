@@ -135,6 +135,31 @@ export interface PickierPlugin {
 }
 
 // CLI option types (centralized)
+export interface LintScanCoverage {
+  /** Total candidate files discovered before ignore and extension filtering. */
+  discovered: number
+  /** Number of files actually scanned/linted. */
+  scanned: number
+  /** Number of candidate files excluded by ignore rules (excluding node_modules). */
+  ignored: number
+  /** Number of candidate files excluded by the node_modules guard. */
+  ignoredNodeModules: number
+  /** Number of candidate files excluded because their extension is not configured. */
+  wrongExtension: number
+  /** Absolute paths of explicitly requested targets excluded by ignore rules. */
+  ignoredExplicitTargets: string[]
+  /** Absolute paths of files actually scanned. */
+  scannedFiles: string[]
+}
+
+export interface LintRunResult {
+  exitCode: number
+  errors: number
+  warnings: number
+  issues: LintIssue[]
+  coverage: LintScanCoverage
+}
+
 export interface LintOptions {
   fix?: boolean
   dryRun?: boolean
@@ -142,6 +167,8 @@ export interface LintOptions {
   reporter?: 'stylish' | 'json' | 'compact'
   config?: string
   ignorePath?: string
+  /** Bypass default and configured ignore patterns (e.g. **\/*.test.ts) while keeping ALWAYS_IGNORES directory safety. */
+  noIgnore?: boolean
   ext?: string
   cache?: boolean
   /** Where the cache lives (default `.pickiercache` in the working directory). */
@@ -162,6 +189,8 @@ export interface FormatOptions {
   check?: boolean
   config?: string
   ignorePath?: string
+  /** Bypass default and configured ignore patterns while keeping ALWAYS_IGNORES directory safety. */
+  noIgnore?: boolean
   ext?: string
   verbose?: boolean
 }

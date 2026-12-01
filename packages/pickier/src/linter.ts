@@ -1,4 +1,4 @@
-import type { LintIssue, LintOptions, PickierConfig, PickierPlugin, RuleContext, RulesConfigMap } from './types'
+import type { LintIssue, LintOptions, LintRunResult, LintScanCoverage, PickierConfig, PickierPlugin, RuleContext, RulesConfigMap } from './types'
 import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { LazyLogger } from './logger'
@@ -11,7 +11,7 @@ import { isNativeFile, lintNative, lintNativeAsync, mergeIssues, nativePlan } fr
 import { lintInWorkers, workerThreadsFor } from './parallel'
 import { getLazyPlugins } from './plugins/lazy'
 import { computeLineStartsInTemplate } from './rules/general/_template-tracking'
-import { colors, createIgnoreMatcher, ENV, expandPatterns, glob, getRuleSetting, isCodeFile, loadConfigFromPath, MAX_FIXER_PASSES, resolveRuleSeverity, UNIVERSAL_IGNORES, withAlwaysIgnores } from './utils'
+import { ALWAYS_IGNORES, colors, createIgnoreMatcher, ENV, expandPatterns, glob, getRuleSetting, isCodeFile, loadConfigFromPath, MAX_FIXER_PASSES, resolveRuleSeverity, UNIVERSAL_IGNORES, withAlwaysIgnores } from './utils'
 
 // Loads @stacksjs/clarity on first use; see logger.ts
 const _logger = createLazyLogger('pickier:lint')
@@ -100,111 +100,200 @@ export function fixText(text: string, cfg: PickierConfig, filePath = 'untitled')
   return fixed
 }
 
-// Programmatic batch lint returning structured result, with optional cancellation
-export async function runLintProgrammatic(
+function computeLintExitCode(errors: number, warnings: number, options: LintOptions, cfg: PickierConfig): number {
+  const maxWarnings = options.maxWarnings ?? cfg.lint.maxWarnings
+  const failOnWarnings = ENV.FAIL_ON_WARNINGS
+  if (errors > 0)
+    return 1
+  if (failOnWarnings && warnings > 0)
+    return 1
+  if (maxWarnings >= 0 && warnings > maxWarnings)
+    return 1
+  return 0
+}
+
+function emptyCoverage(): LintScanCoverage {
+  return {
+    discovered: 0,
+    scanned: 0,
+    ignored: 0,
+    ignoredNodeModules: 0,
+    wrongExtension: 0,
+    ignoredExplicitTargets: [],
+    scannedFiles: [],
+  }
+}
+
+async function discoverAndFilterLintTargets(
   globs: string[],
+  cfg: PickierConfig,
   options: LintOptions,
   signal?: AbortSignal,
-): Promise<{ errors: number, warnings: number, issues: LintIssue[] }> {
-  trace('runLintProgrammatic:start', { globs, options })
-  const cfg = await loadConfigFromPath(options.config)
-  if (signal?.aborted)
-    throw new Error('AbortError')
-
+  enableDiagnostics = false,
+): Promise<{ files: string[], coverage: LintScanCoverage, entriesCount: number }> {
   const raw = globs.length ? globs : ['.']
-  const patterns = expandPatterns(raw)
   const extCsv = options.ext || cfg.lint.extensions.join(',')
   const extSet = new Set<string>(extCsv.split(',').map((s: string) => {
     const t = s.trim()
     return t.startsWith('.') ? t : `.${t}`
   }))
+  if (enableDiagnostics)
+    getLogger().info(`[pickier:diagnostics] File extensions: ${Array.from(extSet).join(', ')}`)
 
   const timeoutMs = ENV.TIMEOUT_MS
+  if (enableDiagnostics)
+    getLogger().info(`[pickier:diagnostics] Glob timeout: ${timeoutMs}ms`)
 
-  // Filter ignore patterns based on whether we're globbing inside or outside the project
-  const isGlobbingOutsideProject = patterns.some((p) => {
+  const explicitFiles: string[] = []
+  const explicitSet = new Set<string>()
+  const remainingRaw: string[] = []
+
+  for (const item of raw) {
+    if (!/[*?[\]{}()!]/.test(item)) {
+      try {
+        const abs = isAbsolute(item) ? item : resolve(process.cwd(), item)
+        const st = statSync(abs)
+        if (st.isFile()) {
+          if (!explicitSet.has(abs)) {
+            explicitSet.add(abs)
+            explicitFiles.push(abs)
+          }
+          continue
+        }
+      }
+      catch {
+        // Not an existing concrete file; fall through to pattern expansion.
+      }
+    }
+    remainingRaw.push(item)
+  }
+
+  const patterns = expandPatterns(remainingRaw)
+  trace('patterns', patterns)
+  if (enableDiagnostics && patterns.length > 0)
+    getLogger().info(`[pickier:diagnostics] Patterns to search: ${patterns.join(', ')}`)
+
+  const allExpandedForOutsideCheck = [...explicitFiles, ...patterns]
+  const isGlobbingOutsideProject = allExpandedForOutsideCheck.some((p) => {
     const base = p.replace(/\/?\*\*\/*\*\*$/, '')
     const absBase = isAbsolute(base) ? base : resolve(process.cwd(), base)
     const cwd = process.cwd()
     return absBase !== cwd && !absBase.startsWith(cwd + sep)
   })
 
-  const globIgnores = isGlobbingOutsideProject
-    ? withAlwaysIgnores(UNIVERSAL_IGNORES) // Use ALL universal ignores when outside project
-    : withAlwaysIgnores(cfg.ignores)
-  const ignoreMatcher = createIgnoreMatcher(globIgnores)
+  const noIgnore = options.noIgnore === true
+  const globIgnores = noIgnore
+    ? [...ALWAYS_IGNORES]
+    : isGlobbingOutsideProject
+      ? withAlwaysIgnores(UNIVERSAL_IGNORES)
+      : withAlwaysIgnores(cfg.ignores)
+  const ignoreMatcher = noIgnore
+    ? createIgnoreMatcher([])
+    : createIgnoreMatcher(globIgnores)
 
-  let entries: string[] = []
-  const nonGlobSingle = patterns.length === 1 && !/[*?[\]{}()!]/.test(patterns[0])
-  if (nonGlobSingle) {
-    try {
-      const st = statSync(patterns[0])
-      if (st.isFile()) {
-        const abs = isAbsolute(patterns[0]) ? patterns[0] : resolve(process.cwd(), patterns[0])
-        entries = [abs]
-      }
-    }
-    catch {}
+  if (enableDiagnostics) {
+    getLogger().info(`[pickier:diagnostics] Globbing outside project: ${isGlobbingOutsideProject}, noIgnore: ${noIgnore}, ignore patterns: ${globIgnores.length}`)
+    if (!noIgnore && isGlobbingOutsideProject)
+      getLogger().info(`[pickier:diagnostics] Using universal ignores: ${UNIVERSAL_IGNORES.slice(0, 5).join(', ')}... (${UNIVERSAL_IGNORES.length} total)`)
   }
 
-  const simpleDirPattern = patterns.length === 1 && /\*\*\/*\*$/.test(patterns[0])
-  if (!entries.length && simpleDirPattern) {
-    const base = patterns[0].replace(/\/?\*\*\/*\*\*$/, '')
-    const rootBase = isAbsolute(base) ? base : resolve(process.cwd(), base)
-    try {
-      const stack: string[] = [rootBase]
-      while (stack.length) {
-        if (signal?.aborted)
-          throw new Error('AbortError')
-        const dir = stack.pop()!
-        const items = readdirSync(dir)
-        for (const it of items) {
-          const full = join(dir, it)
-          const st = statSync(full)
-          if (ignoreMatcher(full))
-            continue
-          if (st.isDirectory())
-            stack.push(full)
-          else entries.push(full)
+  const entries: string[] = [...explicitFiles]
+  const seenEntries = new Set<string>(explicitFiles)
+
+  if (patterns.length > 0) {
+    let discovered: string[] = []
+    const simpleDirPattern = patterns.length === 1 && /\*\*\/*\*$/.test(patterns[0])
+    if (simpleDirPattern) {
+      const base = patterns[0].replace(/\/?\*\*\/*\*\*$/, '')
+      if (enableDiagnostics)
+        getLogger().info(`[pickier:diagnostics] Using fast directory scan for: ${base}`)
+      try {
+        const rootBase = isAbsolute(base) ? base : resolve(process.cwd(), base)
+        const stack: string[] = [rootBase]
+        let dirCount = 0
+        while (stack.length) {
+          if (signal?.aborted)
+            throw new Error('AbortError')
+          const dir = stack.pop()!
+          dirCount++
+          if (enableDiagnostics && dirCount % 100 === 0)
+            getLogger().info(`[pickier:diagnostics] Scanned ${dirCount} directories, ${discovered.length} files found so far...`)
+          const items = readdirSync(dir)
+          for (const it of items) {
+            const full = join(dir, it)
+            const st = statSync(full)
+            if (ignoreMatcher(full))
+              continue
+            if (st.isDirectory())
+              stack.push(full)
+            else
+              discovered.push(full)
+          }
         }
+        if (enableDiagnostics)
+          getLogger().info(`[pickier:diagnostics] Fast scan complete: ${dirCount} directories, ${discovered.length} total files`)
+      }
+      catch (e) {
+        if (e instanceof Error && e.message === 'AbortError')
+          throw e
+        if (enableDiagnostics)
+          getLogger().info(`[pickier:diagnostics] Fast scan failed: ${(e as any)?.message}, falling back to glob`)
+        discovered = await withTimeout(glob(patterns, {
+          dot: noIgnore,
+          ignore: globIgnores,
+          onlyFiles: true,
+          absolute: true,
+        }), timeoutMs, 'glob')
       }
     }
-    catch {
-      entries = await withTimeout(glob(patterns, {
-        dot: false,
+    else {
+      if (enableDiagnostics)
+        getLogger().info(`[pickier:diagnostics] Using glob with timeout ${timeoutMs}ms...`)
+      discovered = await withTimeout(glob(patterns, {
+        dot: noIgnore,
         ignore: globIgnores,
         onlyFiles: true,
         absolute: true,
       }), timeoutMs, 'glob')
+      if (enableDiagnostics)
+        getLogger().info(`[pickier:diagnostics] glob found ${discovered.length} files`)
     }
-  }
-  else if (!entries.length) {
-    entries = await withTimeout(glob(patterns, {
-      dot: false,
-      ignore: globIgnores,
-      onlyFiles: true,
-      absolute: true,
-    }), timeoutMs, 'glob')
+
+    for (const entry of discovered) {
+      if (!seenEntries.has(entry)) {
+        seenEntries.add(entry)
+        entries.push(entry)
+      }
+    }
   }
 
   if (signal?.aborted)
     throw new Error('AbortError')
-  // filter with trace counters
+
   let cntTotal = 0
   let cntIncluded = 0
   let cntNodeModules = 0
   let cntIgnored = 0
   let cntWrongExt = 0
   const files: string[] = []
+  const ignoredExplicitTargets: string[] = []
+
   for (const f of entries) {
     cntTotal++
+    if (enableDiagnostics && cntTotal % 1000 === 0)
+      getLogger().info(`[pickier:diagnostics] Filtering progress: ${cntTotal}/${entries.length} files checked, ${cntIncluded} included...`)
     const p = f.replace(/\\/g, '/')
+    const isExplicit = explicitSet.has(f)
     if (p.includes('/node_modules/')) {
       cntNodeModules++
+      if (isExplicit)
+        ignoredExplicitTargets.push(f)
       continue
     }
-    if (ignoreMatcher(f)) {
+    if (!(noIgnore && isExplicit) && ignoreMatcher(f)) {
       cntIgnored++
+      if (isExplicit)
+        ignoredExplicitTargets.push(f)
       continue
     }
     if (!isCodeFile(f, extSet)) {
@@ -214,7 +303,41 @@ export async function runLintProgrammatic(
     files.push(f)
     cntIncluded++
   }
-  trace('filter:programmatic', { total: cntTotal, included: cntIncluded, node_modules: cntNodeModules, ignored: cntIgnored, wrongExt: cntWrongExt })
+
+  return {
+    files,
+    entriesCount: entries.length,
+    coverage: {
+      discovered: cntTotal,
+      scanned: cntIncluded,
+      ignored: cntIgnored,
+      ignoredNodeModules: cntNodeModules,
+      wrongExtension: cntWrongExt,
+      ignoredExplicitTargets,
+      scannedFiles: [...files],
+    },
+  }
+}
+
+// Programmatic batch lint returning structured result, with optional cancellation
+export async function runLintProgrammatic(
+  globs: string[],
+  options: LintOptions,
+  signal?: AbortSignal,
+): Promise<LintRunResult> {
+  trace('runLintProgrammatic:start', { globs, options })
+  const cfg = await loadConfigFromPath(options.config)
+  if (signal?.aborted)
+    throw new Error('AbortError')
+
+  const { files, coverage } = await discoverAndFilterLintTargets(globs, cfg, options, signal, false)
+  trace('filter:programmatic', {
+    total: coverage.discovered,
+    included: coverage.scanned,
+    node_modules: coverage.ignoredNodeModules,
+    ignored: coverage.ignored,
+    wrongExt: coverage.wrongExtension,
+  })
 
   // OPTIMIZATION: Parallel file processing with a bounded worker queue. This
   // avoids allocating one pending Promise per file on very large projects.
@@ -290,7 +413,8 @@ export async function runLintProgrammatic(
 
   const errors = allIssues.filter(i => i.severity === 'error').length
   const warnings = allIssues.filter(i => i.severity === 'warning').length
-  return { errors, warnings, issues: allIssues }
+  const exitCode = computeLintExitCode(errors, warnings, options, cfg)
+  return { exitCode, errors, warnings, issues: allIssues, coverage }
 }
 
 // --- disable-next-line directives ---
@@ -2315,7 +2439,7 @@ async function lintRemainingRules(file: string, src: string, cfg: PickierConfig,
   return issues
 }
 
-export async function runLint(globs: string[], options: LintOptions): Promise<number> {
+export async function runLintResult(globs: string[], options: LintOptions): Promise<LintRunResult> {
   // Diagnostics and traces interleave with progress, so load the logger before
   // the first one rather than letting them queue.
   if (ENV.DIAGNOSTICS || ENV.TRACE)
@@ -2329,7 +2453,12 @@ export async function runLint(globs: string[], options: LintOptions): Promise<nu
   }
 }
 
-async function lintFiles(globs: string[], options: LintOptions): Promise<number> {
+export async function runLint(globs: string[], options: LintOptions): Promise<number> {
+  const result = await runLintResult(globs, options)
+  return result.exitCode
+}
+
+async function lintFiles(globs: string[], options: LintOptions): Promise<LintRunResult> {
   trace('runLint:start', { globs, options })
   const enableDiagnostics = ENV.DIAGNOSTICS
   if (enableDiagnostics)
@@ -2340,169 +2469,39 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<number>
     const cfg = await loadConfigFromPath(options.config)
     trace('config:loaded', { reporter: cfg.lint.reporter, ext: cfg.lint.extensions.join(',') })
 
-    const raw = globs.length ? globs : ['.']
-    const patterns = expandPatterns(raw)
-    trace('patterns', patterns)
+    const { files, coverage, entriesCount } = await discoverAndFilterLintTargets(globs, cfg, options, undefined, enableDiagnostics)
+
+    trace('globbed entries', entriesCount)
     if (enableDiagnostics)
-      getLogger().info(`[pickier:diagnostics] Patterns to search: ${patterns.join(', ')}`)
-    const extCsv = options.ext || cfg.lint.extensions.join(',')
-    const extSet = new Set<string>(extCsv.split(',').map((s: string) => {
-      const t = s.trim()
-      return t.startsWith('.') ? t : `.${t}`
-    }))
-    if (enableDiagnostics)
-      getLogger().info(`[pickier:diagnostics] File extensions: ${Array.from(extSet).join(', ')}`)
-
-    const timeoutMs = ENV.TIMEOUT_MS
-    if (enableDiagnostics)
-      getLogger().info(`[pickier:diagnostics] Glob timeout: ${timeoutMs}ms`)
-
-    // Filter ignore patterns based on whether we're globbing inside or outside the project
-    // Universal ignores (like **/node_modules/**, **/dist/**) always apply
-    // Project-specific ignores (like **/*.test.ts, docs/**) only apply within the project
-    const isGlobbingOutsideProject = patterns.some((p) => {
-      const base = p.replace(/\/?\*\*\/*\*\*$/, '')
-      const absBase = isAbsolute(base) ? base : resolve(process.cwd(), base)
-      const cwd = process.cwd()
-      return absBase !== cwd && !absBase.startsWith(cwd + sep)
-    })
-
-    const globIgnores = isGlobbingOutsideProject
-      ? withAlwaysIgnores(UNIVERSAL_IGNORES) // Use ALL universal ignores when outside project
-      : withAlwaysIgnores(cfg.ignores)
-    const ignoreMatcher = createIgnoreMatcher(globIgnores)
-    if (enableDiagnostics) {
-      getLogger().info(`[pickier:diagnostics] Globbing outside project: ${isGlobbingOutsideProject}, ignore patterns: ${globIgnores.length}`)
-      if (isGlobbingOutsideProject)
-        getLogger().info(`[pickier:diagnostics] Using universal ignores: ${UNIVERSAL_IGNORES.slice(0, 5).join(', ')}... (${UNIVERSAL_IGNORES.length} total)`)
-    }
-
-    // Fallbacks to avoid globby hangs: handle explicit file paths and simple directory scans
-    let entries: string[] = []
-    // Fast path: if a single concrete file (no glob magic) is provided, just use it directly
-    const nonGlobSingle = patterns.length === 1 && !/[*?[\]{}()!]/.test(patterns[0])
-    if (enableDiagnostics)
-      getLogger().info(`[pickier:diagnostics] Starting file discovery... (nonGlobSingle: ${nonGlobSingle})`)
-    if (nonGlobSingle) {
-      try {
-        const st = statSync(patterns[0])
-        if (st.isFile()) {
-          const abs = isAbsolute(patterns[0]) ? patterns[0] : resolve(process.cwd(), patterns[0])
-          entries = [abs]
-        }
-      }
-      catch {
-        // fall through to other strategies
-      }
-    }
-
-    const simpleDirPattern = patterns.length === 1 && /\*\*\/*\*$/.test(patterns[0])
-    if (!entries.length && simpleDirPattern) {
-      const base = patterns[0].replace(/\/?\*\*\/*\*\*$/, '')
-      if (enableDiagnostics)
-        getLogger().info(`[pickier:diagnostics] Using fast directory scan for: ${base}`)
-      try {
-        const rootBase = isAbsolute(base) ? base : resolve(process.cwd(), base)
-        const stack: string[] = [rootBase]
-        let dirCount = 0
-        while (stack.length) {
-          const dir = stack.pop()!
-          dirCount++
-          if (enableDiagnostics && dirCount % 100 === 0)
-            getLogger().info(`[pickier:diagnostics] Scanned ${dirCount} directories, ${entries.length} files found so far...`)
-          const items = readdirSync(dir)
-          for (const it of items) {
-            const full = join(dir, it)
-            const st = statSync(full)
-            if (ignoreMatcher(full))
-              continue
-            if (st.isDirectory())
-              stack.push(full)
-            else
-              entries.push(full)
-          }
-        }
-        if (enableDiagnostics)
-          getLogger().info(`[pickier:diagnostics] Fast scan complete: ${dirCount} directories, ${entries.length} total files`)
-      }
-      catch (e) {
-        if (enableDiagnostics)
-          getLogger().info(`[pickier:diagnostics] Fast scan failed: ${(e as any)?.message}, falling back to glob`)
-        entries = await withTimeout(glob(patterns, {
-          dot: false,
-          ignore: globIgnores,
-          onlyFiles: true,
-          absolute: true,
-        }), timeoutMs, 'glob')
-      }
-    }
-    else if (!entries.length) {
-      if (enableDiagnostics)
-        getLogger().info(`[pickier:diagnostics] Using glob with timeout ${timeoutMs}ms...`)
-      entries = await withTimeout(glob(patterns, {
-        dot: false,
-        ignore: globIgnores,
-        onlyFiles: true,
-        absolute: true,
-      }), timeoutMs, 'glob')
-      if (enableDiagnostics)
-        getLogger().info(`[pickier:diagnostics] glob found ${entries.length} files`)
-    }
-
-    trace('globbed entries', entries.length)
-    if (enableDiagnostics)
-      getLogger().info(`[pickier:diagnostics] File discovery complete: ${entries.length} files found`)
+      getLogger().info(`[pickier:diagnostics] File discovery complete: ${entriesCount} files found`)
 
     // Safety check: warn if file count is suspiciously high
-    if (entries.length > 10000) {
-      getLogger().warn(`[pickier:warn] Found ${entries.length} files. This seems unusually high and may cause memory issues.`)
+    if (entriesCount > 10000) {
+      getLogger().warn(`[pickier:warn] Found ${entriesCount} files. This seems unusually high and may cause memory issues.`)
       getLogger().warn(`[pickier:warn] Consider checking your ignore patterns or being more specific with your glob pattern.`)
       getLogger().warn(`[pickier:warn] Common culprits: node_modules, build directories, cache folders, or vendor dependencies.`)
-      if (entries.length > 100000) {
-        getLogger().error(`[pickier:error] File count exceeds 100,000 (${entries.length}). This will likely cause out-of-memory errors.`)
+      if (entriesCount > 100000) {
+        getLogger().error(`[pickier:error] File count exceeds 100,000 (${entriesCount}). This will likely cause out-of-memory errors.`)
         getLogger().error(`[pickier:error] Aborting to prevent crash. Please refine your glob pattern or ignore patterns.`)
-        return 1
+        return { exitCode: 1, errors: 0, warnings: 0, issues: [], coverage }
       }
     }
 
-    // filter with trace counters
-    if (enableDiagnostics)
-      getLogger().info(`[pickier:diagnostics] Filtering ${entries.length} files by extension and ignore patterns...`)
-    let cntTotal = 0
-    let cntIncluded = 0
-    let cntNodeModules = 0
-    let cntIgnored = 0
-    let cntWrongExt = 0
-    const files: string[] = []
-    for (const f of entries) {
-      cntTotal++
-      if (enableDiagnostics && cntTotal % 1000 === 0)
-        getLogger().info(`[pickier:diagnostics] Filtering progress: ${cntTotal}/${entries.length} files checked, ${cntIncluded} included...`)
-      const p = f.replace(/\\/g, '/')
-      if (p.includes('/node_modules/')) {
-        cntNodeModules++
-        continue
-      }
-      if (ignoreMatcher(f)) {
-        cntIgnored++
-        continue
-      }
-      if (!isCodeFile(f, extSet)) {
-        cntWrongExt++
-        continue
-      }
-      files.push(f)
-      cntIncluded++
-    }
-    trace('filter:cli', { total: cntTotal, included: cntIncluded, node_modules: cntNodeModules, ignored: cntIgnored, wrongExt: cntWrongExt })
+    trace('filter:cli', {
+      total: coverage.discovered,
+      included: coverage.scanned,
+      node_modules: coverage.ignoredNodeModules,
+      ignored: coverage.ignored,
+      wrongExt: coverage.wrongExtension,
+    })
     trace('filtered files', files.length)
     if (enableDiagnostics) {
       getLogger().info(`[pickier:diagnostics] Filtering complete:`)
-      getLogger().info(`[pickier:diagnostics]   Total files found: ${cntTotal}`)
-      getLogger().info(`[pickier:diagnostics]   Files to lint: ${cntIncluded}`)
-      getLogger().info(`[pickier:diagnostics]   Excluded (node_modules): ${cntNodeModules}`)
-      getLogger().info(`[pickier:diagnostics]   Excluded (ignored): ${cntIgnored}`)
-      getLogger().info(`[pickier:diagnostics]   Excluded (wrong extension): ${cntWrongExt}`)
+      getLogger().info(`[pickier:diagnostics]   Total files found: ${coverage.discovered}`)
+      getLogger().info(`[pickier:diagnostics]   Files to lint: ${coverage.scanned}`)
+      getLogger().info(`[pickier:diagnostics]   Excluded (node_modules): ${coverage.ignoredNodeModules}`)
+      getLogger().info(`[pickier:diagnostics]   Excluded (ignored): ${coverage.ignored}`)
+      getLogger().info(`[pickier:diagnostics]   Excluded (wrong extension): ${coverage.wrongExtension}`)
     }
 
     // Safety check after filtering
@@ -2512,7 +2511,7 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<number>
         getLogger().error(`[pickier:error] ${files.length} files to lint exceeds safe limit (50,000). This will likely cause out-of-memory errors.`)
         getLogger().error(`[pickier:error] Aborting to prevent crash. Please be more specific with your glob pattern.`)
         getLogger().error(`[pickier:error] Example: Instead of '../stx', try '../stx/src' or '../stx/packages/core'`)
-        return 1
+        return { exitCode: 1, errors: 0, warnings: 0, issues: [], coverage }
       }
     }
 
@@ -2641,7 +2640,7 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<number>
 
     if (reporter === 'json') {
       // eslint-disable-next-line no-console
-      console.log(JSON.stringify({ errors, warnings, issues: allIssues }, null, 2))
+      console.log(JSON.stringify({ errors, warnings, issues: allIssues, coverage }, null, 2))
     }
     else if (reporter === 'compact') {
       for (const i of allIssues) {
@@ -2693,31 +2692,23 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<number>
     }
 
     // Don't print summary for JSON reporter (would invalidate JSON output)
+    if (reporter !== 'json' && coverage.ignoredExplicitTargets.length > 0) {
+      const ignoredList = coverage.ignoredExplicitTargets.map(target => relative(process.cwd(), target) || target).join(', ')
+      // eslint-disable-next-line no-console
+      console.log(colors.yellow(`Ignored explicit target(s) excluded by ignore rules: ${ignoredList} (pass --no-ignore to lint them).`))
+    }
     if (isVerbose && reporter !== 'json') {
       // eslint-disable-next-line no-console
       console.log(colors.gray(`Scanned ${files.length} files, found ${errors} errors and ${warnings} warnings.`))
     }
 
-    const maxWarnings = options.maxWarnings ?? cfg.lint.maxWarnings
-    const failOnWarnings = ENV.FAIL_ON_WARNINGS
-    if (errors > 0) {
-      trace('runLint:end', 1)
-      return 1
-    }
-    if (failOnWarnings && warnings > 0) {
-      trace('runLint:end', 1)
-      return 1
-    }
-    if (maxWarnings >= 0 && warnings > maxWarnings) {
-      trace('runLint:end', 1)
-      return 1
-    }
-    trace('runLint:end', 0)
-    return 0
+    const exitCode = computeLintExitCode(errors, warnings, options, cfg)
+    trace('runLint:end', exitCode)
+    return { exitCode, errors, warnings, issues: allIssues, coverage }
   }
   catch (e: any) {
     getLogger().error('[pickier:error] runLint failed:', e?.message || e)
     trace('runLint:exception', e)
-    return 1
+    return { exitCode: 1, errors: 0, warnings: 0, issues: [], coverage: emptyCoverage() }
   }
 }
