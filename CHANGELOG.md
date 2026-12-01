@@ -1,3 +1,13 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.1.95...v0.1.96)
+
+## ✨ Features
+
+- **lint**: expose explicit ignore control and structured scan coverage ([aae5108](https://github.com/pickier/pickier/commit/aae5108)) _(by Chris Breuer)_ ([#1418](https://github.com/pickier/pickier/issues/1418), [stacksjs/stacks#3292](https://github.com/stacksjs/stacks/issues/3292))
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.1.94...v0.1.95)
 
 ## 🐛 Bug Fixes
