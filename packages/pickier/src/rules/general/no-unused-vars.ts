@@ -765,10 +765,16 @@ export const noUnusedVarsRule: RuleModule = {
               else if (c === '`') {
                 bodyInStr = 'template'
               }
-              else if (c === '<') {
+              // A generic's brackets can only be open outside braces: inside
+              // one, `<` and `>` are an object type's own generics (balanced
+              // within it) or the body's shifts and comparisons. Counting the
+              // body's `n << 1` left two angles open, so the line's real body
+              // read as an unfinished return type, the body was never found,
+              // and every parameter looked unused.
+              else if (c === '<' && bodyBraceDepth === 0) {
                 bodyAngleDepth++
               }
-              else if (c === '>') {
+              else if (c === '>' && bodyBraceDepth === 0) {
                 bodyAngleDepth = Math.max(0, bodyAngleDepth - 1)
               }
               else if (c === '{') {
