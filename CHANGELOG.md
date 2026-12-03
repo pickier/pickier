@@ -1,3 +1,13 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.1.97...v0.1.98)
+
+## 🐛 Bug Fixes
+
+- **no-unused-vars**: read a one-line body that shifts or compares ([4a57409](https://github.com/pickier/pickier/commit/4a57409)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.1.96...v0.1.97)
 
 ## 🐛 Bug Fixes
