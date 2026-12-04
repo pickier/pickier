@@ -1,3 +1,13 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.1.98...v0.1.99)
+
+## 🐛 Bug Fixes
+
+- **prefer-const**: a later declarator on the same line can reassign an earlier one ([3478ed9](https://github.com/pickier/pickier/commit/3478ed9)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.1.97...v0.1.98)
 
 ## 🐛 Bug Fixes
