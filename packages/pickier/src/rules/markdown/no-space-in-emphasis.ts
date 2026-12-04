@@ -1,16 +1,48 @@
 import type { LintIssue, RuleModule } from '../../types'
-import { getCodeBlockLines, replaceOutsideInlineCode } from './_fence-tracking'
+import { getCodeBlockLines, maskInlineCode } from './_fence-tracking'
 
-// Spaces just inside a *genuine* emphasis span. The leading `(?<![A-Za-z0-9])`
-// / trailing `(?![A-Za-z0-9])` flanking guards keep the closing `**` of one
-// span and the opening `**` of the next from being mistaken for a single span
-// with "interior" spaces — e.g. `**caddy** and **nginx**` must stay untouched.
-const EMPHASIS_SPACE_PATTERNS = [
-  /(?<![A-Za-z0-9])\*\*\s+[^*]+?\*\*(?![A-Za-z0-9])/g, // ** text **  (space after opening)
-  /(?<![A-Za-z0-9])\*\*[^*]+?\s+\*\*(?![A-Za-z0-9])/g, // **text **   (space before closing)
-  /(?<![A-Za-z0-9])__\s+[^_]+?__(?![A-Za-z0-9])/g, //     __ text __  (space after opening)
-  /(?<![A-Za-z0-9])__[^_]+?\s+__(?![A-Za-z0-9])/g, //     __text __   (space before closing)
-]
+/**
+ * The `**` and `__` emphasis spans of a line, as [opening, closing] marker
+ * offsets, with code spans left out.
+ *
+ * Markers pair in the order they appear, as markdownlint's MD037 reads them:
+ * the first `**` opens, the second closes, the third opens again. Matching
+ * each span with a pattern instead let the closing marker of one span and the
+ * opening marker of the next read as a span of their own whenever the first
+ * closed after punctuation: in `**M (recommended)** | ... | **$119**` the text
+ * between `)**` and `**$` was flagged as emphasis with spaces inside.
+ *
+ * Only runs of exactly two characters count (a `***` run is ambiguous without
+ * a full parser), an escaped marker is text, and `__` between two word
+ * characters is part of a name (`snake__case`), not emphasis.
+ */
+export function emphasisSpans(line: string): Array<[number, number]> {
+  const masked = maskInlineCode(line)
+  const spans: Array<[number, number]> = []
+  for (const char of ['*', '_']) {
+    const open: number[] = []
+    const run = char === '*' ? /\*+/g : /_+/g
+    for (const match of masked.matchAll(run)) {
+      const at = match.index!
+      if (match[0].length !== 2 || line[at - 1] === '\\')
+        continue
+      if (char === '_' && /\w/.test(masked[at - 1] ?? '') && /\w/.test(masked[at + 2] ?? ''))
+        continue
+      open.push(at)
+    }
+    for (let i = 0; i + 1 < open.length; i += 2)
+      spans.push([open[i]!, open[i + 1]!])
+  }
+  return spans.sort((a, b) => a[0] - b[0])
+}
+
+/** Spans whose text starts or ends with whitespace (and has some text). */
+function spacedSpans(line: string): Array<[number, number]> {
+  return emphasisSpans(line).filter(([from, to]) => {
+    const inner = line.slice(from + 2, to)
+    return inner.trim() !== '' && /^\s|\s$/.test(inner)
+  })
+}
 
 /**
  * MD037 - Spaces inside emphasis markers
@@ -31,22 +63,15 @@ export const noSpaceInEmphasisRule: RuleModule = {
       if (codeLines.has(i))
         continue
 
-      // Strip inline code spans to avoid false positives (use non-whitespace placeholder)
-      const stripped = line.replace(/`[^`]+`/g, m => '\x01'.repeat(m.length))
-
-      // Match complete paired emphasis with spaces just inside the markers
-      // Only checks ** and __ (single * and _ are too ambiguous without a full parser)
-      for (const pattern of EMPHASIS_SPACE_PATTERNS) {
-        for (const match of stripped.matchAll(pattern)) {
-          issues.push({
-            filePath: ctx.filePath,
-            line: i + 1,
-            column: match.index! + 1,
-            ruleId: 'markdown/no-space-in-emphasis',
-            message: 'Spaces inside emphasis markers',
-            severity: 'error',
-          })
-        }
+      for (const [from] of spacedSpans(line)) {
+        issues.push({
+          filePath: ctx.filePath,
+          line: i + 1,
+          column: from + 1,
+          ruleId: 'markdown/no-space-in-emphasis',
+          message: 'Spaces inside emphasis markers',
+          severity: 'error',
+        })
       }
     }
 
@@ -64,19 +89,10 @@ export const noSpaceInEmphasisRule: RuleModule = {
         continue
       }
 
-      // Rewrite only outside inline code spans, with the same flanking guards
-      // as the checker so adjacent emphasis spans (`**a** and **b**`) and
-      // markers inside `` `code` `` are left alone.
-      const fixed = replaceOutsideInlineCode(line, (seg) => {
-        let s = seg
-        // Fix spaces inside ** emphasis
-        s = s.replace(/(?<![A-Za-z0-9])(\*\*)\s+([^*]+?)\*\*(?![A-Za-z0-9])/g, '$1$2**')
-        s = s.replace(/(?<![A-Za-z0-9])(\*\*)([^*]+?)\s+\*\*(?![A-Za-z0-9])/g, '$1$2**')
-        // Fix spaces inside __ emphasis
-        s = s.replace(/(?<![A-Za-z0-9])(__)\s+([^_]+?)__(?![A-Za-z0-9])/g, '$1$2__')
-        s = s.replace(/(?<![A-Za-z0-9])(__)([^_]+?)\s+__(?![A-Za-z0-9])/g, '$1$2__')
-        return s
-      })
+      // Trim inside each spaced span, last first so earlier offsets hold.
+      let fixed = line
+      for (const [from, to] of spacedSpans(line).reverse())
+        fixed = `${fixed.slice(0, from + 2)}${fixed.slice(from + 2, to).trim()}${fixed.slice(to)}`
       result.push(fixed)
     }
 

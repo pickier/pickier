@@ -38,6 +38,28 @@ describe('MD037 - no-space-in-emphasis', () => {
     expect(noSpaceInEmphasisRule.check(doc, md)).toHaveLength(0)
     expect(noSpaceInEmphasisRule.fix!(doc, md)).toBe(doc)
   })
+
+  it('pairs markers in order, so text between two spans is never a span', async () => {
+    const { noSpaceInEmphasisRule } = await import('../../../src/rules/markdown/no-space-in-emphasis')
+    const md = { filePath: 'a.md', config: {} as any }
+    const clean = [
+      '| **M (recommended)** | `m7g.xlarge` | **$119.14** | Launch set **plus every country** |',
+      'Use **caddy (v2)** or **nginx**.',
+      'A **bold** word, `** not emphasis **` in code, and \\** escaped **.',
+      'Python names like snake__case__ stay, and **`code`** is fine.',
+      '***both*** is left alone.',
+    ].join('\n')
+    expect(noSpaceInEmphasisRule.check(clean, md)).toEqual([])
+    expect(noSpaceInEmphasisRule.fix!(clean, md)).toBe(clean)
+  })
+
+  it('flags and trims spaces inside a span, keeping the spans around it', async () => {
+    const { noSpaceInEmphasisRule } = await import('../../../src/rules/markdown/no-space-in-emphasis')
+    const md = { filePath: 'a.md', config: {} as any }
+    const doc = '**ok (x)** then ** spaced ** and __ under__ and **fine**'
+    expect(noSpaceInEmphasisRule.check(doc, md).map(issue => issue.column)).toEqual([17, 34])
+    expect(noSpaceInEmphasisRule.fix!(doc, md)).toBe('**ok (x)** then **spaced** and __under__ and **fine**')
+  })
 })
 
 describe('MD038 - no-space-in-code', () => {
