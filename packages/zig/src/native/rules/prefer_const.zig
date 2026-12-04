@@ -210,7 +210,12 @@ fn parseParts(a: Allocator, body: []const u8) !?[]const Part {
         var n: usize = 1;
         while (n < part.len and text.isIdentByte(part[n])) n += 1;
         const eq = std.mem.indexOfScalar(u8, part, '=') orelse return null;
-        try parts.append(a, .{ .name = part[0..n], .init = part[eq + 1 ..] });
+        // The initializer runs to the end of the line, later declarators
+        // included: `let map = {}, blocks = {}; try { map = f() } catch {}`
+        // reassigns `map` in the next part, and the whole-text search skips
+        // the declaration line.
+        const offset = @intFromPtr(part.ptr) - @intFromPtr(after.ptr);
+        try parts.append(a, .{ .name = part[0..n], .init = after[offset + eq + 1 ..] });
     }
     return parts.items;
 }
@@ -695,4 +700,14 @@ test "declBody" {
     try std.testing.expect(declBody("letx = 1") == null);
     try std.testing.expect(declBody("let x\r= 1") == null);
     try std.testing.expectEqualStrings("x = 1", declBody("let x = 1\r").?);
+}
+
+test "an initializer runs on through the later declarators of its line" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const parts = (try parseParts(arena.allocator(), "map = {}, blocks = {}; try { map = f() } catch {}")).?;
+    try std.testing.expectEqual(@as(usize, 2), parts.len);
+    try std.testing.expectEqualStrings("map", parts[0].name);
+    try std.testing.expect(std.mem.indexOf(u8, parts[0].init, "map = f()") != null);
+    try std.testing.expectEqualStrings("blocks", parts[1].name);
 }

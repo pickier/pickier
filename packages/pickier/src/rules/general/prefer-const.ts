@@ -176,7 +176,7 @@ function analyzeLetDecl(line: string, text: string): Array<{ name: string, fixab
   }
   const parts = splitTopLevel(after, ',')
   const result: Array<{ name: string, fixable: boolean }> = []
-  for (const partRaw of parts) {
+  for (const [partIndex, partRaw] of parts.entries()) {
     const part = partRaw.trim()
     if (!part)
       continue
@@ -209,8 +209,13 @@ function analyzeLetDecl(line: string, text: string): Array<{ name: string, fixab
     // `let x = {}; try { x = f() } catch {}` is one line, so searching only
     // the following lines called it never reassigned — and const-ifying it
     // produced code that throws on the assignment.
+    // The declarators after this one are on the same line too:
+    // `let map = {}, blocks = {}; try { map = f() } catch {}` splits into
+    // `map = {}` and `blocks = {}; try { map = f() } catch {}`, so the
+    // reassignment of `map` sits in the next part. The whole-file search below
+    // skips the declaration line, so it would never see it either.
     const initializerEnd = part.indexOf('=')
-    const afterInitializer = initializerEnd >= 0 ? part.slice(initializerEnd + 1) : ''
+    const afterInitializer = [initializerEnd >= 0 ? part.slice(initializerEnd + 1) : '', ...parts.slice(partIndex + 1)].join(',')
 
     // The name is fixable only if every check below comes up empty, and each
     // is a pure test, so the first one that finds a reassignment settles it.
