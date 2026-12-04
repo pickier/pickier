@@ -861,10 +861,27 @@ export const noUnusedVarsRule: RuleModule = {
                 // them out from under the code that used them.
                 continue
               }
-              // No brace pair in progress, find the first '{' (common case: no return type annotation)
+              // No brace pair in progress, find the first '{' (common case: no
+              // return type annotation) outside a string. This pass keeps its
+              // own string state: `bodyInStr` describes the end of the line,
+              // so the `{` of a template literal type's `${...}` - as in
+              // `): `team:${string}` {` - read as the body, which then ended
+              // at its `}` and left every parameter looking unused.
+              let fallbackInStr: '\'' | '"' | '`' | null = null
               for (let i = searchStart; i < lineToProcess.length; i++) {
                 const c = lineToProcess[i]
-                if (c === '{' && !bodyInStr) {
+                if (fallbackInStr) {
+                  if (c === '\\')
+                    i++
+                  else if (c === fallbackInStr)
+                    fallbackInStr = null
+                  continue
+                }
+                if (c === '\'' || c === '"' || c === '`') {
+                  fallbackInStr = c
+                  continue
+                }
+                if (c === '{') {
                   foundIdx = i
                   break
                 }

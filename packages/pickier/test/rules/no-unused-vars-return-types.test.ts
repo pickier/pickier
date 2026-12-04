@@ -65,6 +65,28 @@ describe('no-unused-vars and brace-carrying return types', () => {
     expect(await lint(UNION_RETURN)).toBe(0)
   })
 
+  it('finds the body after a template literal return type, whose `${}` is not the body', async () => {
+    const source = [
+      'export function teamCan(permission: string): `team:${string}` {',
+      '  return `team:${permission}`',
+      '}',
+      '',
+    ].join('\n')
+
+    expect(await lint(source)).toBe(0)
+  })
+
+  it('still reports an unused parameter after a template literal return type', async () => {
+    const source = [
+      'export function teamCan(permission: string): `team:${string}` {',
+      '  return \'team:all\'',
+      '}',
+      '',
+    ].join('\n')
+
+    expect(await lint(source)).toBe(1)
+  })
+
   it('still finds the body after a single object return type', async () => {
     const source = [
       'export function one(raw: unknown): { value: string } {',

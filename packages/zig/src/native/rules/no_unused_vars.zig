@@ -770,9 +770,30 @@ const Checker = struct {
                     // An unclosed `<` means the return type is still open
                     if (body_angle_depth > 0) continue;
                     if (body_brace_depth > 0 and isTypeContinuation(last_non_ws)) continue;
-                    // The first `{` on the line
+                    // The first `{` on the line outside a string. This scan
+                    // keeps its own string state: `body_in_str` describes the
+                    // end of the line, so the `{` of a template literal type's
+                    // `${...}` (`): `team:${string}` {`) read as the body.
                     if (body_in_str == .none) {
-                        if (js.indexOfScalarFrom(ltp, search_start, '{')) |b| found = b;
+                        var quote: u16 = 0;
+                        var b = search_start;
+                        while (b < ltp.len) : (b += 1) {
+                            const ch = ltp[b];
+                            if (quote != 0) {
+                                if (ch == '\\') {
+                                    b += 1;
+                                } else if (ch == quote) quote = 0;
+                                continue;
+                            }
+                            if (ch == '\'' or ch == '"' or ch == '`') {
+                                quote = ch;
+                                continue;
+                            }
+                            if (ch == '{') {
+                                found = b;
+                                break;
+                            }
+                        }
                     }
                 }
                 const f = found orelse continue;
