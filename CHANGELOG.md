@@ -1,3 +1,13 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.1.99...v0.1.100)
+
+## 🐛 Bug Fixes
+
+- **markdown**: pair emphasis markers in order in no-space-in-emphasis ([b6c1b45](https://github.com/pickier/pickier/commit/b6c1b45)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.1.98...v0.1.99)
 
 ## 🐛 Bug Fixes
