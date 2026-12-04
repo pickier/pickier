@@ -1,3 +1,13 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.1.100...v0.1.101)
+
+## 🐛 Bug Fixes
+
+- **no-unused-vars**: find the body after a template literal return type ([84948ca](https://github.com/pickier/pickier/commit/84948ca)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.1.99...v0.1.100)
 
 ## 🐛 Bug Fixes
