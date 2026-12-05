@@ -39,15 +39,13 @@ describe('CLI argv fast-path parsing', () => {
     expect(cliSrc).toContain('verbose = true')
   })
 
-  it('breaks to full CLI for lint-only flags', () => {
-    // These flags require the full CLI framework
+  it('handles lint flags directly in the fast path', () => {
     expect(cliSrc).toContain("a === '--fix'")
     expect(cliSrc).toContain("a === '--dry-run'")
+    expect(cliSrc).toContain("a === '--fix-dry-run'")
     expect(cliSrc).toContain("a === '--reporter'")
     expect(cliSrc).toContain("a === '--max-warnings'")
     expect(cliSrc).toContain("a === '--cache'")
-    // Should clear globs to trigger full CLI fallthrough
-    expect(cliSrc).toContain('globs.length = 0')
   })
 
   it('skips --ext and --ignore-path values', () => {

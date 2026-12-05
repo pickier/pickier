@@ -93,4 +93,60 @@ describe('NO_COLOR, --no-color, and --output-file (-o)', () => {
     expect(sarif.version).toBe('2.1.0')
     expect(sarif.runs[0].results.length).toBeGreaterThanOrEqual(1)
   })
+
+  it('handles --fix-dry-run, --max-warnings, and --flag=value in the fast path', () => {
+    const fixablePath = join(dir, 'src', 'fixable.ts')
+    const original = 'const msg = "hello"\nconsole.log(msg)\n'
+    writeFileSync(fixablePath, original)
+
+    // --fix-dry-run simulates fixes without writing to disk
+    const rDry = Bun.spawnSync(['bun', CLI, 'src/fixable.ts', '--fix-dry-run', '--reporter=json'], {
+      cwd: dir,
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: { ...process.env, PICKIER_NO_AUTO_CONFIG: '1' },
+    })
+    expect(readFileSync(fixablePath, 'utf8')).toBe(original)
+    const dryJson = JSON.parse(rDry.stdout.toString())
+    expect(typeof dryJson.errors).toBe('number')
+
+    // --max-warnings=0 fails with exit 1 when warnings exist
+    const warnOnlyPath = join(dir, 'src', 'warn-only.ts')
+    writeFileSync(warnOnlyPath, 'export function greet(): void {\n  console.log(\'hi\')\n}\n')
+    const rWarnFail = Bun.spawnSync(['bun', CLI, 'src/warn-only.ts', '--max-warnings=0', '--reporter=json'], {
+      cwd: dir,
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: { ...process.env, PICKIER_NO_AUTO_CONFIG: '1' },
+    })
+    expect(rWarnFail.exitCode).toBe(1)
+
+    const rWarnPass = Bun.spawnSync(['bun', CLI, 'src/warn-only.ts', '--max-warnings', '5', '--reporter=json'], {
+      cwd: dir,
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: { ...process.env, PICKIER_NO_AUTO_CONFIG: '1' },
+    })
+    expect(rWarnPass.exitCode).toBe(0)
+
+    // Invalid --max-warnings rejects with exit 2
+    const rInvalid = Bun.spawnSync(['bun', CLI, 'src/warn-only.ts', '--max-warnings=nope'], {
+      cwd: dir,
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: { ...process.env, PICKIER_NO_AUTO_CONFIG: '1' },
+    })
+    expect(rInvalid.exitCode).toBe(2)
+
+    // --fix before --stdin works in any flag order
+    const rStdinFix = Bun.spawnSync(['bun', CLI, '--fix', '--stdin', '--stdin-filename=sample.ts'], {
+      cwd: dir,
+      stdin: Buffer.from('debugger\nlet x = 1\nconsole.log(x)\n'),
+      stdout: 'pipe',
+      stderr: 'pipe',
+      env: { ...process.env, PICKIER_NO_AUTO_CONFIG: '1' },
+    })
+    expect(rStdinFix.exitCode).toBe(0)
+    expect(rStdinFix.stdout.toString()).toBe('const x = 1\nconsole.log(x)\n')
+  })
 })

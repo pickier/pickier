@@ -45,7 +45,10 @@ async function main() {
   let mode = isRunSubcommand ? 'auto' : sub === 'format' ? 'format' : 'lint'
   let check = false
   let write = false
+  let fix = false
+  let dryRun = false
   let diff = false
+  let maxWarnings: number | undefined
   let format = false
   let verbose = false
   let config: string | undefined
@@ -76,12 +79,26 @@ async function main() {
   const globs: string[] = []
   // Anything the framework below answers itself - the version, the help - is
   // not a run, and must not be taken for a path to lint
-  let useFastPath = !argv.some(a => a === 'version' || a === 'help' || a === '--version' || a === '-v' || a === '--help' || a === '-h')
+  const useFastPath = !argv.some(a => a === 'version' || a === 'help' || a === '--version' || a === '-v' || a === '--help' || a === '-h')
+
+  const parseReporterValue = (value: string | undefined): 'stylish' | 'json' | 'compact' | 'github' | 'sarif' | 'summary' =>
+    (value === 'json' || value === 'compact' || value === 'github' || value === 'sarif' || value === 'summary') ? value : 'stylish'
+
+  const parseMaxWarnings = (raw: string | undefined): number => {
+    if (raw === undefined || raw === '' || !Number.isFinite(Number(raw))) {
+      process.stderr.write(`pickier: invalid --max-warnings value "${raw ?? ''}". Expected an integer.\n`)
+      process.exit(2)
+    }
+    return Number(raw)
+  }
 
   for (let i = startIdx; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--mode') {
       mode = argv[++i] || 'auto'
+    }
+    else if (a.startsWith('--mode=')) {
+      mode = a.slice('--mode='.length) || 'auto'
     }
     else if (a === '--format') {
       format = true
@@ -96,8 +113,27 @@ async function main() {
     else if (a === '--write') {
       write = true
     }
+    else if (a === '--fix') {
+      fix = true
+    }
+    else if (a === '--dry-run') {
+      dryRun = true
+    }
+    else if (a === '--fix-dry-run') {
+      fix = true
+      dryRun = true
+    }
+    else if (a === '--max-warnings') {
+      maxWarnings = parseMaxWarnings(argv[++i])
+    }
+    else if (a.startsWith('--max-warnings=')) {
+      maxWarnings = parseMaxWarnings(a.slice('--max-warnings='.length))
+    }
     else if (a === '--config') {
       config = argv[++i]
+    }
+    else if (a.startsWith('--config=')) {
+      config = a.slice('--config='.length)
     }
     else if (a === '--verbose') {
       verbose = true
@@ -105,8 +141,14 @@ async function main() {
     else if (a === '--ext') {
       ext = argv[++i]
     }
+    else if (a.startsWith('--ext=')) {
+      ext = a.slice('--ext='.length)
+    }
     else if (a === '--ignore-path') {
       ignorePath = argv[++i]
+    }
+    else if (a.startsWith('--ignore-path=')) {
+      ignorePath = a.slice('--ignore-path='.length)
     }
     else if (a === '--no-ignore') {
       noIgnore = true
@@ -117,9 +159,14 @@ async function main() {
     else if (a === '--cache-location') {
       cacheLocation = argv[++i]
     }
+    else if (a.startsWith('--cache-location=')) {
+      cacheLocation = a.slice('--cache-location='.length)
+    }
     else if (a === '--reporter') {
-      const value = argv[++i]
-      reporter = (value === 'json' || value === 'compact' || value === 'github' || value === 'sarif' || value === 'summary') ? value : 'stylish'
+      reporter = parseReporterValue(argv[++i])
+    }
+    else if (a.startsWith('--reporter=')) {
+      reporter = parseReporterValue(a.slice('--reporter='.length))
     }
     else if (a === '--output-file' || a === '-o') {
       outputFile = argv[++i]
@@ -138,6 +185,9 @@ async function main() {
     }
     else if (a === '--stdin-filename') {
       stdinFilename = argv[++i]
+    }
+    else if (a.startsWith('--stdin-filename=')) {
+      stdinFilename = a.slice('--stdin-filename='.length)
     }
     else if (a === '--list-rules') {
       listRules = true
@@ -188,18 +238,6 @@ async function main() {
     else if (a.startsWith('--rule=')) {
       ruleSpecs.push(a.slice('--rule='.length))
     }
-    else if (a === '--fix' || a === '--dry-run' || a === '--max-warnings') {
-      if (stdin) {
-        // Handle --stdin with --fix directly in the stdin branch below
-        if (a === '--fix') write = true
-      }
-      else {
-        // Lint-only flags — fall through to full CLI
-        useFastPath = false
-        globs.length = 0
-        break
-      }
-    }
     else if (a.startsWith('--')) {
       // Unknown flag — skip
     }
@@ -218,7 +256,7 @@ async function main() {
   // writes, as the default command in the full CLI does with it; `--check`
   // asks for a report instead. `pickier format .` is the sub-command, and
   // writes only with --write.
-  if (format && !check && !diff)
+  if (format && !check && !dryRun && !diff)
     write = true
 
   // Parse --rule specs into a RuleSeverity override map
@@ -394,7 +432,7 @@ export default config
       return writeStdoutAndExit(formatted, 0)
     }
 
-    if (write) {
+    if (write || fix) {
       const { fixText } = await import('../src/linter.ts')
       return writeStdoutAndExit(fixText(input, cfg, fileName), 0)
     }
@@ -431,6 +469,8 @@ export default config
       const { formatStylish } = await import('../src/formatter.ts')
       output = `${formatStylish(issues)}\n`
     }
+    const effectiveMaxWarnings = maxWarnings ?? cfg.lint.maxWarnings
+    const exitCode = (errors > 0 || (effectiveMaxWarnings >= 0 && warnings > effectiveMaxWarnings)) ? 1 : 0
     if (outputFile) {
       const { mkdirSync, writeFileSync } = await import('node:fs')
       const { dirname, isAbsolute, resolve } = await import('node:path')
@@ -439,9 +479,9 @@ export default config
       mkdirSync(dirname(outPath), { recursive: true })
       const plain = (activeReporter === 'json' || activeReporter === 'sarif') ? output : stripAnsi(output)
       writeFileSync(outPath, plain, 'utf8')
-      process.exit(errors > 0 ? 1 : 0)
+      process.exit(exitCode)
     }
-    return writeStdoutAndExit(output, errors > 0 ? 1 : 0)
+    return writeStdoutAndExit(output, exitCode)
   }
 
   // Git-aware targeting: --staged, --changed, --since <ref>
@@ -469,7 +509,7 @@ export default config
   // round-trip through auto mode's "default to fix" branch in runUnified.
   if (useFastPath && (mode === 'format' || mode === 'auto' || mode === 'lint') && globs.length > 0) {
     const { runUnified } = await import('../src/run.ts')
-    const code = await runUnified(globs, { mode: mode as 'format' | 'auto' | 'lint', check, write, ...(diff && { diff }), verbose, config, ext, ...(ignorePath && { ignorePath }), ...(quiet && { quiet }), ...(timing && { timing }), ...(ruleOverrides && { ruleOverrides }), ...(reportUnusedDisableDirectives && { reportUnusedDisableDirectives }), ...(noIgnore && { noIgnore }), ...(cache && { cache }), ...(cacheLocation && { cacheLocation }), ...(reporter && { reporter }), ...(outputFile && { outputFile }) })
+    const code = await runUnified(globs, { mode: mode as 'format' | 'auto' | 'lint', check, write, ...(fix && { fix }), ...(dryRun && { dryRun }), ...(diff && { diff }), ...(maxWarnings !== undefined && { maxWarnings }), verbose, config, ext, ...(ignorePath && { ignorePath }), ...(quiet && { quiet }), ...(timing && { timing }), ...(ruleOverrides && { ruleOverrides }), ...(reportUnusedDisableDirectives && { reportUnusedDisableDirectives }), ...(noIgnore && { noIgnore }), ...(cache && { cache }), ...(cacheLocation && { cacheLocation }), ...(reporter && { reporter }), ...(outputFile && { outputFile }) })
     process.exit(code)
   }
 
@@ -488,6 +528,11 @@ export default config
     const opts = optsRaw && typeof optsRaw === 'object' ? { ...(optsRaw as Record<string, unknown>) } : {}
     if (opts.noIgnore === true || opts.ignore === false)
       opts.noIgnore = true
+    if (opts.fixDryRun === true) {
+      opts.fix = true
+      opts.dryRun = true
+      delete opts.fixDryRun
+    }
     if (opts.noColor === true || opts.color === false) {
       const { setColorEnabled } = await import('../src/utils.ts')
       setColorEnabled(false)
@@ -540,6 +585,7 @@ export default config
   cli
     .command('[...globs]', 'Lint files (default)')
     .option('--fix', 'Auto-fix lint problems')
+    .option('--fix-dry-run', 'Simulate auto-fixes without writing files')
     .option('--format', 'Format files instead of linting')
     .option('--dry-run', 'Simulate fixes without writing')
     .option('--diff', 'Print unified diffs for fixes/formatting without writing files')
@@ -597,6 +643,7 @@ export default config
   cli
     .command('lint [...globs]', '[DEPRECATION] Use `pickier [...globs]` instead. Lint files')
     .option('--fix', 'Auto-fix problems')
+    .option('--fix-dry-run', 'Simulate auto-fixes without writing files')
     .option('--dry-run', 'Simulate fixes without writing')
     .option('--max-warnings <n>', 'Max warnings before non-zero exit', { default: -1 })
     .option('--quiet', 'Report errors only (suppress warnings)')
@@ -652,6 +699,7 @@ export default config
     .command('run [...globs]', 'Unified mode (auto, lint, or format)')
     .option('--mode <mode>', 'auto|lint|format', { default: 'auto' })
     .option('--fix', 'Auto-fix problems (lint mode)')
+    .option('--fix-dry-run', 'Simulate auto-fixes without writing files (lint mode)')
     .option('--dry-run', 'Simulate fixes or formatting without writing')
     .option('--max-warnings <n>', 'Max warnings before non-zero exit (lint mode)', { default: -1 })
     .option('--quiet', 'Report errors only (suppress warnings)')
