@@ -44,4 +44,29 @@ export const preferGlobalProcess: RuleModule = {
 
     return issues
   },
+  fix(content: string): string {
+    const eol = content.includes('\r\n') ? '\r\n' : '\n'
+    const lines = content.split(/\r?\n/)
+    const out: string[] = []
+    let changed = false
+
+    for (const line of lines) {
+      const trimmed = line.trim()
+      if (trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*')) {
+        out.push(line)
+        continue
+      }
+
+      // Remove direct default ESM import or CommonJS require of `process`
+      if (/^\s*import\s+process\s+from\s+['"](?:node:)?process['"]\s*;?\s*$/.test(line)
+        || /^\s*(?:const|let|var)\s+process\s*=\s*require\s*\(\s*['"](?:node:)?process['"]\s*\)\s*;?\s*$/.test(line)) {
+        changed = true
+        continue
+      }
+
+      out.push(line)
+    }
+
+    return changed ? out.join(eol) : content
+  },
 }

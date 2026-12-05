@@ -25,4 +25,26 @@ export const ifNewlineRule: RuleModule = {
 
     return issues
   },
+  fix: (text, ctx) => {
+    const eol = text.includes('\r\n') ? '\r\n' : '\n'
+    const indentUnit = ctx.config.format.indentStyle === 'tabs'
+      ? '\t'
+      : ' '.repeat(ctx.config.format.indent || 2)
+    const lines = text.split(/\r?\n/)
+    let changed = false
+    const out: string[] = []
+
+    for (const line of lines) {
+      const m = line.match(/^(\s*)(if\s*\([^)]*\))\s*([^\s{/].*)$/)
+      if (!m) {
+        out.push(line)
+        continue
+      }
+      changed = true
+      out.push(`${m[1]}${m[2]}`)
+      out.push(`${m[1]}${indentUnit}${m[3]}`)
+    }
+
+    return changed ? out.join(eol) : text
+  },
 }

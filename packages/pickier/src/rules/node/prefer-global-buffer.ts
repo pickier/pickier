@@ -48,4 +48,48 @@ export const preferGlobalBuffer: RuleModule = {
 
     return issues
   },
+  fix(content: string): string {
+    const eol = content.includes('\r\n') ? '\r\n' : '\n'
+    const lines = content.split(/\r?\n/)
+    const out: string[] = []
+    let changed = false
+
+    for (const line of lines) {
+      const trimmed = line.trim()
+      if (trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*')) {
+        out.push(line)
+        continue
+      }
+
+      // 1. Named ESM import: `import { Buffer } from 'node:buffer'` or `import { Buffer, constants } from 'buffer'`
+      const esmMatch = line.match(/^(\s*import\s*\{)([^}]+)(\}\s*from\s*['"](?:node:)?buffer['"]\s*;?\s*)$/)
+      if (esmMatch) {
+        const specifiers = esmMatch[2].split(',').map(s => s.trim()).filter(Boolean)
+        const remaining = specifiers.filter(s => s !== 'Buffer')
+        if (remaining.length !== specifiers.length) {
+          changed = true
+          if (remaining.length > 0)
+            out.push(`${esmMatch[1]} ${remaining.join(', ')} ${esmMatch[3]}`)
+          continue
+        }
+      }
+
+      // 2. Destructured CommonJS require: `const { Buffer } = require('node:buffer')`
+      const cjsMatch = line.match(/^(\s*(?:const|let|var)\s*\{)([^}]+)(\}\s*=\s*require\s*\(\s*['"](?:node:)?buffer['"]\s*\)\s*;?\s*)$/)
+      if (cjsMatch) {
+        const specifiers = cjsMatch[2].split(',').map(s => s.trim()).filter(Boolean)
+        const remaining = specifiers.filter(s => s !== 'Buffer')
+        if (remaining.length !== specifiers.length) {
+          changed = true
+          if (remaining.length > 0)
+            out.push(`${cjsMatch[1]} ${remaining.join(', ')} ${cjsMatch[3]}`)
+          continue
+        }
+      }
+
+      out.push(line)
+    }
+
+    return changed ? out.join(eol) : content
+  },
 }
