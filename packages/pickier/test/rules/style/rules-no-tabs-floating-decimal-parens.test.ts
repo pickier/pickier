@@ -99,6 +99,24 @@ describe('style/no-floating-decimal', () => {
     const result = noFloatingDecimalRule.fix!(input, ctx)
     expect(result).toContain('2.0')
   })
+
+  it('should not corrupt strings, comments, or regexes when fixing', () => {
+    const input = [
+      '// Step 1. Use .5rem padding',
+      'const label = \'Step 1. Do this (.5rem)\'',
+      'const re = /.5/',
+      'const a = .5 + 2.',
+      '',
+    ].join('\n')
+    const result = noFloatingDecimalRule.fix!(input, ctx)
+    expect(result).toBe([
+      '// Step 1. Use .5rem padding',
+      'const label = \'Step 1. Do this (.5rem)\'',
+      'const re = /.5/',
+      'const a = 0.5 + 2.0',
+      '',
+    ].join('\n'))
+  })
 })
 
 describe('style/new-parens', () => {
@@ -124,5 +142,25 @@ describe('style/new-parens', () => {
     const issues = await lintText(code, cfg, 'test.ts')
     const ruleIssues = issues.filter(i => i.ruleId === 'style/new-parens')
     expect(ruleIssues).toHaveLength(0)
+  })
+
+  it('should fix missing parens in code without corrupting strings, comments, or whitespace', () => {
+    const input = [
+      '// Create a new Date instance',
+      'const msg = \'Use new Map for lookup\'',
+      'const d = new Date // now',
+      'const m = new Map<string, number>',
+      'const ok = new Set()',
+      '',
+    ].join('\n')
+    const result = newParensRule.fix!(input, ctx)
+    expect(result).toBe([
+      '// Create a new Date instance',
+      'const msg = \'Use new Map for lookup\'',
+      'const d = new Date() // now',
+      'const m = new Map<string, number>()',
+      'const ok = new Set()',
+      '',
+    ].join('\n'))
   })
 })

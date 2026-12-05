@@ -1,4 +1,5 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { transformCodeRegions } from '../../lexer'
 
 // Match .5 (leading dot without 0) - must not be preceded by a digit or dot
 const LEADING_DOT_RE = /(?<![0-9.])\.\d/g
@@ -21,6 +22,8 @@ export const noFloatingDecimalRule: RuleModule = {
     recommended: true,
   },
   check(content: string, context: RuleContext): LintIssue[] {
+    if (!content.includes('.'))
+      return []
     const issues: LintIssue[] = []
     const lines = content.split(/\r?\n/)
 
@@ -78,11 +81,16 @@ export const noFloatingDecimalRule: RuleModule = {
     return issues
   },
   fix(content: string): string {
-    let result = content
-    // Fix leading dot: .5 -> 0.5 (but not property access)
-    result = result.replace(/(?<![a-zA-Z_$0-9.)\]])\.\d/g, (m) => `0${m}`)
-    // Fix trailing dot: 2. -> 2.0 (but not before identifiers/digits)
-    result = result.replace(/(\d)\.(?!\d|\.|\w)/g, (_m, d) => `${d}.0`)
-    return result
+    if (!content.includes('.'))
+      return content
+    return transformCodeRegions(content, (slice) => {
+      if (!slice.includes('.'))
+        return slice
+      // Fix leading dot: .5 -> 0.5 (but not property access or ellipsis)
+      let fixed = slice.replace(/(?<![a-zA-Z_$0-9.)\]])\.\d/g, m => `0${m}`)
+      // Fix trailing dot: 2. -> 2.0 (but not before identifiers/digits/dots)
+      fixed = fixed.replace(/(\d)\.(?!\d|\.|\w)/g, (_m, d) => `${d}.0`)
+      return fixed
+    })
   },
 }

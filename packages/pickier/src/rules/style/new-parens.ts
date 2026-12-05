@@ -1,4 +1,5 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { transformCodeRegions } from '../../lexer'
 
 // Match `new Identifier` not followed by ( or preceded by keyword patterns
 // We want to catch `new Foo` but not `new Foo(` or `new Foo<T>(`
@@ -23,6 +24,8 @@ export const newParensRule: RuleModule = {
     recommended: true,
   },
   check(content: string, context: RuleContext): LintIssue[] {
+    if (!content.includes('new'))
+      return []
     const issues: LintIssue[] = []
     const lines = content.split(/\r?\n/)
 
@@ -65,16 +68,16 @@ export const newParensRule: RuleModule = {
     return issues
   },
   fix(content: string): string {
-    // Add () after `new Constructor` when missing parens
-    return content.replace(
-      /\bnew\s+([A-Z][a-zA-Z0-9_$.]+)(?![a-zA-Z0-9_$])(\s*<[^>]*>)?\s*(?=[^(]|$)/g,
-      (match, name, generics) => {
-        // Check if already has parens
-        const rest = match.slice(match.indexOf(name) + name.length + (generics?.length || 0))
-        if (rest.trim().startsWith('('))
-          return match
-        return `new ${name}${generics || ''}()`
-      },
-    )
+    if (!content.includes('new'))
+      return content
+    return transformCodeRegions(content, (slice) => {
+      if (!slice.includes('new'))
+        return slice
+      // Add () after `new Constructor` in code regions while preserving trailing whitespace
+      return slice.replace(
+        /\bnew\s+([A-Z][a-zA-Z0-9_$.]*)(?![a-zA-Z0-9_$.])(\s*<[^>]*>)?(?![ \t]*[(\[])/g,
+        (_match, name, generics) => `new ${name}${generics || ''}()`,
+      )
+    })
   },
 }

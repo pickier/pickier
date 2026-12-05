@@ -435,3 +435,30 @@ export function lineStartsInTemplate(text: string, lexed: LexResult = lexSource(
 
   return out
 }
+
+/**
+ * Apply `transform` only to the code segments between non-code regions
+ * (comments, strings, template bodies, and regex literals), leaving all
+ * non-code content verbatim.
+ */
+export function transformCodeRegions(
+  text: string,
+  transform: (code: string, offset: number) => string,
+  lexed: LexResult = lexSource(text),
+): string {
+  const { regions } = lexed
+  if (regions.length === 0)
+    return transform(text, 0)
+
+  let out = ''
+  let cursor = 0
+  for (const region of regions) {
+    if (region.start > cursor)
+      out += transform(text.slice(cursor, region.start), cursor)
+    out += text.slice(region.start, region.end)
+    cursor = region.end
+  }
+  if (cursor < text.length)
+    out += transform(text.slice(cursor), cursor)
+  return out
+}

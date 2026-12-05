@@ -2,7 +2,9 @@ import { describe, expect, it } from 'bun:test'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { defaultConfig } from '../../../src/config'
 import { runLint } from '../../../src/linter'
+import { noTsExportEqualRule } from '../../../src/rules/ts/no-ts-export-equal'
 
 function tmp(): string {
   return mkdtempSync(join(tmpdir(), 'pickier-no-ts-export-equal-'))
@@ -50,5 +52,22 @@ describe('ts/no-ts-export-equal', () => {
     ].join('\n'), 'utf8')
     const code = await runLint([dir], { config: cfg(dir), reporter: 'json' })
     expect(code).toBe(0)
+  })
+
+  it('auto-fixes exports = to export default without corrupting strings or comments', () => {
+    const input = [
+      '// exports = legacy',
+      'const note = \'exports = example\'',
+      'exports = module.exports = { ok: true }',
+      '',
+    ].join('\n')
+    const fixed = noTsExportEqualRule.fix!(input, { filePath: 'a.ts', config: defaultConfig })
+    expect(fixed).toBe([
+      '// exports = legacy',
+      'const note = \'exports = example\'',
+      'export default { ok: true }',
+      '',
+    ].join('\n'))
+    expect(noTsExportEqualRule.check(fixed, { filePath: 'a.ts', config: defaultConfig })).toHaveLength(0)
   })
 })
