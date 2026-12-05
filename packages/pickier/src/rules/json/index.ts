@@ -85,24 +85,46 @@ export const jsonNoDuplicateKeysRule: RuleModule = {
     const stack: JsonScope[] = []
     const len = content.length
     let i = 0
+    let line = 1
+    let lineStart = 0
 
     while (i < len) {
       const ch = content.charCodeAt(i)
       // Whitespace
-      if (ch === 32 || ch === 9 || ch === 10 || ch === 13) {
+      if (ch === 10) { // '\n'
+        line++
+        lineStart = i + 1
+        i++
+        continue
+      }
+      if (ch === 32 || ch === 9 || ch === 13) {
         i++
         continue
       }
       // JSONC line comment `// ...`
       if (ch === 47 && content.charCodeAt(i + 1) === 47) {
         const nl = content.indexOf('\n', i + 2)
-        i = nl === -1 ? len : nl + 1
+        if (nl === -1) {
+          i = len
+        }
+        else {
+          line++
+          lineStart = nl + 1
+          i = nl + 1
+        }
         continue
       }
       // JSONC block comment `/* ... */`
       if (ch === 47 && content.charCodeAt(i + 1) === 42) {
         const end = content.indexOf('*/', i + 2)
-        i = end === -1 ? len : end + 2
+        const stop = end === -1 ? len : end + 2
+        let nl = content.indexOf('\n', i + 2)
+        while (nl !== -1 && nl < stop) {
+          line++
+          lineStart = nl + 1
+          nl = content.indexOf('\n', nl + 1)
+        }
+        i = stop
         continue
       }
 
@@ -137,12 +159,20 @@ export const jsonNoDuplicateKeysRule: RuleModule = {
       }
       if (ch === 34) { // '"'
         const strStart = i
+        const keyLine = line
+        const keyCol = strStart - lineStart + 1
+        let hasEscape = false
         i++
         while (i < len) {
           const sc = content.charCodeAt(i)
           if (sc === 92) {
+            hasEscape = true
             i += 2
             continue
+          }
+          if (sc === 10) {
+            line++
+            lineStart = i + 1
           }
           if (sc === 34) {
             i++
@@ -152,25 +182,29 @@ export const jsonNoDuplicateKeysRule: RuleModule = {
         }
         const top = stack[stack.length - 1]
         if (top && top.kind === 'object' && top.expectKey) {
-          // Verify next non-whitespace/comment char is `:`
+          // Verify next non-whitespace char is `:`
           let k = i
           while (k < len && (content.charCodeAt(k) === 32 || content.charCodeAt(k) === 9 || content.charCodeAt(k) === 10 || content.charCodeAt(k) === 13))
             k++
           if (content.charCodeAt(k) === 58) {
             let keyText: string
-            try {
-              keyText = JSON.parse(content.slice(strStart, i))
-            }
-            catch {
+            if (!hasEscape) {
               keyText = content.slice(strStart + 1, i - 1)
             }
-            const pos = offsetToLineCol(content, strStart)
+            else {
+              try {
+                keyText = JSON.parse(content.slice(strStart, i))
+              }
+              catch {
+                keyText = content.slice(strStart + 1, i - 1)
+              }
+            }
             const firstLine = top.keys.get(keyText)
             if (firstLine !== undefined) {
               issues.push({
                 filePath: ctx.filePath,
-                line: pos.line,
-                column: pos.column,
+                line: keyLine,
+                column: keyCol,
                 ruleId: 'json/no-duplicate-keys',
                 message: `Duplicate key '${keyText}' (first defined on line ${firstLine})`,
                 severity: 'error',
@@ -178,7 +212,7 @@ export const jsonNoDuplicateKeysRule: RuleModule = {
               })
             }
             else {
-              top.keys.set(keyText, pos.line)
+              top.keys.set(keyText, keyLine)
             }
           }
         }

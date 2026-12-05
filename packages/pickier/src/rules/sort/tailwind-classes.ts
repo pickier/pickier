@@ -223,17 +223,28 @@ function escapeRegex(s: string): string {
 
 function extractClassValues(content: string, extraAttrs?: string[], extraCallees?: string[]): ClassMatch[] {
   const matches: ClassMatch[] = []
-  const hasCustom = (extraAttrs && extraAttrs.length > 0) || (extraCallees && extraCallees.length > 0)
-  if (!hasCustom && !content.includes('class') && !content.includes('clsx') && !content.includes('cn(') && !content.includes('tw(') && !content.includes('cva(') && !content.includes('tv('))
+  const hasCustomAttrs = Boolean(extraAttrs && extraAttrs.length > 0)
+  const hasCustomCallees = Boolean(extraCallees && extraCallees.length > 0)
+  const hasClass = content.includes('class')
+  const hasEq = content.includes('=')
+  const hasParen = content.includes('(')
+  const wantAttr = hasClass && hasEq
+  const wantAttrTmpl = wantAttr && content.includes('{`')
+  const wantUtil = hasParen && (content.includes('clsx') || content.includes('cn') || content.includes('tw') || content.includes('cva') || content.includes('tv'))
+
+  if (!wantAttr && !wantAttrTmpl && !wantUtil && !hasCustomAttrs && !hasCustomCallees)
     return matches
 
-  const regexes: RegExp[] = [ATTR_RE, ATTR_TMPL_RE, UTIL_FN_RE]
-  if (extraAttrs && extraAttrs.length > 0) {
-    const alt = extraAttrs.map(escapeRegex).join('|')
+  const regexes: RegExp[] = []
+  if (wantAttr) regexes.push(ATTR_RE)
+  if (wantAttrTmpl) regexes.push(ATTR_TMPL_RE)
+  if (wantUtil) regexes.push(UTIL_FN_RE)
+  if (hasCustomAttrs && hasEq) {
+    const alt = extraAttrs!.map(escapeRegex).join('|')
     regexes.push(new RegExp(`(?:^|[\\s<])(?::|x-bind:)?(?:${alt})\\s*=\\s*(?:"([^"]*?)"|'([^']*?)')`, 'g'))
   }
-  if (extraCallees && extraCallees.length > 0) {
-    const alt = extraCallees.map(escapeRegex).join('|')
+  if (hasCustomCallees && hasParen) {
+    const alt = extraCallees!.map(escapeRegex).join('|')
     regexes.push(new RegExp(`\\b(?:${alt})\\s*\\(\\s*(?:"([^"]*?)"|'([^']*?)')`, 'g'))
   }
 

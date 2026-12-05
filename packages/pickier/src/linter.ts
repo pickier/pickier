@@ -2290,8 +2290,6 @@ export function scanContentOptimized(
 ): LintIssue[] {
   const issues: LintIssue[] = []
 
-  // Base formatting-related checks (lightweight heuristics)
-  const lines = content.split(/\r?\n/)
   const preferredQuotes = cfg.format.quotes
   // Skip quotes check for JSON/JSONC files (double quotes required by spec), lock files,
   // markdown files (HTML attributes use double quotes), and YAML files
@@ -2324,9 +2322,23 @@ export function scanContentOptimized(
   const consoleCall = /\bconsole\.log\s*\(/
   const debuggerStmt = /^\s*debugger\b/
 
+  // Whole-file fast-paths: skip checks whose required characters/keywords are absent
+  const badQuote = preferredQuotes === 'single' ? '"' : '\''
+  const needQuotes = !skipQuotesCheck && content.includes(badQuote)
+  const needIndent = Boolean(indentSeverity)
+  const needDebugger = !skipCodeRules && Boolean(wantDebugger) && content.includes('debugger')
+  const needConsole = !skipCodeRules && Boolean(wantConsole) && content.includes('console.log')
+  const needCurly = Boolean(wantNoTemplateCurly) && content.includes('${')
+  const needCondAssign = !skipCodeRules && Boolean(wantNoCondAssign) && content.includes('=')
+  if (!needQuotes && !needIndent && !needDebugger && !needConsole && !needCurly && !needCondAssign)
+    return issues
+
+  // Base formatting-related checks (lightweight heuristics)
+  const lines = content.split(/\r?\n/)
+
   // Build a set of line numbers that are inside fenced code blocks (for markdown files)
   const linesInFencedCodeBlock = new Set<number>()
-  if (fileExt === 'md') {
+  if (fileExt === 'md' && needIndent) {
     let inFence = false
     for (let li = 0; li < lines.length; li++) {
       if (/^(?:`{3,}|~{3,})/.test(lines[li].trim())) {
@@ -2339,25 +2351,29 @@ export function scanContentOptimized(
   }
 
   // Line numbers inside multi-line template literals (shared with --fix gates)
-  const linesInTemplate = templateLiteralLines(content)
+  const linesInTemplate = content.includes('`') ? templateLiteralLines(content) : new Set<number>()
+  const hasCommentLines = commentLines.size > 0
+  const hasTemplateLines = linesInTemplate.size > 0
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
     const lineNo = i + 1
 
     // Skip lines that are entirely comments
-    if (commentLines.has(lineNo)) {
+    if (hasCommentLines && commentLines.has(lineNo)) {
       continue
     }
 
+    const inTemplate = hasTemplateLines && linesInTemplate.has(lineNo)
+
     // Skip quote detection for JSON/lock files and lines inside multi-line template literals
-    if (!skipQuotesCheck && !linesInTemplate.has(lineNo)) {
+    if (needQuotes && !quotesReported && !inTemplate && line.includes(badQuote)) {
       // Strip comments and regex literals to avoid false positives
       const strippedLine = stripComments(stripRegexLiterals(line))
       const indices = detectQuoteIssues(strippedLine, preferredQuotes)
-      if (indices.length > 0 && !quotesReported) {
+      if (indices.length > 0) {
         if (!isSuppressed('quotes', lineNo, suppress)) {
-          issues.push({ filePath, line: lineNo, column: (indices[0] || 0) + 1, ruleId: 'quotes', message: 'Inconsistent quote style', severity: quotesSeverity, help: `Use ${preferredQuotes} quotes consistently throughout your code. You can change the preferred quote style in your config with format.quotes: '${preferredQuotes === 'single' ? 'double' : 'single'}'` })
+          issues.push({ filePath, line: lineNo, column: (indices[0] || 0) + 1, ruleId: 'quotes', message: 'Inconsistent quote style', severity: quotesSeverity!, help: `Use ${preferredQuotes} quotes consistently throughout your code. You can change the preferred quote style in your config with format.quotes: '${preferredQuotes === 'single' ? 'double' : 'single'}'` })
         }
         quotesReported = true
       }
@@ -2365,24 +2381,28 @@ export function scanContentOptimized(
     // indentation check: pass leading whitespace and line content for context.
     // File-type and opt-out gating lives in indentRuleSeverity (shared with the
     // --fix path); fenced code blocks in markdown are content, not style.
-    let wsEnd = 0
-    while (wsEnd < line.length && (line.charCodeAt(wsEnd) === 32 || line.charCodeAt(wsEnd) === 9))
-      wsEnd++
-    const leading = wsEnd > 0 ? line.slice(0, wsEnd) : ''
-    if (indentSeverity && leading.length > 0 && !linesInFencedCodeBlock.has(lineNo) && !linesInTemplate.has(lineNo) && hasIndentIssue(leading, cfg.format.indent, cfg.format.indentStyle, line)) {
-      if (!isSuppressed('indent', lineNo, suppress))
-        issues.push({ filePath, line: lineNo, column: 1, ruleId: 'indent', message: 'Incorrect indentation detected', severity: indentSeverity, help: `Use ${cfg.format.indentStyle === 'spaces' ? `${cfg.format.indent} spaces` : 'tabs'} for indentation. Configure with format.indent and format.indentStyle in your config` })
+    if (needIndent && !inTemplate) {
+      let wsEnd = 0
+      while (wsEnd < line.length && (line.charCodeAt(wsEnd) === 32 || line.charCodeAt(wsEnd) === 9))
+        wsEnd++
+      if (wsEnd > 0 && !linesInFencedCodeBlock.has(lineNo) && hasIndentIssue(line.slice(0, wsEnd), cfg.format.indent, cfg.format.indentStyle, line)) {
+        if (!isSuppressed('indent', lineNo, suppress))
+          issues.push({ filePath, line: lineNo, column: 1, ruleId: 'indent', message: 'Incorrect indentation detected', severity: indentSeverity!, help: `Use ${cfg.format.indentStyle === 'spaces' ? `${cfg.format.indent} spaces` : 'tabs'} for indentation. Configure with format.indent and format.indentStyle in your config` })
+      }
     }
+
+    if (inTemplate)
+      continue
 
     // built-in lint rules (skip for non-code files like markdown, yaml, json).
     // Lines inside template literals are string content, not statements —
     // reporting one would invite the fixer to change the string's value.
-    if (!skipCodeRules && wantDebugger && !linesInTemplate.has(lineNo) && debuggerStmt.test(line)) {
+    if (needDebugger && line.includes('debugger') && debuggerStmt.test(line)) {
       if (!isSuppressed('no-debugger', lineNo, suppress))
-        issues.push({ filePath, line: lineNo, column: 1, ruleId: 'no-debugger', message: 'Unexpected debugger statement', severity: wantDebugger, help: 'Remove debugger statements before committing code. Use breakpoints in your IDE instead, or run with --fix to auto-remove' })
+        issues.push({ filePath, line: lineNo, column: 1, ruleId: 'no-debugger', message: 'Unexpected debugger statement', severity: wantDebugger!, help: 'Remove debugger statements before committing code. Use breakpoints in your IDE instead, or run with --fix to auto-remove' })
     }
     // Skip console detection for lines inside multi-line template literals
-    if (!skipCodeRules && wantConsole && !linesInTemplate.has(lineNo) && consoleCall.test(line)) {
+    if (needConsole && line.includes('console.log') && consoleCall.test(line)) {
       // Skip if console appears in a comment
       const commentIdx = line.indexOf('//')
       const consoleIdx = line.indexOf('console.')
@@ -2408,7 +2428,7 @@ export function scanContentOptimized(
               // Found console outside of string, this is a real console call
               const col = k + 1
               if (!isSuppressed('no-console', lineNo, suppress))
-                issues.push({ filePath, line: lineNo, column: col, ruleId: 'no-console', message: 'Unexpected console call', severity: wantConsole, help: 'Remove console statements before committing. Use a proper logging library or disable this rule if console output is intentional' })
+                issues.push({ filePath, line: lineNo, column: col, ruleId: 'no-console', message: 'Unexpected console call', severity: wantConsole!, help: 'Remove console statements before committing. Use a proper logging library or disable this rule if console output is intentional' })
               break
             }
           }
@@ -2431,7 +2451,7 @@ export function scanContentOptimized(
 
     // no-template-curly-in-string: flag ${...} inside normal strings (" or '), not in template literals
     // Skip this check for lines inside multi-line template literals (test content)
-    if (wantNoTemplateCurly && !linesInTemplate.has(lineNo)) {
+    if (needCurly && line.includes('${')) {
       const ln = line
       let inStr: 'single' | 'double' | 'template' | null = null
       let inRegex = false
@@ -2494,7 +2514,7 @@ export function scanContentOptimized(
           }
           else if (ch === '$' && ln[k + 1] === '{' && prev !== '\\' && inStr !== 'template') {
             if (!isSuppressed('no-template-curly-in-string', lineNo, suppress)) {
-              issues.push({ filePath, line: lineNo, column: k + 1, ruleId: 'no-template-curly-in-string', message: 'Unexpected template string expression in normal string', severity: wantNoTemplateCurly, help: 'Change the string quotes from \' or " to backticks (`) to use template literal interpolation, or escape the $ if you meant to use it literally' })
+              issues.push({ filePath, line: lineNo, column: k + 1, ruleId: 'no-template-curly-in-string', message: 'Unexpected template string expression in normal string', severity: wantNoTemplateCurly!, help: 'Change the string quotes from \' or " to backticks (`) to use template literal interpolation, or escape the $ if you meant to use it literally' })
             }
             break
           }
@@ -2505,7 +2525,7 @@ export function scanContentOptimized(
 
     // no-cond-assign: forbid assignments inside condition parentheses
     // Skip this check for lines inside multi-line template literals (test content)
-    if (!skipCodeRules && wantNoCondAssign && !linesInTemplate.has(lineNo)) {
+    if (needCondAssign && line.includes('=') && (line.includes('if') || line.includes('while') || line.includes('for'))) {
       // Strip comments, regex literals, and string literals to avoid false positives
       const strippedLine = stripComments(stripRegexLiterals(line))
       const conditionLine = strippedLine.replace(/'[^']*'|"[^"]*"/g, '""')
@@ -2531,7 +2551,7 @@ export function scanContentOptimized(
               column: condParenColumn(/\b(?:if|while)\s*\(/),
               ruleId: 'no-cond-assign',
               message: 'Unexpected assignment within a conditional expression',
-              severity: wantNoCondAssign,
+              severity: wantNoCondAssign!,
               help: 'Use === or == for comparison instead of = (assignment). Wrap intentional assignments in extra parentheses.',
             })
           }
@@ -2550,7 +2570,7 @@ export function scanContentOptimized(
                 column: condParenColumn(/\bfor\s*\(/),
                 ruleId: 'no-cond-assign',
                 message: 'Unexpected assignment within a conditional expression',
-                severity: wantNoCondAssign,
+                severity: wantNoCondAssign!,
                 help: 'Use === or == for comparison instead of = (assignment). Wrap intentional assignments in extra parentheses.',
               })
             }
