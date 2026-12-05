@@ -248,14 +248,16 @@ function analyzeLetDecl(line: string, text: string): Array<{ name: string, fixab
 export const preferConstRule: RuleModule = {
   meta: { docs: 'Suggest \'const\' for variables that are never reassigned (heuristic)' },
   check: (text, ctx) => {
+    if (!text.includes('let') && !text.includes('var'))
+      return []
     const issues: ReturnType<RuleModule['check']> = []
     const lines = text.split(/\r?\n/)
     // Skip declarations inside template-literal bodies — they're embedded
     // code (e.g. an injected <script> blob), not real top-level TS that
     // a `let → const` rewrite can reason about safely.
-    const inTemplate = computeLineStartsInTemplate(text)
+    const inTemplate = text.includes('`') ? computeLineStartsInTemplate(text) : null
     for (let i = 0; i < lines.length; i++) {
-      if (inTemplate[i])
+      if (inTemplate?.[i])
         continue
       const line = lines[i]
       const decls = analyzeLetDecl(line, text)
@@ -274,13 +276,15 @@ export const preferConstRule: RuleModule = {
     return issues
   },
   fix: (text) => {
+    if (!text.includes('let') && !text.includes('var'))
+      return text
     const lines = text.split(/\r?\n/)
     // Same guard the check side has: a `let` inside a template literal is
     // embedded code (an injected script, a shell heredoc, a snippet piped to
     // another runtime), and this rule cannot reason about it. Rewriting it
     // changed what that program does — in one case to something the target
     // runtime refused to parse, silently, because the fixer reported nothing.
-    const inTemplateBody = computeLineStartsInTemplate(text)
+    const inTemplateBody = text.includes('`') ? computeLineStartsInTemplate(text) : null
 
     // Pre-compute which lines are suppressed by an
     // `// eslint-disable-next-line prefer-const` /
@@ -306,7 +310,7 @@ export const preferConstRule: RuleModule = {
       // (1-indexed, so i+1).
       if (disabledLines.has(i + 1))
         continue
-      if (inTemplateBody[i])
+      if (inTemplateBody?.[i])
         continue
       const line = lines[i]
       // Only auto-fix `let` declarations, not `var`.

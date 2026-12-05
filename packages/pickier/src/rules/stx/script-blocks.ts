@@ -42,6 +42,8 @@ function runSubRuleOnScripts(
   ruleId: string,
   subRule: RuleModule,
 ): LintIssue[] {
+  if (!content.includes('<script') && !content.includes('<SCRIPT'))
+    return []
   const parsed = parseStx(content)
   const scripts = extractJsScriptBlocks(parsed)
   if (scripts.length === 0)
@@ -71,7 +73,7 @@ function fixSubRuleOnScripts(
   ctx: RuleContext,
   subRule: RuleModule,
 ): string {
-  if (!subRule.fix)
+  if (!subRule.fix || (!content.includes('<script') && !content.includes('<SCRIPT')))
     return content
   const parsed = parseStx(content)
   const scripts = extractJsScriptBlocks(parsed)

@@ -19,6 +19,8 @@ export const preferTemplate: RuleModule = {
     recommended: true,
   },
   check(content: string, context: RuleContext): LintIssue[] {
+    if (!content.includes('+') || (!content.includes('\'') && !content.includes('"') && !content.includes('`')))
+      return []
     const issues: LintIssue[] = []
     const lines = maskNonCode(content).split(/\r?\n/)
 

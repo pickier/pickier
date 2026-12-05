@@ -87,6 +87,10 @@ export const noUnusedVarsRule: RuleModule = {
       return []
     }
 
+    if (!text.includes('const') && !text.includes('let') && !text.includes('var') && !text.includes('function') && !text.includes('=>')) {
+      return []
+    }
+
     const issues: ReturnType<RuleModule['check']> = []
     const opts: any = ctx.options || {}
     const varsIgnorePattern = typeof opts.varsIgnorePattern === 'string' ? opts.varsIgnorePattern : '^_'
