@@ -26,6 +26,8 @@ const CODE_EXTS = new Set(['.ts', '.js', '.mts', '.mjs', '.cts', '.cjs'])
 const JSON_EXTS = new Set(['.json', '.jsonc'])
 const YAML_EXTS = new Set(['.yaml', '.yml'])
 const STX_EXTS = new Set(['.stx'])
+const HTML_EXTS = new Set(['.html', '.htm'])
+const CSS_EXTS = new Set(['.css'])
 const SHELL_EXTS = new Set(['.sh', '.bash', '.zsh', '.ksh', '.dash'])
 const MARKDOWN_EXTS = new Set(['.md', '.mdx', '.markdown'])
 const SHELL_SHEBANG_RE = /^#!\s*(?:\/usr\/bin\/env\s+)?(?:ba|z|k|da)?sh\b/
@@ -163,6 +165,115 @@ function isMarkdownFileExt(filePath: string): boolean {
 
 function isStxFileExt(filePath: string): boolean {
   return STX_EXTS.has(getFileExt(filePath).toLowerCase())
+}
+
+function isHtmlFileExt(filePath: string): boolean {
+  return HTML_EXTS.has(getFileExt(filePath).toLowerCase())
+}
+
+function isCssFileExt(filePath: string): boolean {
+  return CSS_EXTS.has(getFileExt(filePath).toLowerCase())
+}
+
+/**
+ * Format CSS files cleanly:
+ * - Normalizes brace-based indentation (supporting nested rules & `@media`/`@layer`/`@supports`)
+ * - Normalizes single space before `{` on selector/at-rule headers
+ * - Normalizes single space after `:` in property declarations (`prop: value;`)
+ * - Preserves block comments, quoted strings, `url(...)`, and pseudo-selectors verbatim
+ */
+function formatCss(content: string, cfg: PickierConfig): string {
+  const indentUnit = cfg.format.indentStyle === 'tabs' ? '\t' : ' '.repeat(cfg.format.indent)
+  const rawLines = content.split('\n')
+  const out: string[] = []
+  let depth = 0
+  let inBlockComment = false
+  let blankRun = 0
+  const maxBlanks = Math.max(0, cfg.format.maxConsecutiveBlankLines)
+
+  const countBracesOutsideStringsAndComments = (line: string): { open: number, close: number } => {
+    let open = 0
+    let close = 0
+    let quote = ''
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i]!
+      if (quote) {
+        if (ch === '\\') {
+          i++
+          continue
+        }
+        if (ch === quote) quote = ''
+        continue
+      }
+      if (ch === '/' && line[i + 1] === '*') {
+        const end = line.indexOf('*/', i + 2)
+        if (end === -1) break
+        i = end + 1
+        continue
+      }
+      if (ch === '\'' || ch === '"') {
+        quote = ch
+        continue
+      }
+      if (ch === '{') open++
+      else if (ch === '}') close++
+    }
+    return { open, close }
+  }
+
+  for (const raw of rawLines) {
+    const trimmed = raw.trim()
+    if (inBlockComment) {
+      out.push(raw.replace(RE_TRAILING_WS, ''))
+      if (raw.includes('*/'))
+        inBlockComment = false
+      blankRun = 0
+      continue
+    }
+
+    if (trimmed === '') {
+      blankRun++
+      if (blankRun <= maxBlanks)
+        out.push('')
+      continue
+    }
+    blankRun = 0
+
+    // Multi-line block comment opening
+    if (trimmed.startsWith('/*')) {
+      out.push(`${indentUnit.repeat(depth)}${trimmed}`)
+      if (!trimmed.includes('*/'))
+        inBlockComment = true
+      continue
+    }
+
+    // Leading closing braces decrease indent for this line
+    let leadingClose = 0
+    while (leadingClose < trimmed.length && trimmed[leadingClose] === '}')
+      leadingClose++
+    const lineDepth = Math.max(0, depth - leadingClose)
+
+    let body = trimmed
+    // Normalize space before `{` when line opens a block (and doesn't contain strings/comments before `{`)
+    if (body.endsWith('{') && !body.includes('"') && !body.includes('\'') && !body.includes('/*')) {
+      body = body.replace(/\s*\{$/, ' {')
+    }
+    // Normalize `prop:val` -> `prop: val` for CSS declarations inside a block (not selectors/at-rules)
+    else if (lineDepth > 0 && !body.endsWith('{') && !body.startsWith('@') && !body.startsWith('&') && !body.startsWith('/*')) {
+      const declMatch = body.match(/^(--[\w-]+|[a-z-]+)\s*:\s*(\S.*)$/i)
+      if (declMatch && !body.includes('{')) {
+        body = `${declMatch[1]}: ${declMatch[2]}`
+      }
+    }
+
+    out.push(`${indentUnit.repeat(lineDepth)}${body}`)
+
+    const { open, close } = countBracesOutsideStringsAndComments(trimmed)
+    const trailingClose = Math.max(0, close - leadingClose)
+    depth = Math.max(0, lineDepth + open - trailingClose)
+  }
+
+  return out.join('\n')
 }
 
 function isStxRuleDisabled(cfg: PickierConfig, ruleId: string): boolean {
@@ -1334,9 +1445,9 @@ export function formatCode(src: string, cfg: PickierConfig, filePath: string): s
       joined = formatted
   }
 
-  // json/package/tsconfig sorting
+  // json/package/tsconfig sorting & pretty-printing
   if (isJsonFileExt(filePath)) {
-    const sorted = trySortKnownJson(joined, filePath)
+    const sorted = trySortKnownJson(joined, filePath, cfg)
     if (sorted != null)
       joined = sorted
   }
@@ -1345,9 +1456,13 @@ export function formatCode(src: string, cfg: PickierConfig, filePath: string): s
   if (isShellFile(filePath, joined)) {
     joined = processShellLinesFused(joined, cfg)
   }
-  // STX single-file component formatting (embedded scripts + component markup)
-  else if (isStxFileExt(filePath)) {
+  // STX / HTML template formatting (embedded scripts + component markup)
+  else if (isStxFileExt(filePath) || isHtmlFileExt(filePath)) {
     joined = formatStx(joined, cfg, filePath)
+  }
+  // CSS formatting
+  else if (isCssFileExt(filePath)) {
+    joined = formatCss(joined, cfg)
   }
   // FUSED: quotes + indentation + spacing + semicolons in ONE split/join pass
   else if (isCodeFileExt(filePath)) {
@@ -2216,11 +2331,19 @@ function parseImportStatement(stmt: string): ParsedImport | undefined {
 }
 
 // Sort known JSON files according to curated orders
-function trySortKnownJson(input: string, filePath: string): string | null {
+function trySortKnownJson(input: string, filePath: string, cfg?: PickierConfig): string | null {
   if (RE_PACKAGE_JSON.test(filePath))
     return sortPackageJsonContent(input)
   if (RE_TSCONFIG_JSON.test(filePath))
     return sortTsconfigContent(input)
+  // Pretty-print generic .json files (skip .jsonc which may contain comments)
+  if (filePath.toLowerCase().endsWith('.json')) {
+    const data = parseJsonSafe(input)
+    if (data !== null) {
+      const space = cfg?.format?.indentStyle === 'tabs' ? '\t' : (cfg?.format?.indent ?? 2)
+      return JSON.stringify(data, null, space)
+    }
+  }
   return null
 }
 
