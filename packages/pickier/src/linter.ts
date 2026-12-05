@@ -1015,7 +1015,7 @@ function getPluginPlan(cfg: PickierConfig): PluginPlan {
       // bare rule names within the code-plugin group, while keeping file-type
       // plugins (markdown, shell, stx, publint, lockfile) independent so e.g.
       // `stx/no-multi-spaces` is never shadowed by `style/no-multi-spaces`.
-      const isFileScopedPlugin = plugin.name === 'markdown' || plugin.name === 'shell' || plugin.name === 'stx' || plugin.name === 'css' || plugin.name === 'json' || plugin.name === 'yaml' || plugin.name === 'publint' || plugin.name === 'lockfile'
+      const isFileScopedPlugin = plugin.name === 'markdown' || plugin.name === 'shell' || plugin.name === 'stx' || plugin.name === 'css' || plugin.name === 'json' || plugin.name === 'yaml' || plugin.name === 'security' || plugin.name === 'publint' || plugin.name === 'lockfile'
       const dedupKey = isFileScopedPlugin ? `${plugin.name}/${ruleName}` : ruleName
       if (executedRules.has(dedupKey))
         continue
@@ -1081,6 +1081,8 @@ function shouldRunPlannedRule(rule: PlannedRule, filePath: string, content: stri
       return /\.jsonc?$/i.test(filePath)
     case 'yaml':
       return /\.ya?ml$/i.test(filePath)
+    case 'security':
+      return !isLockfilePath(filePath)
     case 'publint':
       return /(?:^|[/\\])package\.json$/.test(filePath)
     case 'lockfile':

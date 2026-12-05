@@ -11,6 +11,7 @@ import { publintPlugin } from './publint'
 import { pickierPlugin } from './pickier'
 import { qualityPlugin } from './quality'
 import { regexpPlugin } from './regexp'
+import { securityPlugin } from './security'
 import { shellPlugin } from './shell'
 import { spellPlugin } from './spell'
 import { stxPlugin } from './stx'
@@ -34,6 +35,7 @@ export function getAllPlugins(): PickierPlugin[] {
     cssPlugin, // css/ prefix for CSS stylesheet rules
     jsonPlugin, // json/ prefix for JSON & JSONC validation rules
     yamlPlugin, // yaml/ prefix for YAML validation rules
+    securityPlugin, // security/ prefix for opt-in security & secret hygiene rules
     spellPlugin, // spell/ prefix for spell-check rules (requires ts-spell-check)
     nodePlugin, // node/ prefix for Node.js-specific rules
     lockfilePlugin, // lockfile/ prefix for lockfile security rules

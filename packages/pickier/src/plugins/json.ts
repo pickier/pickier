@@ -3,6 +3,7 @@ import {
   jsonNoCommentsRule,
   jsonNoDuplicateKeysRule,
   jsonNoTrailingCommaRule,
+  jsonSortKeysRule,
   validJsonRule,
 } from '../rules/json'
 
@@ -23,5 +24,6 @@ export const jsonPlugin: PickierPlugin = {
     'no-comments': jsonOnly(jsonNoCommentsRule),
     'no-duplicate-keys': jsonOnly(jsonNoDuplicateKeysRule),
     'valid-json': jsonOnly(validJsonRule),
+    'sort-keys': jsonOnly(jsonSortKeysRule),
   },
 }

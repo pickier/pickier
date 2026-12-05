@@ -339,3 +339,96 @@ export const jsonNoCommentsRule: RuleModule = {
     return issues
   },
 }
+
+// ---------------------------------------------------------------------------
+// json/sort-keys (opt-in, fixable)
+// ---------------------------------------------------------------------------
+
+function sortJsonValueDeep(value: unknown): unknown {
+  if (Array.isArray(value))
+    return value.map(sortJsonValueDeep)
+  if (value !== null && typeof value === 'object') {
+    const obj = value as Record<string, unknown>
+    const sorted: Record<string, unknown> = {}
+    for (const key of Object.keys(obj).sort((a, b) => a.localeCompare(b)))
+      sorted[key] = sortJsonValueDeep(obj[key])
+    return sorted
+  }
+  return value
+}
+
+function findUnsortedKey(value: unknown): { prev: string, curr: string } | null {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const found = findUnsortedKey(item)
+      if (found) return found
+    }
+    return null
+  }
+  if (value !== null && typeof value === 'object') {
+    const obj = value as Record<string, unknown>
+    const keys = Object.keys(obj)
+    for (let i = 1; i < keys.length; i++) {
+      if (keys[i - 1].localeCompare(keys[i]) > 0)
+        return { prev: keys[i - 1], curr: keys[i] }
+    }
+    for (const key of keys) {
+      const found = findUnsortedKey(obj[key])
+      if (found) return found
+    }
+  }
+  return null
+}
+
+export const jsonSortKeysRule: RuleModule = {
+  meta: {
+    docs: 'Enforce alphabetically sorted keys in strict `.json` objects (opt-in, auto-fixable).',
+    recommended: false,
+  },
+
+  check: (content, ctx) => {
+    if (isJsoncFile(ctx.filePath) || !content.trim())
+      return []
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(content)
+    }
+    catch {
+      return []
+    }
+    const unsorted = findUnsortedKey(parsed)
+    if (!unsorted)
+      return []
+
+    const keyPattern = new RegExp(`"${unsorted.curr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"\\s*:`)
+    const m = keyPattern.exec(content)
+    const pos = m ? offsetToLineCol(content, m.index) : { line: 1, column: 1 }
+
+    return [{
+      filePath: ctx.filePath,
+      line: pos.line,
+      column: pos.column,
+      ruleId: 'json/sort-keys',
+      message: `Expected object keys to be sorted alphabetically ("${unsorted.curr}" should come before "${unsorted.prev}")`,
+      severity: 'warning',
+      help: 'Run with `--fix` to sort JSON object keys alphabetically.',
+    }]
+  },
+
+  fix: (content, ctx) => {
+    if (isJsoncFile(ctx.filePath) || !content.trim())
+      return content
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(content)
+    }
+    catch {
+      return content
+    }
+    if (!findUnsortedKey(parsed))
+      return content
+    const indent = ctx.config.format.indent || 2
+    const trailingNl = content.endsWith('\n') ? '\n' : ''
+    return `${JSON.stringify(sortJsonValueDeep(parsed), null, indent)}${trailingNl}`
+  },
+}

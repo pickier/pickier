@@ -314,11 +314,17 @@ export const defaultConfig: PickierConfig = {
     'json/no-comments': 'error',
     'json/no-duplicate-keys': 'error',
     'json/valid-json': 'error',
+    'json/sort-keys': 'off',
     // YAML validation rules
     'yaml/no-tabs': 'error',
     'yaml/no-trailing-spaces': 'warn',
     'yaml/no-duplicate-keys': 'error',
     'yaml/valid-yaml': 'error',
+    // Security rules (opt-in)
+    'security/no-hardcoded-secrets': 'off',
+    'security/no-inner-html': 'off',
+    'security/no-document-write': 'off',
+    'security/no-implied-eval': 'off',
     // Spell-check rules (requires optional ts-spell-check dependency)
     'spell/check': 'off',
     'spell/check-comments': 'off',
