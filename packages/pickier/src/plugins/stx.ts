@@ -31,9 +31,13 @@ import {
 } from '../rules/stx/component-rules'
 import { maxAttributesPerLineRule } from '../rules/stx/max-attributes-per-line'
 import {
+  noInlineDomAccessRule,
   noUnusedScriptImportsRule,
   scriptImportsRule,
+  scriptNoVarRule,
   scriptPreferConstRule,
+  scriptQuotesRule,
+  scriptSortImportsRule,
 } from '../rules/stx/script-blocks'
 import {
   elementNewlineRule,
@@ -42,6 +46,8 @@ import {
   htmlSelfClosingRule,
   mustacheInterpolationSpacingRule,
   paddingLineBetweenBlocksRule,
+  stxNoMultipleEmptyLinesRule,
+  stxNoTrailingSpacesRule,
 } from '../rules/stx/template-formatting'
 import { stxOnly } from './utils'
 
@@ -73,6 +79,8 @@ export const stxPlugin: PickierPlugin = {
     'no-useless-mustaches': stxOnly(noUselessMustachesRule),
     'no-duplicate-class': stxOnly(noDuplicateClassRule),
     'html-comment-content-spacing': stxOnly(htmlCommentContentSpacingRule),
+    'no-trailing-spaces': stxOnly(stxNoTrailingSpacesRule),
+    'no-multiple-empty-lines': stxOnly(stxNoMultipleEmptyLinesRule),
     'html-indent': stxOnly(htmlIndentRule),
 
     // Component correctness, a11y & security
@@ -93,8 +101,12 @@ export const stxPlugin: PickierPlugin = {
     'no-unsafe-raw-html': stxOnly(noUnsafeRawHtmlRule),
 
     // Embedded <script> block rules
+    'script-no-var': stxOnly(scriptNoVarRule),
     'script-prefer-const': stxOnly(scriptPreferConstRule),
+    'script-quotes': stxOnly(scriptQuotesRule),
+    'script-sort-imports': stxOnly(scriptSortImportsRule),
     'script-imports': stxOnly(scriptImportsRule),
     'no-unused-script-imports': stxOnly(noUnusedScriptImportsRule),
+    'no-inline-dom-access': stxOnly(noInlineDomAccessRule),
   },
 }

@@ -814,3 +814,164 @@ export const htmlCommentContentSpacingRule: RuleModule = {
     return applyTextEdits(content, edits)
   },
 }
+
+// ---------------------------------------------------------------------------
+// stx/no-trailing-spaces
+// ---------------------------------------------------------------------------
+
+function preformattedLineNumbers(source: string): Set<number> {
+  const parsed = parseStx(source)
+  const skip = new Set<number>()
+  let preDepth = 0
+  let preStartLine = -1
+  for (const tok of parsed.tokens) {
+    const lower = tok.tagName.toLowerCase()
+    if (lower === 'pre' || lower === 'textarea') {
+      if (tok.kind === 'open' && !tok.selfClosing) {
+        if (preDepth === 0) preStartLine = tok.line
+        preDepth++
+      }
+      else if (tok.kind === 'close') {
+        preDepth = Math.max(0, preDepth - 1)
+        if (preDepth === 0 && preStartLine !== -1) {
+          for (let ln = preStartLine; ln <= tok.line; ln++)
+            skip.add(ln)
+          preStartLine = -1
+        }
+      }
+    }
+  }
+  return skip
+}
+
+export const stxNoTrailingSpacesRule: RuleModule = {
+  meta: {
+    docs: 'Disallow trailing whitespace on lines in STX templates (preserving `<pre>` and `<textarea>`).',
+    recommended: true,
+  },
+
+  check: (content, ctx) => {
+    const skip = preformattedLineNumbers(content)
+    const lines = content.split('\n')
+    const issues: LintIssue[] = []
+
+    for (let i = 0; i < lines.length; i++) {
+      const lineNo = i + 1
+      if (skip.has(lineNo))
+        continue
+      const line = lines[i]!
+      const trimmed = line.replace(/[ \t]+$/, '')
+      if (trimmed.length < line.length) {
+        issues.push({
+          filePath: ctx.filePath,
+          line: lineNo,
+          column: trimmed.length + 1,
+          ruleId: 'stx/no-trailing-spaces',
+          message: 'Trailing spaces not allowed',
+          severity: 'warning',
+          help: 'Remove trailing whitespace or run with --fix.',
+        })
+      }
+    }
+
+    return issues
+  },
+
+  fix: (content) => {
+    const skip = preformattedLineNumbers(content)
+    const lines = content.split('\n')
+    let changed = false
+
+    for (let i = 0; i < lines.length; i++) {
+      if (skip.has(i + 1))
+        continue
+      const line = lines[i]!
+      const trimmed = line.replace(/[ \t]+$/, '')
+      if (trimmed.length < line.length) {
+        lines[i] = trimmed
+        changed = true
+      }
+    }
+
+    return changed ? lines.join('\n') : content
+  },
+}
+
+// ---------------------------------------------------------------------------
+// stx/no-multiple-empty-lines
+// ---------------------------------------------------------------------------
+
+export const stxNoMultipleEmptyLinesRule: RuleModule = {
+  meta: {
+    docs: 'Disallow multiple consecutive blank lines in STX templates.',
+    recommended: true,
+  },
+
+  check: (content, ctx) => {
+    const maxBlanks = Math.max(0, ctx.config?.format?.maxConsecutiveBlankLines ?? 1)
+    const skip = preformattedLineNumbers(content)
+    const lines = content.split('\n')
+    const issues: LintIssue[] = []
+    let blankRun = 0
+
+    for (let i = 0; i < lines.length; i++) {
+      const lineNo = i + 1
+      if (skip.has(lineNo)) {
+        blankRun = 0
+        continue
+      }
+      if (lines[i]!.trim() === '') {
+        blankRun++
+        if (blankRun === maxBlanks + 1) {
+          issues.push({
+            filePath: ctx.filePath,
+            line: lineNo,
+            column: 1,
+            ruleId: 'stx/no-multiple-empty-lines',
+            message: `More than ${maxBlanks} blank ${maxBlanks === 1 ? 'line' : 'lines'} not allowed`,
+            severity: 'warning',
+            help: `Collapse consecutive blank lines to at most ${maxBlanks}, or run with --fix.`,
+          })
+        }
+      }
+      else {
+        blankRun = 0
+      }
+    }
+
+    return issues
+  },
+
+  fix: (content, ctx) => {
+    const maxBlanks = Math.max(0, ctx.config?.format?.maxConsecutiveBlankLines ?? 1)
+    const skip = preformattedLineNumbers(content)
+    const lines = content.split('\n')
+    const out: string[] = []
+    let blankRun = 0
+    let changed = false
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!
+      if (skip.has(i + 1)) {
+        blankRun = 0
+        out.push(line)
+        continue
+      }
+      if (line.trim() === '') {
+        blankRun++
+        if (blankRun <= maxBlanks) {
+          out.push(line)
+        }
+        else {
+          changed = true
+        }
+      }
+      else {
+        blankRun = 0
+        out.push(line)
+      }
+    }
+
+    return changed ? out.join('\n') : content
+  },
+}
