@@ -1,4 +1,8 @@
 import type { RuleModule } from '../../types'
+import { maskNonCode, transformCodeRegions } from '../../lexer'
+
+const EQ_RE = /(?<![=!])==(?!=)/g
+const NEQ_RE = /(?<!!)!=(?!=)/g
 
 export const eqeqeqRule: RuleModule = {
   meta: {
@@ -6,34 +10,36 @@ export const eqeqeqRule: RuleModule = {
     recommended: true,
   },
   check: (text, ctx) => {
+    if (!text.includes('==') && !text.includes('!='))
+      return []
+
     const issues: ReturnType<RuleModule['check']> = []
-    const lines = text.split(/\r?\n/)
+    const lines = maskNonCode(text).split(/\r?\n/)
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
+      if (!line.includes('==') && !line.includes('!='))
+        continue
 
-      // Match == (but not ===) and != (but not !==)
-      // Look ahead/behind to avoid matching === or !==
-      const eqPattern = /([^=!])(\s*)(==)(\s*)([^=])/g
-      const neqPattern = /([^!])(\s*)(!=)(\s*)([^=])/g
-
-      let match
-      for (match = eqPattern.exec(line); match !== null; match = eqPattern.exec(line)) {
+      let match: RegExpExecArray | null
+      EQ_RE.lastIndex = 0
+      for (match = EQ_RE.exec(line); match !== null; match = EQ_RE.exec(line)) {
         issues.push({
           filePath: ctx.filePath,
           line: i + 1,
-          column: Math.max(1, match.index + 2), // +2 to skip the first character
+          column: match.index + 1,
           ruleId: 'eslint/eqeqeq',
           message: 'Expected \'===\' and instead saw \'==\'',
           severity: 'error',
         })
       }
 
-      for (match = neqPattern.exec(line); match !== null; match = neqPattern.exec(line)) {
+      NEQ_RE.lastIndex = 0
+      for (match = NEQ_RE.exec(line); match !== null; match = NEQ_RE.exec(line)) {
         issues.push({
           filePath: ctx.filePath,
           line: i + 1,
-          column: Math.max(1, match.index + 2), // +2 to skip the first character
+          column: match.index + 1,
           ruleId: 'eslint/eqeqeq',
           message: 'Expected \'!==\' and instead saw \'!=\'',
           severity: 'error',
@@ -44,15 +50,15 @@ export const eqeqeqRule: RuleModule = {
     return issues
   },
   fix: (text) => {
-    let fixed = text
+    if (!text.includes('==') && !text.includes('!='))
+      return text
 
-    // Replace != with !== (do this first to avoid conflicts)
-    // Use word boundaries and lookahead to avoid replacing !==
-    fixed = fixed.replace(/([^!])(\s*)(!=)(\s*)([^=])/g, '$1$2!==$4$5')
-
-    // Replace == with === (avoid replacing ===)
-    fixed = fixed.replace(/([^=!])(\s*)(==)(\s*)([^=])/g, '$1$2===$4$5')
-
-    return fixed
+    return transformCodeRegions(text, (slice) => {
+      if (!slice.includes('==') && !slice.includes('!='))
+        return slice
+      return slice
+        .replace(NEQ_RE, '!==')
+        .replace(EQ_RE, '===')
+    })
   },
 }
