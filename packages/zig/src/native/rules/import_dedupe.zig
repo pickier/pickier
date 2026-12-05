@@ -9,6 +9,7 @@ const text = @import("../text.zig");
 const import_source = @import("st_import_source.zig");
 
 pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) anyerror!void {
+    if (std.mem.indexOf(u8, ctx.content, "import") == null) return;
     const a = ctx.allocator;
     const lines = try text.splitLines(a, ctx.content);
     var seen = std.StringHashMap(void).init(a);

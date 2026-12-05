@@ -8,6 +8,8 @@ const types = @import("types.zig");
 const registry = @import("registry.zig");
 const builtins = @import("builtins.zig");
 const directives = @import("directives.zig");
+const lexer = @import("lexer.zig");
+const js = @import("nuv_js.zig");
 const text = @import("text.zig");
 
 const Issue = types.Issue;
@@ -93,6 +95,8 @@ pub fn lintFile(allocator: Allocator, path: []const u8, content: []const u8, set
     // checks; the TypeScript linter handles that file instead.
     if (text.hasShellShebang(content)) return error.Declined;
     text.resetLineCache();
+    lexer.resetLexCache();
+    js.resetUtf16Cache();
     var suppress = try directives.parseDisableDirectives(content, allocator);
     var comment_lines = if (isCodePath(path))
         try directives.getCommentLines(content, allocator)

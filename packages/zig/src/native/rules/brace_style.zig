@@ -11,6 +11,7 @@ const text = @import("../text.zig");
 const rule_id = "style/brace-style";
 
 pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) anyerror!void {
+    if (std.mem.indexOfScalar(u8, ctx.content, '{') == null and std.mem.indexOfScalar(u8, ctx.content, '}') == null) return;
     const a = ctx.allocator;
     const lines = try text.splitLines(a, ctx.content);
 

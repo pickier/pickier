@@ -284,12 +284,33 @@ fn attrTail(s: []const u8, from: usize, template: bool, f: *Finders) ?Found {
     return .{ .value = s[i + 2 .. close], .end = close + 2 };
 }
 
-/// `\b(?:class|className|:class)` + tail, anchored at `p`
-fn attrAt(s: []const u8, p: usize, template: bool, f: *Finders) ?Found {
-    if (!isBoundary(s, p)) return null;
-    for ([_][]const u8{ "class", "className", ":class" }) |kw| {
-        if (!std.mem.startsWith(u8, s[p..], kw)) continue;
-        if (attrTail(s, p + kw.len, template, f)) |found| return found;
+/// `(?:\b(?:class|className|x-class|x-bind:class)|(?:^|[\s<'"`]):class)` + tail,
+/// given the byte index `at` of the `"class"` substring.
+fn attrAtClass(s: []const u8, at: usize, template: bool, f: *Finders) ?struct { index: usize, found: Found } {
+    // 1. `x-bind:class`
+    if (at >= 7 and std.mem.eql(u8, s[at - 7 .. at], "x-bind:") and isBoundary(s, at - 7)) {
+        if (attrTail(s, at + 5, template, f)) |found| return .{ .index = at - 7, .found = found };
+    }
+    // 2. `x-class`
+    if (at >= 2 and std.mem.eql(u8, s[at - 2 .. at], "x-") and isBoundary(s, at - 2)) {
+        if (attrTail(s, at + 5, template, f)) |found| return .{ .index = at - 2, .found = found };
+    }
+    // 3. `(?:^|[\s<'"`]):class`
+    if (at >= 1 and s[at - 1] == ':') {
+        const ok_before = if (at == 1) true else blk: {
+            const b = s[at - 2];
+            break :blk text.isAsciiSpace(b) or b == '<' or b == '\'' or b == '"' or b == '`' or text.whitespaceLenAt(s, at - 2) > 0;
+        };
+        if (ok_before) {
+            if (attrTail(s, at + 5, template, f)) |found| return .{ .index = at - 1, .found = found };
+        }
+    }
+    // 4. `\bclassName` or `\bclass`
+    if (isBoundary(s, at)) {
+        if (std.mem.startsWith(u8, s[at..], "className")) {
+            if (attrTail(s, at + 9, template, f)) |found| return .{ .index = at, .found = found };
+        }
+        if (attrTail(s, at + 5, template, f)) |found| return .{ .index = at, .found = found };
     }
     return null;
 }
@@ -311,35 +332,53 @@ const Pattern = enum { attr, attr_template, util };
 
 fn extractClassValues(a: Allocator, content: []const u8) ![]Match {
     var matches: std.ArrayList(Match) = .empty;
-    const needles = [_][]const u8{ "class", "clsx", "cn(", "tw(", "cva(", "tv(" };
-    var any = false;
-    for (needles) |n| {
-        if (std.mem.indexOf(u8, content, n) != null) {
-            any = true;
-            break;
+    const has_class = std.mem.indexOf(u8, content, "class") != null;
+    const has_eq = has_class and std.mem.indexOfScalar(u8, content, '=') != null;
+    const has_attr = has_eq;
+    const has_attr_tmpl = has_eq and std.mem.indexOf(u8, content, "{`") != null;
+    const util_needles = [_][]const u8{ "clsx", "cn", "tw", "cva", "tv" };
+    var has_util = false;
+    if (std.mem.indexOfScalar(u8, content, '(') != null) {
+        for (util_needles) |n| {
+            if (std.mem.indexOf(u8, content, n) != null) {
+                has_util = true;
+                break;
+            }
         }
     }
-    if (!any) return matches.items;
+    if (!has_attr and !has_attr_tmpl and !has_util) return matches.items;
 
     var scratch: std.ArrayList(u8) = .empty;
     for ([_]Pattern{ .attr, .attr_template, .util }) |pattern| {
+        if (pattern == .attr and !has_attr) continue;
+        if (pattern == .attr_template and !has_attr_tmpl) continue;
+        if (pattern == .util and !has_util) continue;
+
         var f: Finders = .{};
         var p: usize = 0;
+        if (pattern == .attr or pattern == .attr_template) {
+            // Jump directly between occurrences of "class" via SIMD search.
+            while (std.mem.indexOfPos(u8, content, p, "class")) |at| {
+                const res = attrAtClass(content, at, pattern == .attr_template, &f) orelse {
+                    p = at + 5;
+                    continue;
+                };
+                p = res.found.end;
+                const value = res.found.value;
+                if (text.trim(value).len == 0) continue;
+                if (try looksLikeJsExpression(a, &scratch, value)) continue;
+                const start = std.mem.indexOfPos(u8, content, res.index, value) orelse continue;
+                try matches.append(a, .{ .value = value, .start = start });
+            }
+            continue;
+        }
         while (p < content.len) {
             const c = content[p];
-            const candidate = switch (pattern) {
-                .attr, .attr_template => c == 'c' or c == ':',
-                .util => c == 'c' or c == 't',
-            };
-            if (!candidate) {
+            if (c != 'c' and c != 't') {
                 p += 1;
                 continue;
             }
-            const found = switch (pattern) {
-                .attr => attrAt(content, p, false, &f),
-                .attr_template => attrAt(content, p, true, &f),
-                .util => utilAt(content, p, &f),
-            } orelse {
+            const found = utilAt(content, p, &f) orelse {
                 p += 1;
                 continue;
             };

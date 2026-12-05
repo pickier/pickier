@@ -16,6 +16,8 @@ const other: u8 = 0x80;
 pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) anyerror!void {
     const a = ctx.allocator;
     const max = maxOption(ctx.options);
+    // When max >= 1, a line cannot have more than 1 statement without a semicolon.
+    if (max >= 1 and std.mem.indexOfScalar(u8, ctx.content, ';') == null) return;
     const masked = try lexer.maskNonCode(a, ctx.content);
     const lines = try text.splitLines(a, masked);
 

@@ -24,6 +24,7 @@ const message = "Unexpected string concatenation. Use template literals instead"
 const help = "Use template literals (backticks) instead of string concatenation. Example: `hello ${name}!` instead of 'hello ' + name + '!'";
 
 pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) anyerror!void {
+    if (std.mem.indexOfScalar(u8, ctx.content, '+') == null) return;
     const a = ctx.allocator;
     const masked = try lexer.maskNonCode(a, ctx.content);
     const lines = try text.splitLines(a, masked);

@@ -510,10 +510,50 @@ fn Elem(comptime S: type) type {
     return std.meta.Elem(S);
 }
 
+fn LexCache(comptime T: type) type {
+    return struct {
+        threadlocal var lex_ptr: ?[*]const T = null;
+        threadlocal var lex_len: usize = 0;
+        threadlocal var lex_val: LexResult = .{ .regions = &.{}, .templates = &.{} };
+
+        threadlocal var comments_ptr: ?[*]const T = null;
+        threadlocal var comments_len: usize = 0;
+        threadlocal var comments_val: []const T = &.{};
+
+        threadlocal var non_code_ptr: ?[*]const T = null;
+        threadlocal var non_code_len: usize = 0;
+        threadlocal var non_code_val: []const T = &.{};
+
+        fn reset() void {
+            lex_ptr = null;
+            lex_len = 0;
+            comments_ptr = null;
+            comments_len = 0;
+            non_code_ptr = null;
+            non_code_len = 0;
+        }
+    };
+}
+
+pub fn resetLexCache() void {
+    LexCache(u8).reset();
+    LexCache(u16).reset();
+}
+
 /// Lex `text` once, returning every comment, string, template-body and regex
-/// region.
+/// region. Cached per thread for the active file (reset by `pipeline.lintFile`).
 pub fn lexSource(allocator: std.mem.Allocator, text: anytype) !LexResult {
-    return Text(Elem(@TypeOf(text))).lex(allocator, text);
+    const T = Elem(@TypeOf(text));
+    const slice: []const T = text;
+    const C = LexCache(T);
+    if (C.lex_ptr == slice.ptr and C.lex_len == slice.len) {
+        return C.lex_val;
+    }
+    const res = try Text(T).lex(allocator, slice);
+    C.lex_ptr = slice.ptr;
+    C.lex_len = slice.len;
+    C.lex_val = res;
+    return res;
 }
 
 /// `text` with the contents of the chosen region kinds blanked. Returns
@@ -524,14 +564,34 @@ pub fn maskSource(allocator: std.mem.Allocator, text: anytype, options: MaskOpti
 
 /// Every comment's contents blanked; everything else as written.
 pub fn maskComments(allocator: std.mem.Allocator, text: anytype) ![]const Elem(@TypeOf(text)) {
-    const lexed = try lexSource(allocator, text);
-    return maskSource(allocator, text, .{ .comments = true }, lexed);
+    const T = Elem(@TypeOf(text));
+    const slice: []const T = text;
+    const C = LexCache(T);
+    if (C.comments_ptr == slice.ptr and C.comments_len == slice.len) {
+        return C.comments_val;
+    }
+    const lexed = try lexSource(allocator, slice);
+    const res = try maskSource(allocator, slice, .{ .comments = true }, lexed);
+    C.comments_ptr = slice.ptr;
+    C.comments_len = slice.len;
+    C.comments_val = res;
+    return res;
 }
 
 /// Only code left: comments, strings, template bodies and regex patterns blanked.
 pub fn maskNonCode(allocator: std.mem.Allocator, text: anytype) ![]const Elem(@TypeOf(text)) {
-    const lexed = try lexSource(allocator, text);
-    return maskSource(allocator, text, .{ .comments = true, .strings = true, .templates = true, .regex = true }, lexed);
+    const T = Elem(@TypeOf(text));
+    const slice: []const T = text;
+    const C = LexCache(T);
+    if (C.non_code_ptr == slice.ptr and C.non_code_len == slice.len) {
+        return C.non_code_val;
+    }
+    const lexed = try lexSource(allocator, slice);
+    const res = try maskSource(allocator, slice, .{ .comments = true, .strings = true, .templates = true, .regex = true }, lexed);
+    C.non_code_ptr = slice.ptr;
+    C.non_code_len = slice.len;
+    C.non_code_val = res;
+    return res;
 }
 
 /// For each line (split at `\n`), whether it begins inside a template-literal

@@ -32,14 +32,22 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
     if (bindings.items.len == 0) return;
 
     // Exclude declaration spans, preserving every other same-line use and
-    // every UTF-16 offset used by the report.
+    // every UTF-16 offset used by the report. Reuse the cached lexed comment
+    // regions directly instead of re-lexing the entire file a second time.
+    const lexed = try lexer.lexSource(allocator, text);
     const body = try allocator.dupe(u16, text);
+    for (lexed.regions) |region| {
+        if (region.kind != .comment) continue;
+        for (body[region.start..region.end]) |*unit| {
+            if (unit.* != '\n' and unit.* != '\r' and unit.* != 0x2028 and unit.* != 0x2029) unit.* = ' ';
+        }
+    }
     for (declarations.spans.items) |span| {
         for (body[span.start..span.end]) |*unit| {
             if (unit.* != '\n' and unit.* != '\r' and unit.* != 0x2028 and unit.* != 0x2029) unit.* = ' ';
         }
     }
-    const searchable = try lexer.maskComments(allocator, @as([]const u16, body));
+    const searchable: Str = body;
 
     // `(?<![\w$])name(?![\w$])` matches exactly where a maximal `[\w$]` run
     // equals the name: one pass over the runs marks the bound names seen.

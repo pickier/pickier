@@ -14,8 +14,22 @@ const std = @import("std");
 
 pub const Str = []const u16;
 
+threadlocal var utf16_cache_ptr: ?[*]const u8 = null;
+threadlocal var utf16_cache_len: usize = 0;
+threadlocal var utf16_cache_val: []u16 = &.{};
+
+pub fn resetUtf16Cache() void {
+    utf16_cache_ptr = null;
+    utf16_cache_len = 0;
+    utf16_cache_val = &.{};
+}
+
 /// The file as JavaScript sees it after `readFileSync(path, 'utf8')`.
+/// Cached per thread for the active file (reset by `pipeline.lintFile`).
 pub fn toUtf16(allocator: std.mem.Allocator, bytes: []const u8) ![]u16 {
+    if (utf16_cache_ptr == bytes.ptr and utf16_cache_len == bytes.len) {
+        return utf16_cache_val;
+    }
     var out = try std.ArrayList(u16).initCapacity(allocator, bytes.len);
     var i: usize = 0;
     while (i < bytes.len) {
@@ -61,6 +75,9 @@ pub fn toUtf16(allocator: std.mem.Allocator, bytes: []const u8) ![]u16 {
         }
         i += len;
     }
+    utf16_cache_ptr = bytes.ptr;
+    utf16_cache_len = bytes.len;
+    utf16_cache_val = out.items;
     return out.items;
 }
 
