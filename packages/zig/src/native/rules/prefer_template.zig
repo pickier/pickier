@@ -25,16 +25,32 @@ const help = "Use template literals (backticks) instead of string concatenation.
 
 pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) anyerror!void {
     if (std.mem.indexOfScalar(u8, ctx.content, '+') == null) return;
+    if (std.mem.indexOfAny(u8, ctx.content, "'\"`") == null) return;
     const a = ctx.allocator;
     const masked = try lexer.maskNonCode(a, ctx.content);
-    const lines = try text.splitLines(a, masked);
 
-    for (lines, 0..) |line, i| {
-        // Both patterns need a `+`
-        if (std.mem.indexOfScalar(u8, line, '+') == null) continue;
+    // Jump directly to `+` occurrences in `masked` rather than splitting the entire file.
+    var line_no: u32 = 1;
+    var counted_to: usize = 0;
+    var pos: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, masked, pos, '+')) |plus| {
+        const line_start = if (std.mem.lastIndexOfScalar(u8, masked[0..plus], '\n')) |nl| nl + 1 else 0;
+        const nl_after = std.mem.indexOfScalarPos(u8, masked, plus + 1, '\n');
+        var line_end = nl_after orelse masked.len;
+        if (nl_after != null and line_end > line_start and masked[line_end - 1] == '\r') line_end -= 1;
+        const line = masked[line_start..line_end];
+
+        // Count newlines since previous visited line
+        var k = counted_to;
+        while (std.mem.indexOfScalarPos(u8, masked[0..line_start], k, '\n')) |nl| {
+            line_no += 1;
+            k = nl + 1;
+        }
+        counted_to = line_start;
+
         if (checkLine(line)) |byte_col| {
             try out.append(a, .{
-                .line = @intCast(i + 1),
+                .line = line_no,
                 .column = @intCast(text.utf16Index(line, byte_col) + 1),
                 .rule_id = "general/prefer-template",
                 .message = message,
@@ -42,6 +58,8 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
                 .help = help,
             });
         }
+        // At most one issue per line; advance past this line
+        pos = if (nl_after) |nl| nl + 1 else break;
     }
 }
 

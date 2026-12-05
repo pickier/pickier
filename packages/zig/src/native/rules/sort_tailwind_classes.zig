@@ -315,17 +315,40 @@ fn attrAtClass(s: []const u8, at: usize, template: bool, f: *Finders) ?struct { 
     return null;
 }
 
-/// `\b(?:clsx|cn|tw|cva|tv)\s*\(\s*` + quoted string, anchored at `p`
-fn utilAt(s: []const u8, p: usize, f: *Finders) ?Found {
-    if (!isBoundary(s, p)) return null;
-    for ([_][]const u8{ "clsx", "cn", "tw", "cva", "tv" }) |kw| {
-        if (!std.mem.startsWith(u8, s[p..], kw)) continue;
-        var i = skipSpace(s, p + kw.len);
-        if (i >= s.len or s[i] != '(') continue;
-        i = skipSpace(s, i + 1);
-        if (quoted(s, i, f)) |found| return found;
+/// Match `\b(?:clsx|cn|tw|cva|tv)\s*` immediately preceding the `(` at `paren`,
+/// followed by `\s*` + quoted string. Returns the match start index and Found.
+fn utilAtParen(s: []const u8, paren: usize, f: *Finders) ?struct { index: usize, found: Found } {
+    var end = paren;
+    while (end > 0) {
+        const b = s[end - 1];
+        if (text.isAsciiSpace(b)) {
+            end -= 1;
+            continue;
+        }
+        // Check rare multi-byte UTF-8 whitespace (2-3 bytes)
+        if (b >= 0x80) {
+            if (end >= 2 and text.whitespaceLenAt(s, end - 2) == 2) {
+                end -= 2;
+                continue;
+            }
+            if (end >= 3 and text.whitespaceLenAt(s, end - 3) == 3) {
+                end -= 3;
+                continue;
+            }
+        }
+        break;
     }
-    return null;
+    var kw_start: ?usize = null;
+    for ([_][]const u8{ "clsx", "cva", "cn", "tw", "tv" }) |kw| {
+        if (end >= kw.len and std.mem.eql(u8, s[end - kw.len .. end], kw) and isBoundary(s, end - kw.len)) {
+            kw_start = end - kw.len;
+            break;
+        }
+    }
+    const index = kw_start orelse return null;
+    const i = skipSpace(s, paren + 1);
+    const found = quoted(s, i, f) orelse return null;
+    return .{ .index = index, .found = found };
 }
 
 const Pattern = enum { attr, attr_template, util };
@@ -372,23 +395,18 @@ fn extractClassValues(a: Allocator, content: []const u8) ![]Match {
             }
             continue;
         }
-        while (p < content.len) {
-            const c = content[p];
-            if (c != 'c' and c != 't') {
-                p += 1;
-                continue;
-            }
-            const found = utilAt(content, p, &f) orelse {
-                p += 1;
+        // Jump directly between `(` characters via SIMD search instead of scanning every byte.
+        while (std.mem.indexOfScalarPos(u8, content, p, '(')) |paren| {
+            const res = utilAtParen(content, paren, &f) orelse {
+                p = paren + 1;
                 continue;
             };
-            const index = p;
-            p = found.end;
-            const value = found.value;
+            p = res.found.end;
+            const value = res.found.value;
             if (text.trim(value).len == 0) continue;
             // Skip dynamic binding expressions
             if (try looksLikeJsExpression(a, &scratch, value)) continue;
-            const start = std.mem.indexOfPos(u8, content, index, value) orelse continue;
+            const start = std.mem.indexOfPos(u8, content, res.index, value) orelse continue;
             try matches.append(a, .{ .value = value, .start = start });
         }
     }

@@ -59,6 +59,10 @@ pub const RuleSetting = struct {
     severity: ?Severity,
     /// The rule's options from the config, as given
     options: ?std.json.Value = null,
+    /// Optional pre-resolved check function (populated once per batch in `batch.run`)
+    check_fn: ?CheckFn = null,
+    /// Optional pre-computed default help text (populated once per batch in `batch.run`)
+    default_help: ?[]const u8 = null,
 };
 
 pub const Settings = struct {

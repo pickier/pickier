@@ -7,22 +7,30 @@
 const std = @import("std");
 const types = @import("../types.zig");
 const text = @import("../text.zig");
+const js = @import("../nuv_js.zig");
 
 const rule_id = "style/brace-style";
 
 pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) anyerror!void {
-    if (std.mem.indexOfScalar(u8, ctx.content, '{') == null and std.mem.indexOfScalar(u8, ctx.content, '}') == null) return;
+    const has_open = std.mem.indexOfScalar(u8, ctx.content, '{') != null;
+    const has_close_kw = std.mem.indexOfScalar(u8, ctx.content, '}') != null and
+        (js.containsBytes(ctx.content, "else") or js.containsBytes(ctx.content, "catch") or js.containsBytes(ctx.content, "finally"));
+    if (!has_open and !has_close_kw) return;
     const a = ctx.allocator;
     const lines = try text.splitLines(a, ctx.content);
 
     for (lines, 0..) |line, i| {
+        const line_has_open = has_open and std.mem.indexOfScalar(u8, line, '{') != null;
+        const line_has_close = has_close_kw and std.mem.indexOfScalar(u8, line, '}') != null;
+        if (!line_has_open and !line_has_close) continue;
+
         const trimmed = text.trim(line);
 
         // Skip comment lines
         if (std.mem.startsWith(u8, trimmed, "//") or std.mem.startsWith(u8, trimmed, "/*")) continue;
 
         // `/\}\s+(?:else|catch|finally)\b/`
-        if (closingBraceWithNext(trimmed)) {
+        if (line_has_close and closingBraceWithNext(trimmed)) {
             const brace = std.mem.indexOfScalar(u8, trimmed, '}').?;
             try out.append(a, .{
                 .line = @intCast(i + 1),
@@ -34,7 +42,7 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
         }
 
         // An opening brace alone on its line
-        if (std.mem.eql(u8, trimmed, "{") and i > 0) {
+        if (line_has_open and std.mem.eql(u8, trimmed, "{") and i > 0) {
             const prev = text.trim(lines[i - 1]);
             // Standalone block scopes: the previous line is empty or a comment
             if (prev.len == 0 or std.mem.startsWith(u8, prev, "//") or std.mem.startsWith(u8, prev, "/*") or std.mem.endsWith(u8, prev, "*/"))

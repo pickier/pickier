@@ -111,7 +111,7 @@ pub fn lintFile(allocator: Allocator, path: []const u8, content: []const u8, set
     var raw: std.ArrayList(Issue) = .empty;
     for (settings.rules, 0..) |rule, rule_index| {
         if (!ruleApplies(rule.id, path)) continue;
-        const check = registry.lookup(rule.id) orelse return error.UnsupportedRule;
+        const check = rule.check_fn orelse registry.lookup(rule.id) orelse return error.UnsupportedRule;
         raw.clearRetainingCapacity();
         const ctx: types.RuleContext = .{
             .file_path = path,
@@ -125,7 +125,7 @@ pub fn lintFile(allocator: Allocator, path: []const u8, content: []const u8, set
             var issue = found;
             issue.rule_index = @intCast(rule_index);
             if (issue.help == null or issue.help.?.len == 0)
-                issue.help = try defaultHelp(allocator, rule.id);
+                issue.help = rule.default_help orelse try defaultHelp(allocator, rule.id);
             if (rule.severity) |sev| issue.severity = sev;
             if (directives.isSuppressed(issue.rule_id, issue.line, &suppress)) continue;
             if (has_comment_lines and comment_lines.get(issue.line) != null and skipOnCommentLine(issue.rule_id)) continue;

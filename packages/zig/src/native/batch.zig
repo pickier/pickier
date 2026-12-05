@@ -71,17 +71,19 @@ pub fn run(io: std.Io, arena: Allocator) !u8 {
     if (root.get("rules")) |list| {
         for (list.array.items) |item| {
             const id = item.object.get("id").?.string;
-            if (registry.lookup(id) == null) {
+            const check_fn = registry.lookup(id) orelse {
                 writeStderr(io, "lint-batch: rule not implemented natively: ");
                 writeStderr(io, id);
                 writeStderr(io, "\n");
                 return 2;
-            }
+            };
             const options = item.object.get("options");
             try rules.append(arena, .{
                 .id = id,
                 .severity = if (item.object.get("severity")) |v| (if (v == .string) types.Severity.parse(v.string) else null) else null,
                 .options = if (options != null and options.? != .null) options else null,
+                .check_fn = check_fn,
+                .default_help = try pipeline.defaultHelp(arena, id),
             });
         }
     }

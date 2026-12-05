@@ -31,6 +31,7 @@
 const std = @import("std");
 const types = @import("../types.zig");
 const text = @import("../text.zig");
+const js = @import("../nuv_js.zig");
 const lexer = @import("pc_lexer.zig");
 const rw = @import("pc_rest_walk.zig");
 
@@ -54,6 +55,8 @@ const Decl = struct {
 pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) anyerror!void {
     const a = ctx.allocator;
     const t = ctx.content;
+    // Only `let` and `var` declarations can trigger prefer-const.
+    if (!js.containsBytes(t, "let") and !js.containsBytes(t, "var")) return;
 
     var decls: std.ArrayList(Decl) = .empty;
     var line_no: u32 = 0;
