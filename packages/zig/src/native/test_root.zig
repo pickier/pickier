@@ -37,4 +37,8 @@ test {
     _ = @import("rules/no_new_wrappers.zig");
     _ = @import("rules/no_proto.zig");
     _ = @import("rules/use_isnan.zig");
+    _ = @import("rules/no_alert.zig");
+    _ = @import("rules/no_eval.zig");
+    _ = @import("rules/no_with.zig");
+    _ = @import("rules/no_caller.zig");
 }
