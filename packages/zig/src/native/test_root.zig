@@ -26,4 +26,7 @@ test {
     _ = @import("rules/padded_blocks.zig");
     _ = @import("rules/no_mixed_spaces_and_tabs.zig");
     _ = @import("rules/spaced_comment.zig");
+    _ = @import("rules/no_tabs.zig");
+    _ = @import("rules/no_ts_export_equal.zig");
+    _ = @import("rules/no_require_imports.zig");
 }
