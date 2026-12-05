@@ -1516,7 +1516,7 @@ export const noUnusedVarsRule: RuleModule = {
                     }
                   }
 
-                  // Two more type-signature contexts the backward scan above
+                  // Three more type-signature contexts the backward scan above
                   // doesn't catch on its own:
                   //
                   // 1. `type Foo = (x: T) => U` / `export type Foo = ...`
@@ -1533,6 +1533,12 @@ export const noUnusedVarsRule: RuleModule = {
                       isTypeSignature = true
                     }
                     else if (/\bas\s+$/.test(beforeParen)) {
+                      isTypeSignature = true
+                    }
+                    // 3. `new (...args: any[]) => T` (or `abstract new`): a
+                    //    constructor type. `new (x) =>` is not a value
+                    //    expression, so this holds wherever it appears.
+                    else if (/\bnew\s+$/.test(beforeParen)) {
                       isTypeSignature = true
                     }
                   }

@@ -1590,7 +1590,7 @@ const Checker = struct {
             }
         }
         const before = line[0..open];
-        return isTypeAliasPrefix(before) or endsWithAs(before);
+        return isTypeAliasPrefix(before) or endsWithAs(before) or endsWithNew(before);
     }
 
     /// `/^\s*(?:export\s+)?(?:declare\s+)?type\s+\w[\w$]*\s*(?:<[^>]*>)?\s*=\s*$/`
@@ -1622,6 +1622,13 @@ const Checker = struct {
         const t = js.trimEnd(s);
         if (t.len == s.len or !js.endsWith(t, "as")) return false;
         return t.len == 2 or !js.isWord(t[t.len - 3]);
+    }
+
+    /// `/\bnew\s+$/`: a constructor type, `new (...args: any[]) => T`.
+    fn endsWithNew(s: Str) bool {
+        const t = js.trimEnd(s);
+        if (t.len == s.len or !js.endsWith(t, "new")) return false;
+        return t.len == 3 or !js.isWord(t[t.len - 4]);
     }
 
     /// `/\)\s*:\s*[$A-Z_][\w$]*\s+is$/i` on a right-trimmed string
