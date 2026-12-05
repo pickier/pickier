@@ -1,17 +1,20 @@
 import type { LintIssue, LintOptions, PickierConfig } from './types'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, relative, resolve } from 'node:path'
+import { dirname, relative, resolve, sep } from 'node:path'
 import { version } from '../package.json'
 
 /**
  * Lint results kept between runs (`--cache`, or `lint.cache` in the config).
  *
  * An entry is a file's issues together with a hash of the content they were
- * computed from, so an edited file is linted again. The cache as a whole is
- * only reused by a run with the same Pickier version, the same resolved
- * config - rule functions included, so a changed plugin invalidates it - and
- * the same run options; anything else starts from empty. Runs that write
- * files (`--fix`, `--write`) neither read nor write it.
+ * computed from (plus optional `mtimeMs` and `size` for fast stat-based hits
+ * without reading unchanged files from disk). When `mtimeMs`/`size` differ
+ * (e.g. a fresh CI checkout reusing a shared cache), it falls back to reading
+ * and verifying the content hash. The cache as a whole is only reused by a run
+ * with the same Pickier version, the same resolved config - rule functions
+ * included, so a changed plugin invalidates it - and the same run options;
+ * anything else starts from empty. Runs that write files (`--fix`, `--write`)
+ * neither read nor write it.
  * Internal execution failures are retried: they describe a failed check,
  * not a completed result for that content.
  *
@@ -22,24 +25,33 @@ import { version } from '../package.json'
  */
 export const DEFAULT_CACHE_LOCATION = '.pickiercache'
 
-/** The file's path as the cache keys it: relative to the working directory. */
-function entryKey(file: string): string {
-  return relative(process.cwd(), resolve(process.cwd(), file))
-}
-
 /** Stands in for the linted file's own path inside a cached issue. */
 const SAME_FILE = ''
 
+export interface FileStatStamp {
+  mtimeMs: number
+  size: number
+}
+
+interface CacheEntry {
+  hash: string
+  mtimeMs?: number
+  size?: number
+  issues: LintIssue[]
+}
+
 interface CacheFile {
   key: string
-  files: Record<string, { hash: string, issues: LintIssue[] }>
+  files: Record<string, CacheEntry>
 }
 
 export interface LintCache {
+  /** Fast-path hit when file mtimeMs and size match the stored stamp without reading file contents. */
+  getByStat: (file: string, mtimeMs: number, size: number) => LintIssue[] | undefined
   /** The cached issues for `file`, if its content is what they were computed from. */
-  get: (file: string, content: string) => LintIssue[] | undefined
-  set: (file: string, content: string, issues: LintIssue[]) => void
-  /** Write the cache, keeping only the files linted in this run. */
+  get: (file: string, content: string, stat?: FileStatStamp) => LintIssue[] | undefined
+  set: (file: string, content: string, issues: LintIssue[], stat?: FileStatStamp) => void
+  /** Write the cache if anything changed, keeping only the files linted in this run. */
   save: () => void
 }
 
@@ -66,40 +78,91 @@ export function cacheApplies(cfg: PickierConfig, options: LintOptions): boolean 
 }
 
 export function openLintCache(cfg: PickierConfig, options: LintOptions, location: string = options.cacheLocation ?? cfg.lint?.cacheLocation ?? DEFAULT_CACHE_LOCATION): LintCache {
-  const path = resolve(process.cwd(), location)
+  const cwd = process.cwd()
+  const cwdPrefix = cwd.endsWith(sep) ? cwd : cwd + sep
+  const entryKey = (file: string): string => {
+    if (file.startsWith(cwdPrefix))
+      return file.slice(cwdPrefix.length)
+    return relative(cwd, resolve(cwd, file))
+  }
+
+  const path = resolve(cwd, location)
   const key = runKey(cfg, options)
   let previous: CacheFile['files'] = {}
+  let hadValidCache = false
+  let prevCount = 0
   try {
     const stored = JSON.parse(readFileSync(path, 'utf8')) as CacheFile
-    if (stored.key === key && stored.files && typeof stored.files === 'object')
+    if (stored.key === key && stored.files && typeof stored.files === 'object') {
       previous = stored.files
+      hadValidCache = true
+      prevCount = Object.keys(previous).length
+    }
   }
   catch {
     // No cache yet, or unreadable: start empty
   }
   const next: CacheFile['files'] = {}
+  let nextCount = 0
+  let dirty = !hadValidCache
+
+  const hydrate = (entry: CacheEntry, file: string): LintIssue[] => {
+    if (entry.issues.length === 0)
+      return []
+    return entry.issues.map(issue => issue.filePath === SAME_FILE ? { ...issue, filePath: file } : issue)
+  }
 
   return {
-    get(file, content) {
-      const key = entryKey(file)
-      const entry = previous[key]
-      if (entry && entry.hash === hashContent(content) && completedChecks(entry.issues)) {
-        next[key] = entry
-        return entry.issues.map(issue => issue.filePath === SAME_FILE ? { ...issue, filePath: file } : issue)
+    getByStat(file, mtimeMs, size) {
+      const k = entryKey(file)
+      const entry = previous[k]
+      if (entry && entry.mtimeMs === mtimeMs && entry.size === size && completedChecks(entry.issues)) {
+        if (!Object.prototype.hasOwnProperty.call(next, k))
+          nextCount++
+        next[k] = entry
+        return hydrate(entry, file)
       }
       return undefined
     },
-    set(file, content, issues) {
+    get(file, content, stat) {
+      const k = entryKey(file)
+      const entry = previous[k]
+      if (entry && entry.hash === hashContent(content) && completedChecks(entry.issues)) {
+        if (!Object.prototype.hasOwnProperty.call(next, k))
+          nextCount++
+        if (stat && (entry.mtimeMs !== stat.mtimeMs || entry.size !== stat.size)) {
+          next[k] = { ...entry, mtimeMs: stat.mtimeMs, size: stat.size }
+          dirty = true
+        }
+        else {
+          next[k] = entry
+        }
+        return hydrate(entry, file)
+      }
+      return undefined
+    },
+    set(file, content, issues, stat) {
+      const k = entryKey(file)
       if (!completedChecks(issues)) {
-        delete next[entryKey(file)]
+        if (Object.prototype.hasOwnProperty.call(next, k)) {
+          delete next[k]
+          nextCount--
+        }
+        dirty = true
         return
       }
-      next[entryKey(file)] = {
+      if (!Object.prototype.hasOwnProperty.call(next, k))
+        nextCount++
+      next[k] = {
         hash: hashContent(content),
+        ...(stat ? { mtimeMs: stat.mtimeMs, size: stat.size } : {}),
         issues: issues.map(issue => issue.filePath === file ? { ...issue, filePath: SAME_FILE } : issue),
       }
+      dirty = true
     },
     save() {
+      if (!dirty && hadValidCache && nextCount === prevCount)
+        return
       try {
         mkdirSync(dirname(path), { recursive: true })
         writeFileSync(path, JSON.stringify({ key, files: next } satisfies CacheFile))

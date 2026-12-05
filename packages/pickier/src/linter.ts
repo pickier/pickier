@@ -2982,31 +2982,50 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
 
     let issueArrays: LintIssue[][]
     if (cacheApplies(cfg, options)) {
-      // Files whose content is what their cached issues came from are not
-      // linted again; the rest are, and their issues go into the cache.
+      // Fast-path unchanged files via stat (mtimeMs + size) without reading file contents.
+      // When stat differs (e.g. fresh CI checkout), fall back to reading + content hash.
       const cache = openLintCache(cfg, options)
-      const contents = files.map((f) => {
-        try {
-          return readFileSync(f, 'utf8')
-        }
-        catch {
-          return null
-        }
-      })
       issueArrays = new Array<LintIssue[]>(files.length)
       const misses: number[] = []
+      const missContents: Array<string | null> = []
+      const missStats: Array<{ mtimeMs: number, size: number } | undefined> = []
       for (let i = 0; i < files.length; i++) {
-        const hit = contents[i] === null ? undefined : cache.get(files[i]!, contents[i]!)
-        if (hit)
+        const f = files[i]!
+        let statStamp: { mtimeMs: number, size: number } | undefined
+        try {
+          const st = statSync(f)
+          statStamp = { mtimeMs: st.mtimeMs, size: st.size }
+          const statHit = cache.getByStat(f, st.mtimeMs, st.size)
+          if (statHit !== undefined) {
+            issueArrays[i] = statHit
+            continue
+          }
+        }
+        catch {
+          // File unreadable or gone; fall through to read attempt
+        }
+        let content: string | null = null
+        try {
+          content = readFileSync(f, 'utf8')
+        }
+        catch {
+          content = null
+        }
+        const hit = content === null ? undefined : cache.get(f, content, statStamp)
+        if (hit !== undefined) {
           issueArrays[i] = hit
-        else
+        }
+        else {
           misses.push(i)
+          missContents.push(content)
+          missStats.push(statStamp)
+        }
       }
-      const linted = await lintAll(misses.map(i => files[i]!))
+      const linted = misses.length > 0 ? await lintAll(misses.map(i => files[i]!)) : []
       misses.forEach((fileIndex, k) => {
         issueArrays[fileIndex] = linted[k]!
-        if (contents[fileIndex] !== null)
-          cache.set(files[fileIndex]!, contents[fileIndex]!, linted[k]!)
+        if (missContents[k] !== null)
+          cache.set(files[fileIndex]!, missContents[k]!, linted[k]!, missStats[k])
       })
       cache.save()
       trace('cache', { hits: files.length - misses.length, misses: misses.length })

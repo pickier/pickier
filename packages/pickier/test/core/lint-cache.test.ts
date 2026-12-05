@@ -129,4 +129,28 @@ describe('lint cache', () => {
 
     expect(openLintCache(defaultConfig, { cache: true }, location).get(file, 'invalid\n')).toEqual(issues)
   })
+
+  it('hits by stat stamp without reading content and skips rewriting when clean', () => {
+    const location = join(dir, 'stat-fast-path-cache.json')
+    const file = join(dir, 'stat-subject.ts')
+    const issues: LintIssue[] = [{
+      filePath: file, line: 1, column: 1, ruleId: 'quotes',
+      message: 'Inconsistent quote style', severity: 'warning',
+    }]
+
+    const writer = openLintCache(defaultConfig, { cache: true }, location)
+    writer.set(file, 'const x = "a"\n', issues, { mtimeMs: 123456.5, size: 14 })
+    writer.save()
+
+    // Stat hit returns identical issues without needing file content
+    const reader = openLintCache(defaultConfig, { cache: true }, location)
+    expect(reader.getByStat(file, 123456.5, 14)).toEqual(issues)
+    // Mismatched stat misses getByStat, falls back to content hash and updates stamp
+    expect(reader.getByStat(file, 999999.0, 14)).toBeUndefined()
+    expect(reader.get(file, 'const x = "a"\n', { mtimeMs: 999999.0, size: 14 })).toEqual(issues)
+    reader.save()
+
+    const reader2 = openLintCache(defaultConfig, { cache: true }, location)
+    expect(reader2.getByStat(file, 999999.0, 14)).toEqual(issues)
+  })
 })
