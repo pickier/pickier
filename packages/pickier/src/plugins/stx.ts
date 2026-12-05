@@ -29,6 +29,15 @@ import {
   noUseIfWithForRule,
   requireForKeyRule,
 } from '../rules/stx/component-rules'
+import {
+  consistentDirectiveStyleRule,
+  noAutofocusRule,
+  noDupeElseIfRule,
+  noEmptyAttributeRule,
+  noNestedInteractiveRule,
+  noPositiveTabindexRule,
+  validElseRule,
+} from '../rules/stx/directives-and-a11y'
 import { maxAttributesPerLineRule } from '../rules/stx/max-attributes-per-line'
 import {
   noInlineDomAccessRule,
@@ -78,6 +87,8 @@ export const stxPlugin: PickierPlugin = {
     'mustache-interpolation-spacing': stxOnly(mustacheInterpolationSpacingRule),
     'no-useless-mustaches': stxOnly(noUselessMustachesRule),
     'no-duplicate-class': stxOnly(noDuplicateClassRule),
+    'no-empty-attribute': stxOnly(noEmptyAttributeRule),
+    'consistent-directive-style': stxOnly(consistentDirectiveStyleRule),
     'html-comment-content-spacing': stxOnly(htmlCommentContentSpacingRule),
     'no-trailing-spaces': stxOnly(stxNoTrailingSpacesRule),
     'no-multiple-empty-lines': stxOnly(stxNoMultipleEmptyLinesRule),
@@ -97,6 +108,11 @@ export const stxPlugin: PickierPlugin = {
     'no-target-blank': stxOnly(noTargetBlankRule),
     'require-img-alt': stxOnly(requireImgAltRule),
     'no-aria-hidden-on-focusable': stxOnly(noAriaHiddenOnFocusableRule),
+    'no-nested-interactive': stxOnly(noNestedInteractiveRule),
+    'no-positive-tabindex': stxOnly(noPositiveTabindexRule),
+    'valid-else': stxOnly(validElseRule),
+    'no-dupe-else-if': stxOnly(noDupeElseIfRule),
+    'no-autofocus': stxOnly(noAutofocusRule),
     'no-static-inline-styles': stxOnly(noStaticInlineStylesRule),
     'no-unsafe-raw-html': stxOnly(noUnsafeRawHtmlRule),
 
