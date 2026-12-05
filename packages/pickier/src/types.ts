@@ -26,9 +26,11 @@ export interface LintIssue {
 
 export type Extension = 'ts' | 'js' | 'mts' | 'mjs' | 'cts' | 'cjs' | 'html' | 'css' | 'json' | 'jsonc' | 'md' | 'yaml' | 'yml' | 'stx' | 'lock' | 'sh' | 'bash' | 'zsh'
 
+export type Reporter = 'stylish' | 'json' | 'compact' | 'github' | 'sarif' | 'summary'
+
 export interface PickierLintConfig {
   extensions: Extension[]
-  reporter: 'stylish' | 'json' | 'compact'
+  reporter: Reporter
   cache: boolean
   /** Where the cache lives; `--cache-location` overrides it. */
   cacheLocation?: string
@@ -166,7 +168,8 @@ export interface LintOptions {
   fix?: boolean
   dryRun?: boolean
   maxWarnings?: number
-  reporter?: 'stylish' | 'json' | 'compact'
+  quiet?: boolean
+  reporter?: Reporter
   config?: string
   ignorePath?: string
   /** Bypass default and configured ignore patterns (e.g. **\/*.test.ts) while keeping ALWAYS_IGNORES directory safety. */

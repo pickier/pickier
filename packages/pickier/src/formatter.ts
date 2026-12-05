@@ -229,6 +229,104 @@ export function formatStylish(issues: LintIssue[]): string {
   return out
 }
 
+function escapeGitHubAnnotation(value: string): string {
+  return value.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')
+}
+
+function escapeGitHubProperty(value: string): string {
+  return escapeGitHubAnnotation(value).replace(/:/g, '%3A').replace(/,/g, '%2C')
+}
+
+/**
+ * Format lint issues as GitHub Actions workflow annotations (`::error` / `::warning`).
+ */
+export function formatGitHub(issues: LintIssue[]): string {
+  if (issues.length === 0)
+    return ''
+  const cwd = process.cwd()
+  return issues.map((issue) => {
+    const level = issue.severity === 'error' ? 'error' : 'warning'
+    const file = escapeGitHubProperty(relative(cwd, issue.filePath).replace(/\\/g, '/') || issue.filePath)
+    const title = escapeGitHubProperty(issue.ruleId)
+    const msg = escapeGitHubAnnotation(issue.message)
+    return `::${level} file=${file},line=${issue.line},col=${issue.column},title=${title}::${msg}`
+  }).join('\n')
+}
+
+/**
+ * Format lint issues as SARIF 2.1.0 JSON for GitHub Code Scanning and IDE integrations.
+ */
+export function formatSarif(issues: LintIssue[], toolVersion = '0.1.0'): string {
+  const cwd = process.cwd()
+  const ruleIds = [...new Set(issues.map(i => i.ruleId))]
+  const sarif = {
+    $schema: 'https://json.schemastore.org/sarif-2.1.0.json',
+    version: '2.1.0',
+    runs: [
+      {
+        tool: {
+          driver: {
+            name: 'pickier',
+            version: toolVersion,
+            informationUri: 'https://github.com/pickier/pickier',
+            rules: ruleIds.map(id => ({ id })),
+          },
+        },
+        results: issues.map(issue => ({
+          ruleId: issue.ruleId,
+          level: issue.severity === 'error' ? 'error' : 'warning',
+          message: { text: issue.message },
+          locations: [
+            {
+              physicalLocation: {
+                artifactLocation: {
+                  uri: (relative(cwd, issue.filePath) || issue.filePath).replace(/\\/g, '/'),
+                },
+                region: {
+                  startLine: issue.line,
+                  startColumn: issue.column,
+                },
+              },
+            },
+          ],
+        })),
+      },
+    ],
+  }
+  return JSON.stringify(sarif, null, 2)
+}
+
+/**
+ * Format a per-rule summary table sorted by frequency (highest count first).
+ */
+export function formatSummary(issues: LintIssue[]): string {
+  if (issues.length === 0)
+    return ''
+  const counts = new Map<string, { errors: number, warnings: number }>()
+  for (const issue of issues) {
+    const entry = counts.get(issue.ruleId) ?? { errors: 0, warnings: 0 }
+    if (issue.severity === 'error')
+      entry.errors++
+    else
+      entry.warnings++
+    counts.set(issue.ruleId, entry)
+  }
+  const rows = [...counts.entries()].sort((a, b) => {
+    const totalDiff = (b[1].errors + b[1].warnings) - (a[1].errors + a[1].warnings)
+    return totalDiff !== 0 ? totalDiff : a[0].localeCompare(b[0])
+  })
+  const ruleWidth = Math.max(4, ...rows.map(([id]) => id.length))
+  const lines = [
+    `${'Rule'.padEnd(ruleWidth)}  Errors  Warnings  Total`,
+    `${'-'.repeat(ruleWidth)}  ------  --------  -----`,
+  ]
+  for (const [id, c] of rows) {
+    const total = c.errors + c.warnings
+    lines.push(`${id.padEnd(ruleWidth)}  ${String(c.errors).padStart(6)}  ${String(c.warnings).padStart(8)}  ${String(total).padStart(5)}`)
+  }
+  return lines.join('\n')
+}
+
 export async function runFormat(globs: string[], options: FormatOptions): Promise<number> {
   trace('runFormat:start', { globs, options })
   const cfg = await loadConfigFromPath(options.config)

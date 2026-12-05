@@ -39,8 +39,11 @@ async function main() {
   let ext: string | undefined
   let cache = false
   let cacheLocation: string | undefined
-  let reporter: 'stylish' | 'json' | 'compact' | undefined
+  let reporter: 'stylish' | 'json' | 'compact' | 'github' | 'sarif' | 'summary' | undefined
   let noIgnore = false
+  let quiet = false
+  let stdin = false
+  let stdinFilename: string | undefined
   const globs: string[] = []
   // Anything the framework below answers itself - the version, the help - is
   // not a run, and must not be taken for a path to lint
@@ -84,13 +87,28 @@ async function main() {
     }
     else if (a === '--reporter') {
       const value = argv[++i]
-      reporter = value === 'json' || value === 'compact' ? value : 'stylish'
+      reporter = (value === 'json' || value === 'compact' || value === 'github' || value === 'sarif' || value === 'summary') ? value : 'stylish'
+    }
+    else if (a === '--quiet') {
+      quiet = true
+    }
+    else if (a === '--stdin') {
+      stdin = true
+    }
+    else if (a === '--stdin-filename') {
+      stdinFilename = argv[++i]
     }
     else if (a === '--fix' || a === '--dry-run' || a === '--max-warnings') {
-      // Lint-only flags — fall through to full CLI
-      useFastPath = false
-      globs.length = 0
-      break
+      if (stdin) {
+        // Handle --stdin with --fix directly in the stdin branch below
+        if (a === '--fix') write = true
+      }
+      else {
+        // Lint-only flags — fall through to full CLI
+        useFastPath = false
+        globs.length = 0
+        break
+      }
     }
     else if (a.startsWith('--')) {
       // Unknown flag — skip
@@ -107,6 +125,64 @@ async function main() {
   if (format && !check)
     write = true
 
+  // --stdin support: read source from stdin, lint/fix/format it, write output to stdout
+  if (stdin) {
+    const input = await new Response(Bun.stdin.stream()).text()
+    const fileName = stdinFilename || 'stdin.ts'
+    const { loadConfigFromPath } = await import('../src/utils.ts')
+    const cfg = await loadConfigFromPath(config)
+
+    if (mode === 'format' || format) {
+      const { formatCode } = await import('../src/format.ts')
+      const formatted = formatCode(input, cfg, fileName)
+      if (check) {
+        process.exit(formatted === input ? 0 : 1)
+      }
+      process.stdout.write(formatted)
+      process.exit(0)
+    }
+
+    if (write) {
+      const { fixText } = await import('../src/linter.ts')
+      process.stdout.write(fixText(input, cfg, fileName))
+      process.exit(0)
+    }
+
+    const { lintText } = await import('../src/linter.ts')
+    const rawIssues = await lintText(input, cfg, fileName)
+    const issues = quiet ? rawIssues.filter(i => i.severity === 'error') : rawIssues
+    const errors = issues.filter(i => i.severity === 'error').length
+    const warnings = issues.filter(i => i.severity === 'warning').length
+    const activeReporter = reporter || cfg.lint.reporter
+
+    if (activeReporter === 'json') {
+      process.stdout.write(`${JSON.stringify({ errors, warnings, issues }, null, 2)}\n`)
+    }
+    else if (activeReporter === 'sarif') {
+      const { formatSarif } = await import('../src/formatter.ts')
+      process.stdout.write(`${formatSarif(issues)}\n`)
+    }
+    else if (activeReporter === 'github') {
+      const { formatGitHub } = await import('../src/formatter.ts')
+      const out = formatGitHub(issues)
+      if (out) process.stdout.write(`${out}\n`)
+    }
+    else if (activeReporter === 'summary') {
+      const { formatSummary } = await import('../src/formatter.ts')
+      const out = formatSummary(issues)
+      if (out) process.stdout.write(`${out}\n`)
+    }
+    else if (activeReporter === 'compact') {
+      for (const issue of issues)
+        process.stdout.write(`${issue.filePath}:${issue.line}:${issue.column} ${issue.severity} ${issue.ruleId} ${issue.message}\n`)
+    }
+    else if (issues.length > 0) {
+      const { formatStylish } = await import('../src/formatter.ts')
+      process.stdout.write(`${formatStylish(issues)}\n`)
+    }
+    process.exit(errors > 0 ? 1 : 0)
+  }
+
   // The fast path only handles modes that DON'T write files unless asked
   // (lint reports issues; format/auto write only when --write or `bun
   // pickier .` is used in their respective semantics). Lint mode flows
@@ -114,7 +190,7 @@ async function main() {
   // round-trip through auto mode's "default to fix" branch in runUnified.
   if (useFastPath && (mode === 'format' || mode === 'auto' || mode === 'lint') && globs.length > 0) {
     const { runUnified } = await import('../src/run.ts')
-    const code = await runUnified(globs, { mode: mode as 'format' | 'auto' | 'lint', check, write, verbose, config, ext, ...(noIgnore && { noIgnore }), ...(cache && { cache }), ...(cacheLocation && { cacheLocation }), ...(reporter && { reporter }) })
+    const code = await runUnified(globs, { mode: mode as 'format' | 'auto' | 'lint', check, write, verbose, config, ext, ...(quiet && { quiet }), ...(noIgnore && { noIgnore }), ...(cache && { cache }), ...(cacheLocation && { cacheLocation }), ...(reporter && { reporter }) })
     process.exit(code)
   }
 
@@ -144,7 +220,10 @@ async function main() {
     .option('--dry-run', 'Simulate fixes without writing')
     .option('--check', 'Check formatting without writing (CI-friendly)')
     .option('--max-warnings <n>', 'Max warnings before non-zero exit', { default: -1 })
-    .option('--reporter <name>', 'stylish|json|compact', { default: 'stylish' })
+    .option('--quiet', 'Report errors only (suppress warnings)')
+    .option('--stdin', 'Read input from stdin')
+    .option('--stdin-filename <path>', 'Virtual filename when reading from stdin')
+    .option('--reporter <name>', 'stylish|json|compact|github|sarif|summary', { default: 'stylish' })
     .option('--config <path>', 'Path to pickier config')
     .option('--ignore-path <file>', 'Ignore file (like .gitignore)')
     .option('--no-ignore', 'Bypass default and configured ignore patterns')
@@ -183,7 +262,10 @@ async function main() {
     .option('--fix', 'Auto-fix problems')
     .option('--dry-run', 'Simulate fixes without writing')
     .option('--max-warnings <n>', 'Max warnings before non-zero exit', { default: -1 })
-    .option('--reporter <name>', 'stylish|json|compact', { default: 'stylish' })
+    .option('--quiet', 'Report errors only (suppress warnings)')
+    .option('--stdin', 'Read input from stdin')
+    .option('--stdin-filename <path>', 'Virtual filename when reading from stdin')
+    .option('--reporter <name>', 'stylish|json|compact|github|sarif|summary', { default: 'stylish' })
     .option('--config <path>', 'Path to pickier config')
     .option('--ignore-path <file>', 'Ignore file (like .gitignore)')
     .option('--no-ignore', 'Bypass default and configured ignore patterns')

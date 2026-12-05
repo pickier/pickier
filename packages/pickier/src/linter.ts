@@ -3,7 +3,7 @@ import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { LazyLogger } from './logger'
 import { detectQuoteIssues, formatCode, hasIndentIssue } from './format'
-import { formatStylish, formatVerbose } from './formatter'
+import { formatGitHub, formatSarif, formatStylish, formatSummary, formatVerbose } from './formatter'
 import { cacheApplies, openLintCache } from './cache'
 import { resetLexCache } from './lexer'
 import { createLazyLogger, flushLogs } from './logger'
@@ -437,7 +437,8 @@ export async function runLintProgrammatic(
   }
 
   const issueArrays = await processWithConcurrency(files, concurrency, processFile)
-  const allIssues = issueArrays.flat()
+  const rawIssues = issueArrays.flat()
+  const allIssues = options.quiet ? rawIssues.filter(i => i.severity === 'error') : rawIssues
 
   const errors = allIssues.filter(i => i.severity === 'error').length
   const warnings = allIssues.filter(i => i.severity === 'warning').length
@@ -2768,7 +2769,8 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
     else {
       issueArrays = await lintAll(files)
     }
-    const allIssues = issueArrays.flat()
+    const rawIssues = issueArrays.flat()
+    const allIssues = options.quiet ? rawIssues.filter(i => i.severity === 'error') : rawIssues
     if (enableDiagnostics)
       getLogger().info(`[pickier:diagnostics] Processing complete! Found ${allIssues.length} issues total`)
 
@@ -2785,6 +2787,7 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
       getLogger().info(`[pickier:diagnostics] Errors: ${errors}, Warnings: ${warnings}`)
 
     const reporter = options.reporter || cfg.lint.reporter
+    const isMachineReporter = reporter === 'json' || reporter === 'sarif'
     // Determine verbose mode with proper precedence: CLI option > config > default
     const isVerbose = options.verbose !== undefined ? options.verbose : cfg.verbose
 
@@ -2792,6 +2795,22 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
       const { scannedFiles: _scannedFiles, ...jsonCoverage } = coverage
       // eslint-disable-next-line no-console
       console.log(JSON.stringify({ errors, warnings, issues: allIssues, coverage: jsonCoverage }, null, 2))
+    }
+    else if (reporter === 'sarif') {
+      // eslint-disable-next-line no-console
+      console.log(formatSarif(allIssues))
+    }
+    else if (reporter === 'github') {
+      if (allIssues.length > 0) {
+        // eslint-disable-next-line no-console
+        console.log(formatGitHub(allIssues))
+      }
+    }
+    else if (reporter === 'summary') {
+      if (allIssues.length > 0) {
+        // eslint-disable-next-line no-console
+        console.log(formatSummary(allIssues))
+      }
     }
     else if (reporter === 'compact') {
       for (const i of allIssues) {
@@ -2805,7 +2824,7 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
     }
 
     // Print summary (similar to ESLint)
-    if (allIssues.length > 0 && reporter !== 'json') {
+    if (allIssues.length > 0 && !isMachineReporter && reporter !== 'github') {
       const total = errors + warnings
       const problemsText = total === 1 ? 'problem' : 'problems'
       const errorsText = errors === 1 ? 'error' : 'errors'
@@ -2842,13 +2861,13 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
       }
     }
 
-    // Don't print summary for JSON reporter (would invalidate JSON output)
-    if (reporter !== 'json' && coverage.ignoredExplicitTargets.length > 0) {
+    // Don't print summary for machine-readable reporters (would invalidate JSON/SARIF output)
+    if (!isMachineReporter && reporter !== 'github' && coverage.ignoredExplicitTargets.length > 0) {
       const ignoredList = coverage.ignoredExplicitTargets.map(target => relative(process.cwd(), target) || target).join(', ')
       // eslint-disable-next-line no-console
       console.log(colors.yellow(`Ignored explicit target(s) excluded by ignore rules: ${ignoredList} (pass --no-ignore to lint them).`))
     }
-    if (isVerbose && reporter !== 'json') {
+    if (isVerbose && !isMachineReporter && reporter !== 'github') {
       // eslint-disable-next-line no-console
       console.log(colors.gray(`Scanned ${files.length} files, found ${errors} errors and ${warnings} warnings.`))
     }
