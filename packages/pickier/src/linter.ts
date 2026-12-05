@@ -178,7 +178,7 @@ async function discoverAndFilterLintTargets(
 
   const allExpandedForOutsideCheck = [...explicitFiles, ...patterns]
   const isGlobbingOutsideProject = allExpandedForOutsideCheck.some((p) => {
-    const base = p.replace(/\/?\*\*\/*\*\*$/, '')
+    const base = p.replace(/\/?\*\*\/\*$/, '') || '.'
     const absBase = isAbsolute(base) ? base : resolve(process.cwd(), base)
     const cwd = process.cwd()
     return absBase !== cwd && !absBase.startsWith(cwd + sep)
@@ -204,11 +204,12 @@ async function discoverAndFilterLintTargets(
   const entries: string[] = [...explicitFiles]
   const seenEntries = new Set<string>(explicitFiles)
 
+  let usedFastScan = false
   if (patterns.length > 0) {
     let discovered: string[] = []
-    const simpleDirPattern = patterns.length === 1 && /\*\*\/*\*$/.test(patterns[0])
+    const simpleDirPattern = patterns.length === 1 && /(?:^|\/)\*\*\/\*$/.test(patterns[0])
     if (simpleDirPattern) {
-      const base = patterns[0].replace(/\/?\*\*\/*\*\*$/, '')
+      const base = patterns[0].replace(/\/?\*\*\/\*$/, '') || '.'
       if (enableDiagnostics)
         getLogger().info(`[pickier:diagnostics] Using fast directory scan for: ${base}`)
       try {
@@ -224,8 +225,13 @@ async function discoverAndFilterLintTargets(
             getLogger().info(`[pickier:diagnostics] Scanned ${dirCount} directories, ${discovered.length} files found so far...`)
           const items = readdirSync(dir, { withFileTypes: true })
           for (const it of items) {
-            const full = join(dir, it.name)
-            if (ignoreMatcher(full))
+            const name = it.name
+            if (!noIgnore && name.charCodeAt(0) === 46)
+              continue
+            if (name === 'node_modules' || name === '.git' || name === 'zig-pkg')
+              continue
+            const full = join(dir, name)
+            if (!noIgnore && ignoreMatcher(full))
               continue
             if (it.isDirectory()) {
               stack.push(full)
@@ -247,6 +253,7 @@ async function discoverAndFilterLintTargets(
             }
           }
         }
+        usedFastScan = true
         if (enableDiagnostics)
           getLogger().info(`[pickier:diagnostics] Fast scan complete: ${dirCount} directories, ${discovered.length} total files`)
       }
@@ -299,19 +306,21 @@ async function discoverAndFilterLintTargets(
     cntTotal++
     if (enableDiagnostics && cntTotal % 1000 === 0)
       getLogger().info(`[pickier:diagnostics] Filtering progress: ${cntTotal}/${entries.length} files checked, ${cntIncluded} included...`)
-    const p = f.replace(/\\/g, '/')
-    const isExplicit = explicitSet.has(f)
-    if (p.includes('/node_modules/')) {
-      cntNodeModules++
-      if (isExplicit)
-        ignoredExplicitTargets.push(f)
-      continue
-    }
-    if (!(noIgnore && isExplicit) && ignoreMatcher(f)) {
-      cntIgnored++
-      if (isExplicit)
-        ignoredExplicitTargets.push(f)
-      continue
+    const isExplicit = explicitSet.size > 0 && explicitSet.has(f)
+    if (!usedFastScan || isExplicit) {
+      const p = f.includes('\\') ? f.replace(/\\/g, '/') : f
+      if (p.includes('/node_modules/')) {
+        cntNodeModules++
+        if (isExplicit)
+          ignoredExplicitTargets.push(f)
+        continue
+      }
+      if (!(noIgnore && isExplicit) && ignoreMatcher(f)) {
+        cntIgnored++
+        if (isExplicit)
+          ignoredExplicitTargets.push(f)
+        continue
+      }
     }
     if (!isCodeFile(f, extSet)) {
       cntWrongExt++

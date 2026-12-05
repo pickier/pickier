@@ -80,25 +80,35 @@ type IgnoreMatcher = (absPath: string) => boolean
  * Skips directories matching ignore patterns.
  */
 function* walkDirWithMatcher(dir: string, ignoreMatcher: IgnoreMatcher, dot: boolean): Generator<string> {
-  let entries: string[]
+  let entries
   try {
-    entries = readdirSync(dir)
+    entries = readdirSync(dir, { withFileTypes: true })
   }
   catch {
     return
   }
-  for (const name of entries) {
-    if (!dot && name.startsWith('.')) continue
+  for (const ent of entries) {
+    const name = ent.name
+    if (!dot && name.charCodeAt(0) === 46) continue
     const full = join(dir, name)
     if (ignoreMatcher(full)) continue
-    let st
-    try { st = statSync(full) }
-    catch { continue }
-    if (st.isDirectory()) {
+    if (ent.isDirectory()) {
       yield* walkDirWithMatcher(full, ignoreMatcher, dot)
     }
-    else {
+    else if (ent.isFile()) {
       yield full
+    }
+    else if (ent.isSymbolicLink()) {
+      try {
+        const st = statSync(full)
+        if (st.isDirectory())
+          yield* walkDirWithMatcher(full, ignoreMatcher, dot)
+        else if (st.isFile())
+          yield full
+      }
+      catch {
+        // skip broken symlinks
+      }
     }
   }
 }
