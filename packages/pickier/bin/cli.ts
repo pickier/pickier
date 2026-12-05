@@ -44,6 +44,10 @@ async function main() {
   let quiet = false
   let stdin = false
   let stdinFilename: string | undefined
+  let listRules = false
+  let printConfig = false
+  let reportUnusedDisableDirectives = false
+  const ruleSpecs: string[] = []
   const globs: string[] = []
   // Anything the framework below answers itself - the version, the help - is
   // not a run, and must not be taken for a path to lint
@@ -98,6 +102,22 @@ async function main() {
     else if (a === '--stdin-filename') {
       stdinFilename = argv[++i]
     }
+    else if (a === '--list-rules') {
+      listRules = true
+    }
+    else if (a === '--print-config') {
+      printConfig = true
+    }
+    else if (a === '--report-unused-disable-directives') {
+      reportUnusedDisableDirectives = true
+    }
+    else if (a === '--rule') {
+      const val = argv[++i]
+      if (val) ruleSpecs.push(val)
+    }
+    else if (a.startsWith('--rule=')) {
+      ruleSpecs.push(a.slice('--rule='.length))
+    }
     else if (a === '--fix' || a === '--dry-run' || a === '--max-warnings') {
       if (stdin) {
         // Handle --stdin with --fix directly in the stdin branch below
@@ -125,12 +145,111 @@ async function main() {
   if (format && !check)
     write = true
 
+  // Parse --rule specs into a RuleSeverity override map
+  let ruleOverrides: Record<string, 'off' | 'warn' | 'error'> | undefined
+  if (ruleSpecs.length > 0) {
+    const { parseRuleOverrideSpec } = await import('../src/utils.ts')
+    ruleOverrides = {}
+    for (const spec of ruleSpecs) {
+      const parsed = parseRuleOverrideSpec(spec)
+      if (!parsed) {
+        process.stderr.write(`pickier: invalid --rule value "${spec}". Expected "<rule-id>:<off|warn|error>".\n`)
+        process.exit(2)
+      }
+      ruleOverrides[parsed[0]] = parsed[1]
+    }
+  }
+
+  // --print-config: print the resolved configuration as JSON and exit
+  if (printConfig) {
+    const { applyRuleOverrides, loadConfigFromPath } = await import('../src/utils.ts')
+    const cfg = applyRuleOverrides(await loadConfigFromPath(config), ruleOverrides)
+    const serialized = JSON.stringify(cfg, (_k, v) => (typeof v === 'function' ? '[Function]' : v), 2)
+    process.stdout.write(`${serialized}\n`)
+    process.exit(0)
+  }
+
+  // --list-rules: list all built-in and plugin rules with effective severities and fixability
+  if (listRules) {
+    const { applyRuleOverrides, getRuleSetting, loadConfigFromPath, resolveRuleSeverity } = await import('../src/utils.ts')
+    const { getAllPlugins } = await import('../src/plugins/index.ts')
+    const cfg = applyRuleOverrides(await loadConfigFromPath(config), ruleOverrides)
+    const plugins = getAllPlugins()
+
+    interface ListedRule {
+      id: string
+      plugin: string
+      severity: 'error' | 'warn' | 'off'
+      fixable: boolean
+      docs: string
+    }
+
+    const toSev = (s: 'error' | 'warning' | undefined): 'error' | 'warn' | 'off' =>
+      s === 'error' ? 'error' : s === 'warning' ? 'warn' : 'off'
+
+    const builtinList: ListedRule[] = [
+      { id: 'quotes', plugin: 'builtin', severity: toSev(resolveRuleSeverity(cfg, 'quotes', ['style/quotes'], 'warn')), fixable: true, docs: 'Enforce configured quote style (single/double)' },
+      { id: 'indent', plugin: 'builtin', severity: toSev(resolveRuleSeverity(cfg, 'indent', ['style/indent'], 'warn')), fixable: true, docs: 'Enforce configured indentation' },
+      { id: 'no-debugger', plugin: 'builtin', severity: toSev(resolveRuleSeverity(cfg, 'no-debugger', ['noDebugger'])), fixable: true, docs: 'Disallow debugger statements' },
+      { id: 'no-console', plugin: 'builtin', severity: toSev(resolveRuleSeverity(cfg, 'no-console', ['noConsole'])), fixable: false, docs: 'Disallow console.* calls' },
+      { id: 'no-cond-assign', plugin: 'builtin', severity: toSev(resolveRuleSeverity(cfg, 'no-cond-assign', ['noCondAssign'])), fixable: false, docs: 'Disallow assignment operators in conditional expressions' },
+      { id: 'no-template-curly-in-string', plugin: 'builtin', severity: toSev(resolveRuleSeverity(cfg, 'no-template-curly-in-string', ['noTemplateCurlyInString'])), fixable: false, docs: 'Disallow template literal placeholder syntax in regular strings' },
+    ]
+
+    const rulesMap = { ...(cfg.pluginRules || {}), ...(cfg.rules || {}) } as Record<string, any>
+    const listed: ListedRule[] = [...builtinList]
+    const seenIds = new Set<string>(builtinList.map(r => r.id))
+
+    for (const plugin of plugins) {
+      for (const [ruleName, rule] of Object.entries(plugin.rules)) {
+        const fullId = `${plugin.name}/${ruleName}`
+        if (seenIds.has(fullId))
+          continue
+        seenIds.add(fullId)
+        const setting = Object.prototype.hasOwnProperty.call(rulesMap, fullId)
+          ? getRuleSetting(rulesMap, fullId)
+          : getRuleSetting(rulesMap, ruleName)
+        listed.push({
+          id: fullId,
+          plugin: plugin.name,
+          severity: setting.enabled ? (setting.severity === 'error' ? 'error' : 'warn') : 'off',
+          fixable: typeof rule.fix === 'function',
+          docs: rule.meta?.docs || '',
+        })
+      }
+    }
+
+    if (reporter === 'json') {
+      process.stdout.write(`${JSON.stringify(listed, null, 2)}\n`)
+    }
+    else {
+      let currentPlugin = ''
+      let enabledCount = 0
+      let fixableCount = 0
+      for (const r of listed) {
+        if (r.plugin !== currentPlugin) {
+          if (currentPlugin) process.stdout.write('\n')
+          currentPlugin = r.plugin
+          process.stdout.write(`[${currentPlugin}]\n`)
+        }
+        if (r.severity !== 'off') enabledCount++
+        if (r.fixable) fixableCount++
+        const sevCol = r.severity.padEnd(5)
+        const fixCol = r.fixable ? '[fixable]' : '         '
+        const desc = r.docs ? `  ${r.docs}` : ''
+        process.stdout.write(`  ${r.id.padEnd(46)} ${sevCol}  ${fixCol}${desc}\n`)
+      }
+      process.stdout.write(`\nTotal: ${listed.length} rules (${enabledCount} enabled, ${fixableCount} auto-fixable)\n`)
+    }
+    process.exit(0)
+  }
+
   // --stdin support: read source from stdin, lint/fix/format it, write output to stdout
   if (stdin) {
     const input = await new Response(Bun.stdin.stream()).text()
     const fileName = stdinFilename || 'stdin.ts'
-    const { loadConfigFromPath } = await import('../src/utils.ts')
-    const cfg = await loadConfigFromPath(config)
+    const { applyRuleOverrides, loadConfigFromPath } = await import('../src/utils.ts')
+    const cfg = applyRuleOverrides(await loadConfigFromPath(config), ruleOverrides)
 
     if (mode === 'format' || format) {
       const { formatCode } = await import('../src/format.ts')
@@ -149,7 +268,7 @@ async function main() {
     }
 
     const { lintText } = await import('../src/linter.ts')
-    const rawIssues = await lintText(input, cfg, fileName)
+    const rawIssues = await lintText(input, cfg, fileName, undefined, reportUnusedDisableDirectives ? { reportUnusedDisableDirectives: true } : undefined)
     const issues = quiet ? rawIssues.filter(i => i.severity === 'error') : rawIssues
     const errors = issues.filter(i => i.severity === 'error').length
     const warnings = issues.filter(i => i.severity === 'warning').length
@@ -190,7 +309,7 @@ async function main() {
   // round-trip through auto mode's "default to fix" branch in runUnified.
   if (useFastPath && (mode === 'format' || mode === 'auto' || mode === 'lint') && globs.length > 0) {
     const { runUnified } = await import('../src/run.ts')
-    const code = await runUnified(globs, { mode: mode as 'format' | 'auto' | 'lint', check, write, verbose, config, ext, ...(quiet && { quiet }), ...(noIgnore && { noIgnore }), ...(cache && { cache }), ...(cacheLocation && { cacheLocation }), ...(reporter && { reporter }) })
+    const code = await runUnified(globs, { mode: mode as 'format' | 'auto' | 'lint', check, write, verbose, config, ext, ...(quiet && { quiet }), ...(ruleOverrides && { ruleOverrides }), ...(reportUnusedDisableDirectives && { reportUnusedDisableDirectives }), ...(noIgnore && { noIgnore }), ...(cache && { cache }), ...(cacheLocation && { cacheLocation }), ...(reporter && { reporter }) })
     process.exit(code)
   }
 
@@ -203,12 +322,29 @@ async function main() {
 
   const cli = new CLI('pickier')
 
-  const normalizeActionArgs = (args: unknown[]): [string[], Record<string, unknown>] => {
+  const normalizeActionArgs = async (args: unknown[]): Promise<[string[], Record<string, unknown>]> => {
     const [cmdGlobsRaw, optsRaw] = args
     const cmdGlobs = Array.isArray(cmdGlobsRaw) ? cmdGlobsRaw.filter((item): item is string => typeof item === 'string') : []
     const opts = optsRaw && typeof optsRaw === 'object' ? { ...(optsRaw as Record<string, unknown>) } : {}
     if (opts.noIgnore === true || opts.ignore === false)
       opts.noIgnore = true
+    if (opts.rule !== undefined) {
+      const { parseRuleOverrideSpec } = await import('../src/utils.ts')
+      const specs = Array.isArray(opts.rule) ? opts.rule : [opts.rule]
+      const overrides: Record<string, 'off' | 'warn' | 'error'> = {}
+      for (const spec of specs) {
+        if (typeof spec !== 'string') continue
+        const parsed = parseRuleOverrideSpec(spec)
+        if (!parsed) {
+          process.stderr.write(`pickier: invalid --rule value "${spec}". Expected "<rule-id>:<off|warn|error>".\n`)
+          process.exit(2)
+        }
+        overrides[parsed[0]] = parsed[1]
+      }
+      if (Object.keys(overrides).length > 0)
+        opts.ruleOverrides = overrides
+      delete opts.rule
+    }
     return [cmdGlobs, opts]
   }
 
@@ -221,6 +357,10 @@ async function main() {
     .option('--check', 'Check formatting without writing (CI-friendly)')
     .option('--max-warnings <n>', 'Max warnings before non-zero exit', { default: -1 })
     .option('--quiet', 'Report errors only (suppress warnings)')
+    .option('--rule <spec>', 'Override rule severity (repeatable, e.g. no-console:off)')
+    .option('--report-unused-disable-directives', 'Report unused disable-next-line directives as warnings')
+    .option('--list-rules', 'List all built-in and plugin rules with effective severities')
+    .option('--print-config', 'Print resolved configuration as JSON')
     .option('--stdin', 'Read input from stdin')
     .option('--stdin-filename <path>', 'Virtual filename when reading from stdin')
     .option('--reporter <name>', 'stylish|json|compact|github|sarif|summary', { default: 'stylish' })
@@ -236,7 +376,7 @@ async function main() {
     .example('pickier . --format')
     .example('pickier src --fix --verbose')
     .action(async (...args: unknown[]) => {
-      const [cmdGlobs, opts] = normalizeActionArgs(args)
+      const [cmdGlobs, opts] = await normalizeActionArgs(args)
       if (cmdGlobs.length === 0) {
         cli.outputHelp()
         return
@@ -263,6 +403,8 @@ async function main() {
     .option('--dry-run', 'Simulate fixes without writing')
     .option('--max-warnings <n>', 'Max warnings before non-zero exit', { default: -1 })
     .option('--quiet', 'Report errors only (suppress warnings)')
+    .option('--rule <spec>', 'Override rule severity (repeatable, e.g. no-console:off)')
+    .option('--report-unused-disable-directives', 'Report unused disable-next-line directives as warnings')
     .option('--stdin', 'Read input from stdin')
     .option('--stdin-filename <path>', 'Virtual filename when reading from stdin')
     .option('--reporter <name>', 'stylish|json|compact|github|sarif|summary', { default: 'stylish' })
@@ -277,7 +419,7 @@ async function main() {
     .example('pickier lint src --fix')
     .example('pickier lint "src/**/*.{ts,tsx}" --reporter json')
     .action(async (...args: unknown[]) => {
-      const [cmdGlobs, opts] = normalizeActionArgs(args)
+      const [cmdGlobs, opts] = await normalizeActionArgs(args)
       const { runUnified } = await import('../src/run.ts')
       const code = await runUnified(cmdGlobs, { ...opts, mode: 'lint' } as Parameters<typeof runUnified>[1])
       process.exit(code)
@@ -297,7 +439,7 @@ async function main() {
     .example('pickier format . --write')
     .example('pickier format . --check')
     .action(async (...args: unknown[]) => {
-      const [cmdGlobs, opts] = normalizeActionArgs(args)
+      const [cmdGlobs, opts] = await normalizeActionArgs(args)
       const { runUnified } = await import('../src/run.ts')
       const code = await runUnified(cmdGlobs, { ...opts, mode: 'format' } as Parameters<typeof runUnified>[1])
       process.exit(code)
@@ -310,7 +452,10 @@ async function main() {
     .option('--fix', 'Auto-fix problems (lint mode)')
     .option('--dry-run', 'Simulate fixes or formatting without writing')
     .option('--max-warnings <n>', 'Max warnings before non-zero exit (lint mode)', { default: -1 })
-    .option('--reporter <name>', 'stylish|json|compact (lint mode)', { default: 'stylish' })
+    .option('--quiet', 'Report errors only (suppress warnings)')
+    .option('--rule <spec>', 'Override rule severity (repeatable, e.g. no-console:off)')
+    .option('--report-unused-disable-directives', 'Report unused disable-next-line directives as warnings')
+    .option('--reporter <name>', 'stylish|json|compact|github|sarif|summary (lint mode)', { default: 'stylish' })
     .option('--write', 'Write changes to files (format mode)')
     .option('--check', 'Check without writing (format mode)')
     .option('--config <path>', 'Path to pickier config')
@@ -323,7 +468,7 @@ async function main() {
     .example('pickier run . --mode lint --fix')
     .example('pickier run . --mode format --write')
     .action(async (...args: unknown[]) => {
-      const [cmdGlobs, opts] = normalizeActionArgs(args)
+      const [cmdGlobs, opts] = await normalizeActionArgs(args)
       const { runUnified } = await import('../src/run.ts')
       const code = await runUnified(cmdGlobs, opts as Parameters<typeof runUnified>[1])
       process.exit(code)

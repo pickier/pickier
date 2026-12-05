@@ -734,3 +734,70 @@ export function createIgnoreMatcher(ignoreGlobs: readonly string[], cwd: string 
 export function shouldIgnorePath(absPath: string, ignoreGlobs: string[]): boolean {
   return createIgnoreMatcher(ignoreGlobs)(absPath)
 }
+
+const CORE_RULE_OVERRIDE_MAP: Record<string, keyof PickierConfig['rules']> = {
+  'no-debugger': 'noDebugger',
+  'noDebugger': 'noDebugger',
+  'no-console': 'noConsole',
+  'noConsole': 'noConsole',
+  'curly': 'curly',
+  'no-unused-capturing-group': 'noUnusedCapturingGroup',
+  'noUnusedCapturingGroup': 'noUnusedCapturingGroup',
+  'no-cond-assign': 'noCondAssign',
+  'noCondAssign': 'noCondAssign',
+  'no-template-curly-in-string': 'noTemplateCurlyInString',
+  'noTemplateCurlyInString': 'noTemplateCurlyInString',
+}
+
+/**
+ * Parse a CLI severity string (`off`/`warn`/`warning`/`error`/`0`/`1`/`2`)
+ * into a canonical `RuleSeverity`.
+ */
+export function parseSeverityInput(raw: string): RuleSeverity | null {
+  const s = raw.trim().toLowerCase()
+  if (s === 'off' || s === '0' || s === 'false')
+    return 'off'
+  if (s === 'warn' || s === 'warning' || s === '1')
+    return 'warn'
+  if (s === 'error' || s === '2' || s === 'true')
+    return 'error'
+  return null
+}
+
+/**
+ * Parse a `--rule` CLI flag value like `no-console:off` or `stx/no-static-inline-styles=error`.
+ */
+export function parseRuleOverrideSpec(spec: string): [string, RuleSeverity] | null {
+  const sepIdx = spec.lastIndexOf(':') !== -1 ? spec.lastIndexOf(':') : spec.lastIndexOf('=')
+  if (sepIdx <= 0)
+    return null
+  const ruleId = spec.slice(0, sepIdx).trim()
+  const sev = parseSeverityInput(spec.slice(sepIdx + 1))
+  if (!ruleId || !sev)
+    return null
+  return [ruleId, sev]
+}
+
+/**
+ * Return a shallow-cloned config with CLI/API rule overrides merged in.
+ */
+export function applyRuleOverrides(cfg: PickierConfig, overrides?: Record<string, RuleSeverity>): PickierConfig {
+  if (!overrides || Object.keys(overrides).length === 0)
+    return cfg
+  const rules = { ...cfg.rules }
+  const pluginRules: RulesConfigMap = { ...(cfg.pluginRules || {}) }
+  for (const [ruleId, rawSev] of Object.entries(overrides)) {
+    const sev = parseSeverityInput(rawSev)
+    if (!sev)
+      continue
+    pluginRules[ruleId] = sev
+    const coreKey = CORE_RULE_OVERRIDE_MAP[ruleId]
+    if (coreKey)
+      rules[coreKey] = sev
+  }
+  return {
+    ...cfg,
+    rules,
+    pluginRules,
+  }
+}

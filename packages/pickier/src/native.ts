@@ -140,7 +140,7 @@ export interface NativePlan {
  * under a built-in plugin's name, or no rule it runs.
  */
 export function nativePlan(cfg: PickierConfig, options: LintOptions): NativePlan | null {
-  if (process.env.PICKIER_NATIVE === '0' || options.fix || options._formatOnly)
+  if (process.env.PICKIER_NATIVE === '0' || options.fix || options._formatOnly || options.reportUnusedDisableDirectives)
     return null
   // A plugin given by module name, or one reusing a built-in plugin's name,
   // could stand in for a rule the engine would run.

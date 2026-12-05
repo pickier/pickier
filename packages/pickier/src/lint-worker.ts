@@ -8,7 +8,7 @@
 import type { LintIssue, LintOptions, PickierConfig } from './types'
 import { lintFileForRun } from './linter'
 import { flushLogs } from './logger'
-import { loadConfigFromPath } from './utils'
+import { applyRuleOverrides, loadConfigFromPath } from './utils'
 
 declare const self: Worker
 
@@ -19,7 +19,7 @@ self.onmessage = async (event: MessageEvent) => {
   const message = event.data
   if (message.type === 'init') {
     options = message.options
-    config = loadConfigFromPath(options.config)
+    config = loadConfigFromPath(options.config).then(cfg => applyRuleOverrides(cfg, options.ruleOverrides))
     return
   }
 

@@ -11,7 +11,7 @@ import { isNativeFile, lintNative, lintNativeAsync, mergeIssues, nativePlan } fr
 import { lintInWorkers, workerThreadsFor } from './parallel'
 import { getLazyPlugins } from './plugins/lazy'
 import { computeLineStartsInTemplate } from './rules/general/_template-tracking'
-import { ALWAYS_IGNORES, colors, createIgnoreMatcher, ENV, expandPatterns, glob, getRuleSetting, isCodeFile, loadConfigFromPath, MAX_FIXER_PASSES, resolveRuleSeverity, UNIVERSAL_IGNORES, withAlwaysIgnores } from './utils'
+import { ALWAYS_IGNORES, applyRuleOverrides, colors, createIgnoreMatcher, ENV, expandPatterns, glob, getRuleSetting, isCodeFile, loadConfigFromPath, MAX_FIXER_PASSES, resolveRuleSeverity, UNIVERSAL_IGNORES, withAlwaysIgnores } from './utils'
 
 // Loads @stacksjs/clarity on first use; see logger.ts
 const _logger = createLazyLogger('pickier:lint')
@@ -30,6 +30,7 @@ export async function lintText(
   cfg: PickierConfig,
   filePath = 'untitled',
   signal?: AbortSignal,
+  options?: { reportUnusedDisableDirectives?: boolean },
 ): Promise<LintIssue[]> {
   if (signal?.aborted)
     throw new Error('AbortError')
@@ -63,6 +64,8 @@ export async function lintText(
   catch {
     // Ignore plugin errors; scanContent already surfaced baseline issues
   }
+  if (options?.reportUnusedDisableDirectives)
+    issues.push(...collectUnusedDisableDirectives(filePath, suppress))
   return issues
 }
 
@@ -326,7 +329,7 @@ export async function runLintProgrammatic(
   signal?: AbortSignal,
 ): Promise<LintRunResult> {
   trace('runLintProgrammatic:start', { globs, options })
-  const cfg = await loadConfigFromPath(options.config)
+  const cfg = applyRuleOverrides(await loadConfigFromPath(options.config), options.ruleOverrides)
   if (signal?.aborted)
     throw new Error('AbortError')
 
@@ -426,12 +429,19 @@ export async function runLintProgrammatic(
           return true
         })
 
+        if (options.reportUnusedDisableDirectives)
+          issues.push(...collectUnusedDisableDirectives(file, newSuppress))
+
         // Write file only if not dry-run
         if (!options.dryRun) {
           writeFileSync(file, fixed, 'utf8')
         }
+        return issues
       }
     }
+
+    if (options.reportUnusedDisableDirectives)
+      issues.push(...collectUnusedDisableDirectives(file, suppress))
 
     return issues
   }
@@ -454,8 +464,16 @@ function kebabToCamel(s: string): string {
   return s.replace(/-([a-z])/g, (_, c) => c.toUpperCase())
 }
 type SuppressMap = Map<number, Set<string>>
+interface NextLineDirectiveEntry {
+  directiveLine: number
+  targetLine: number
+  rules: string[]
+}
+
 interface DisableDirectives {
   nextLine: SuppressMap // Map of line number -> disabled rules
+  nextLineEntries: NextLineDirectiveEntry[] // Original directive locations for unused-directive reporting
+  usedNextLineRules: Map<number, Set<string>> // targetLine -> set of rule patterns that suppressed at least one issue
   fileLevel: Set<string> // Rules disabled for entire file
   rangeDisable: Map<number, Set<string>> // Line where rules are disabled
   rangeEnable: Map<number, Set<string>> // Line where rules are re-enabled
@@ -466,6 +484,8 @@ interface DisableDirectives {
 
 function parseDisableDirectives(content: string): DisableDirectives {
   const nextLine: SuppressMap = new Map()
+  const nextLineEntries: NextLineDirectiveEntry[] = []
+  const usedNextLineRules = new Map<number, Set<string>>()
   const fileLevel = new Set<string>()
   const rangeDisable = new Map<number, Set<string>>()
   const rangeEnable = new Map<number, Set<string>>()
@@ -489,6 +509,7 @@ function parseDisableDirectives(content: string): DisableDirectives {
         const set = nextLine.get(target) || new Set<string>()
         for (const item of list) set.add(item)
         nextLine.set(target, set)
+        nextLineEntries.push({ directiveLine: lineNo, targetLine: target, rules: list })
       }
       continue
     }
@@ -579,6 +600,7 @@ function parseDisableDirectives(content: string): DisableDirectives {
         const set = nextLine.get(target) || new Set<string>()
         for (const item of list) set.add(item)
         nextLine.set(target, set)
+        nextLineEntries.push({ directiveLine: lineNo, targetLine: target, rules: list })
       }
       continue
     }
@@ -647,7 +669,32 @@ function parseDisableDirectives(content: string): DisableDirectives {
   const sortedDisableLines = Array.from(rangeDisable.keys()).sort((a, b) => a - b)
   const sortedEnableLines = Array.from(rangeEnable.keys()).sort((a, b) => a - b)
 
-  return { nextLine, fileLevel, rangeDisable, rangeEnable, sortedDisableLines, sortedEnableLines }
+  return { nextLine, nextLineEntries, usedNextLineRules, fileLevel, rangeDisable, rangeEnable, sortedDisableLines, sortedEnableLines }
+}
+
+function collectUnusedDisableDirectives(filePath: string, directives: DisableDirectives): LintIssue[] {
+  if (directives.nextLineEntries.length === 0)
+    return []
+  const unused: LintIssue[] = []
+  for (const entry of directives.nextLineEntries) {
+    const used = directives.usedNextLineRules.get(entry.targetLine)
+    for (const pat of entry.rules) {
+      if (used?.has(pat))
+        continue
+      unused.push({
+        filePath,
+        line: entry.directiveLine,
+        column: 1,
+        ruleId: 'unused-disable-directive',
+        message: pat === '*'
+          ? 'Unused disable-next-line directive (no problems were reported on the following line)'
+          : `Unused disable-next-line directive for '${pat}' (no matching problems were reported on the following line)`,
+        severity: 'warning',
+        help: 'Remove this unused disable-next-line comment.',
+      })
+    }
+  }
+  return unused
 }
 
 // Legacy function for backwards compatibility - now calls parseDisableDirectives
@@ -672,8 +719,19 @@ function isSuppressed(ruleId: string, line: number, directives: SuppressMap | Di
 
   // Check disable-next-line
   const nextLineSet = directives.nextLine.get(line)
-  if (nextLineSet && matchesRule(ruleId, nextLineSet))
-    return true
+  if (nextLineSet) {
+    const matched = findMatchedRulePatterns(ruleId, nextLineSet)
+    if (matched.length > 0) {
+      let used = directives.usedNextLineRules.get(line)
+      if (!used) {
+        used = new Set<string>()
+        directives.usedNextLineRules.set(line, used)
+      }
+      for (const pat of matched)
+        used.add(pat)
+      return true
+    }
+  }
 
   // Range directives must be evaluated per rule. A global "last enable" line is
   // incorrect because enabling no-console should not re-enable prefer-const.
@@ -706,6 +764,28 @@ function isSuppressed(ruleId: string, line: number, directives: SuppressMap | Di
   }
 
   return disabled
+}
+
+function findMatchedRulePatterns(ruleId: string, ruleSet: Set<string>): string[] {
+  if (ruleSet.size === 0)
+    return []
+  const matched: string[] = []
+  const keb = camelToKebab(ruleId)
+  const cam = kebabToCamel(ruleId)
+  for (const pat of ruleSet) {
+    if (pat === '*' || pat === ruleId || pat === keb || pat === cam) {
+      matched.push(pat)
+      continue
+    }
+    if (!pat.includes('/') && ruleId.endsWith(`/${pat}`)) {
+      matched.push(pat)
+      continue
+    }
+    if (!ruleId.includes('/') && pat.endsWith(`/${ruleId}`)) {
+      matched.push(pat)
+    }
+  }
+  return matched
 }
 
 function matchesRule(ruleId: string, ruleSet: Set<string>): boolean {
@@ -2546,6 +2626,9 @@ export async function lintFileForRun(file: string, cfg: PickierConfig, options: 
         return true
       })
 
+      if (options.reportUnusedDisableDirectives)
+        issues.push(...collectUnusedDisableDirectives(file, newSuppress))
+
       // Write file only if not dry-run
       if (!options.dryRun) {
         writeFileSync(file, fixed, 'utf8')
@@ -2554,8 +2637,13 @@ export async function lintFileForRun(file: string, cfg: PickierConfig, options: 
       if (options.dryRun && (options.verbose !== undefined ? options.verbose : cfg.verbose)) {
         getLogger().debug(colors.gray(`dry-run: would apply fixes in ${relative(process.cwd(), file)}`))
       }
+      trace('scan done', relative(process.cwd(), file), issues.length)
+      return issues
     }
   }
+
+  if (options.reportUnusedDisableDirectives)
+    issues.push(...collectUnusedDisableDirectives(file, suppress))
 
   trace('scan done', relative(process.cwd(), file), issues.length)
   return issues
@@ -2623,7 +2711,7 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
   try {
     if (enableDiagnostics)
       getLogger().info('[pickier:diagnostics] Loading config...')
-    const cfg = await loadConfigFromPath(options.config)
+    const cfg = applyRuleOverrides(await loadConfigFromPath(options.config), options.ruleOverrides)
     trace('config:loaded', { reporter: cfg.lint.reporter, ext: cfg.lint.extensions.join(',') })
 
     const { files, coverage, entriesCount } = await discoverAndFilterLintTargets(globs, cfg, options, undefined, enableDiagnostics)

@@ -53,7 +53,7 @@ function completedChecks(issues: LintIssue[]): boolean {
 
 /** The parts of a run that decide its results, as one string. */
 function runKey(cfg: PickierConfig, options: LintOptions): string {
-  const fingerprint = JSON.stringify({ cfg, options: { formatOnly: !!options._formatOnly, fix: !!options.fix, dryRun: !!options.dryRun, ext: options.ext } }, (_key, value) =>
+  const fingerprint = JSON.stringify({ cfg, options: { formatOnly: !!options._formatOnly, fix: !!options.fix, dryRun: !!options.dryRun, ext: options.ext, reportUnusedDisableDirectives: !!options.reportUnusedDisableDirectives } }, (_key, value) =>
     typeof value === 'function' ? `fn:${value.toString()}` : value instanceof RegExp ? `re:${value}` : value)
   return `${version}:${hashContent(fingerprint)}`
 }

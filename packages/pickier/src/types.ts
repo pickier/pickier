@@ -169,6 +169,10 @@ export interface LintOptions {
   dryRun?: boolean
   maxWarnings?: number
   quiet?: boolean
+  /** Override individual rule severities from the CLI or API (e.g. `{ 'no-console': 'off' }`). */
+  ruleOverrides?: Record<string, RuleSeverity>
+  /** Report unused `disable-next-line` directives as warnings. */
+  reportUnusedDisableDirectives?: boolean
   reporter?: Reporter
   config?: string
   ignorePath?: string
