@@ -1,9 +1,9 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { transformCodeRegions } from '../../lexer'
 
 // Word operators that need space after them
 const WORD_OPS = ['typeof', 'void', 'delete', 'new', 'throw', 'yield', 'await']
-// Symbol operators that should NOT have space
-const _SYMBOL_OPS = ['!', '~', '++', '--']
+const WORD_OP_FIX_RE = /\b(typeof|void|delete|new|throw|yield|await)([^\s;,)])/g
 
 function isInStringOrComment(line: string, index: number): boolean {
   const before = line.slice(0, index)
@@ -94,15 +94,17 @@ export const spaceUnaryOpsRule: RuleModule = {
     return issues
   },
   fix(content: string): string {
-    let result = content
-    // Add space after word operators
-    for (const op of WORD_OPS) {
-      result = result.replace(new RegExp(`\\b${op}([^\\s;,)])`, 'g'), `${op} $1`)
-    }
-    // Remove space after ! (unary)
-    result = result.replace(/!\s+([a-zA-Z_$({[])/g, '!$1')
-    // Remove space after ~
-    result = result.replace(/~\s+([a-zA-Z_$({[])/g, '~$1')
-    return result
+    return transformCodeRegions(content, (slice) => {
+      // Add space after word operators (preserving `new.target`)
+      let fixed = slice.replace(WORD_OP_FIX_RE, (m, op: string, after: string) => {
+        if (op === 'new' && after === '.')
+          return m
+        return `${op} ${after}`
+      })
+      // Remove space after ! and ~ (unary, horizontal whitespace only)
+      fixed = fixed.replace(/![ \t]+([a-zA-Z_$({[])/g, '!$1')
+      fixed = fixed.replace(/~[ \t]+([a-zA-Z_$({[])/g, '~$1')
+      return fixed
+    })
   },
 }

@@ -1,4 +1,5 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { transformCodeRegions } from '../../lexer'
 
 // Default: no space before ( in named functions, space before ( in anonymous functions
 // Match function name( without space - for named functions this is desired
@@ -22,6 +23,8 @@ export const spaceBeforeFunctionParenRule: RuleModule = {
     recommended: true,
   },
   check(content: string, context: RuleContext): LintIssue[] {
+    if (!content.includes('function'))
+      return []
     const issues: LintIssue[] = []
     const lines = content.split(/\r?\n/)
 
@@ -75,11 +78,16 @@ export const spaceBeforeFunctionParenRule: RuleModule = {
     return issues
   },
   fix(content: string): string {
-    let result = content
-    // Remove space before ( in named functions
-    result = result.replace(/\bfunction\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s+\(/g, 'function $1(')
-    // Add space before ( in anonymous functions
-    result = result.replace(/\bfunction\(/g, 'function (')
-    return result
+    if (!content.includes('function'))
+      return content
+    return transformCodeRegions(content, (slice) => {
+      if (!slice.includes('function'))
+        return slice
+      // Remove space before ( in named functions
+      let fixed = slice.replace(/\bfunction\s+([a-zA-Z_$][a-zA-Z0-9_$]*)[ \t]+\(/g, 'function $1(')
+      // Add space before ( in anonymous functions
+      fixed = fixed.replace(/\bfunction\(/g, 'function (')
+      return fixed
+    })
   },
 }

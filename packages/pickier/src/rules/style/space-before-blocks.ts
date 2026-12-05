@@ -1,4 +1,5 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { transformCodeRegions } from '../../lexer'
 
 // Match patterns where { is not preceded by space but should be
 // e.g., if(x){, function(){, else{
@@ -20,6 +21,8 @@ export const spaceBeforeBlocksRule: RuleModule = {
     recommended: true,
   },
   check(content: string, context: RuleContext): LintIssue[] {
+    if (!content.includes('{'))
+      return []
     const issues: LintIssue[] = []
     const lines = content.split(/\r?\n/)
 
@@ -69,16 +72,12 @@ export const spaceBeforeBlocksRule: RuleModule = {
     return issues
   },
   fix(content: string): string {
-    const lines = content.split(/\r?\n/)
-    const result: string[] = []
-
-    for (const line of lines) {
-      // Add space before { when preceded by ) or word character
-      // But not after $, =, :, (, ,, [, {
-      const fixed = line.replace(/([)a-zA-Z0-9_])\{/g, '$1 {')
-      result.push(fixed)
-    }
-
-    return result.join('\n')
+    if (!content.includes('{'))
+      return content
+    return transformCodeRegions(content, (slice) => {
+      if (!slice.includes('{'))
+        return slice
+      return slice.replace(/([)a-zA-Z0-9_])\{/g, '$1 {')
+    })
   },
 }

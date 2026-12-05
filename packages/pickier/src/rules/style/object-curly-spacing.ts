@@ -1,4 +1,5 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { lexSource, transformCodeRegions } from '../../lexer'
 
 function isInStringOrComment(line: string, index: number): boolean {
   const before = line.slice(0, index)
@@ -16,6 +17,8 @@ export const objectCurlySpacingRule: RuleModule = {
     recommended: true,
   },
   check(content: string, context: RuleContext): LintIssue[] {
+    if (!content.includes('{') && !content.includes('}'))
+      return []
     const issues: LintIssue[] = []
     const lines = content.split(/\r?\n/)
 
@@ -75,26 +78,29 @@ export const objectCurlySpacingRule: RuleModule = {
     return issues
   },
   fix(content: string): string {
-    const lines = content.split(/\r?\n/)
-    const result: string[] = []
+    if (!content.includes('{') && !content.includes('}'))
+      return content
 
-    for (const line of lines) {
-      let fixed = line
-      // Add space after { (not for empty braces, not for template literals ${)
-      fixed = fixed.replace(/(?<!\$)\{(\S)/g, (m, after) => {
-        if (after === '}')
-          return m
-        return `{ ${after}`
-      })
-      // Add space before } (not for empty braces)
-      fixed = fixed.replace(/(\S)\}/g, (m, before) => {
-        if (before === '{' || before === '$')
+    const lexed = lexSource(content)
+    const templateCloseBraces = new Set<number>()
+    for (const region of lexed.regions) {
+      if (region.kind === 'template' && region.start > 0 && content[region.start - 1] === '}')
+        templateCloseBraces.add(region.start - 1)
+    }
+
+    return transformCodeRegions(content, (slice, offset) => {
+      if (!slice.includes('{') && !slice.includes('}'))
+        return slice
+      // Run closing-brace spacing first so `offset + matchIdx + 1` still points to the
+      // exact original offset of `}` in `content`, letting us skip template interpolation `}`.
+      let fixed = slice.replace(/([^ \t\r\n{$])\}/g, (m, before: string, matchIdx: number) => {
+        if (templateCloseBraces.has(offset + matchIdx + 1))
           return m
         return `${before} }`
       })
-      result.push(fixed)
-    }
-
-    return result.join('\n')
+      // Add space after { (not empty braces {}, not template ${, not multiline {\n)
+      fixed = fixed.replace(/(?<!\$)\{([^ \t\r\n}])/g, '{ $1')
+      return fixed
+    }, lexed)
   },
 }

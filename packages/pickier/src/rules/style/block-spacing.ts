@@ -1,4 +1,5 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { lexSource, transformCodeRegions } from '../../lexer'
 
 function isInStringOrComment(line: string, index: number): boolean {
   const before = line.slice(0, index)
@@ -16,6 +17,8 @@ export const blockSpacingRule: RuleModule = {
     recommended: true,
   },
   check(content: string, context: RuleContext): LintIssue[] {
+    if (!content.includes('{') && !content.includes('}'))
+      return []
     const issues: LintIssue[] = []
     const lines = content.split(/\r?\n/)
 
@@ -91,25 +94,17 @@ export const blockSpacingRule: RuleModule = {
     return issues
   },
   fix(content: string): string {
-    const lines = content.split(/\r?\n/)
-    const result: string[] = []
-
-    for (const line of lines) {
-      // Fix single-line blocks: {content} -> { content }
-      // But not empty braces {} and not template literals ${}
-      let fixed = line.replace(/(?<!\$)\{(\S)([^}]*?)(\S)\}/g, (_m, first, middle, last) => {
-        return `{ ${first}${middle}${last} }`
-      })
-      // Handle case where just the open or close needs space
-      fixed = fixed.replace(/(?<!\$)\{(\S)([^}]*?)\s\}/g, (_m, first, rest) => {
-        return `{ ${first}${rest} }`
-      })
-      fixed = fixed.replace(/(?<!\$)\{\s([^}]*?)(\S)\}/g, (_m, rest, last) => {
-        return `{ ${rest}${last} }`
-      })
-      result.push(fixed)
-    }
-
-    return result.join('\n')
+    if (!content.includes('{') && !content.includes('}'))
+      return content
+    const lexed = lexSource(content)
+    return transformCodeRegions(content, (slice) => {
+      if (!slice.includes('{') || !slice.includes('}'))
+        return slice
+      // Fix single-line blocks in code regions only: {content} -> { content }
+      let fixed = slice.replace(/(?<!\$)\{([^ \t\r\n}])([^\r\n}]*?)([^ \t\r\n}])\}/g, '{ $1$2$3 }')
+      fixed = fixed.replace(/(?<!\$)\{([^ \t\r\n}])([^\r\n}]*?)[ \t]\}/g, '{ $1$2 }')
+      fixed = fixed.replace(/(?<!\$)\{[ \t]([^\r\n}]*?)([^ \t\r\n}])\}/g, '{ $1$2 }')
+      return fixed
+    }, lexed)
   },
 }

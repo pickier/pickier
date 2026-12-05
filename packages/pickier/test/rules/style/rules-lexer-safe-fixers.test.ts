@@ -2,12 +2,18 @@ import { describe, expect, it } from 'bun:test'
 import { defaultConfig } from '../../../src/config'
 import { arrayBracketSpacingRule } from '../../../src/rules/style/array-bracket-spacing'
 import { arrowParensRule } from '../../../src/rules/style/arrow-parens'
+import { blockSpacingRule } from '../../../src/rules/style/block-spacing'
 import { commaSpacingRule } from '../../../src/rules/style/comma-spacing'
 import { computedPropertySpacingRule } from '../../../src/rules/style/computed-property-spacing'
+import { keywordSpacingRule } from '../../../src/rules/style/keyword-spacing'
+import { objectCurlySpacingRule } from '../../../src/rules/style/object-curly-spacing'
 import { restSpreadSpacingRule } from '../../../src/rules/style/rest-spread-spacing'
 import { semiSpacingRule } from '../../../src/rules/style/semi-spacing'
+import { spaceBeforeBlocksRule } from '../../../src/rules/style/space-before-blocks'
+import { spaceBeforeFunctionParenRule } from '../../../src/rules/style/space-before-function-paren'
 import { spaceInParensRule } from '../../../src/rules/style/space-in-parens'
 import { spaceInfixOpsRule } from '../../../src/rules/style/space-infix-ops'
+import { spaceUnaryOpsRule } from '../../../src/rules/style/space-unary-ops'
 import { templateCurlySpacingRule } from '../../../src/rules/style/template-curly-spacing'
 import { wrapIifeRule } from '../../../src/rules/style/wrap-iife'
 
@@ -197,6 +203,112 @@ describe('lexer-safe style fixers (spacing rules)', () => {
       'x **= 4',
       'x >>>= 1',
       'const kept = y &&= z',
+      '',
+    ].join('\n'))
+  })
+
+  it('style/object-curly-spacing preserves template interpolations, strings, comments, and regex quantifiers', () => {
+    const input = [
+      '// {a: 1}',
+      'const txt = \'{a:1}\'',
+      'const re = /a{1,3}/',
+      'const tpl = `hello \x24{name} and \x24{{a: 1}}`',
+      'const obj = {a: \'x\'}',
+      '',
+    ].join('\n')
+    expect(objectCurlySpacingRule.fix!(input, ctx)).toBe([
+      '// {a: 1}',
+      'const txt = \'{a:1}\'',
+      'const re = /a{1,3}/',
+      'const tpl = `hello \x24{name} and \x24{{ a: 1 }}`',
+      'const obj = { a: \'x\' }',
+      '',
+    ].join('\n'))
+  })
+
+  it('style/block-spacing preserves strings, comments, and regex quantifiers', () => {
+    const input = [
+      '// {return 1}',
+      'const msg = \'Hello {name}\'',
+      'const re = /a{1,3}/',
+      'function f() {return 1}',
+      '',
+    ].join('\n')
+    expect(blockSpacingRule.fix!(input, ctx)).toBe([
+      '// {return 1}',
+      'const msg = \'Hello {name}\'',
+      'const re = /a{1,3}/',
+      'function f() { return 1 }',
+      '',
+    ].join('\n'))
+  })
+
+  it('style/keyword-spacing preserves strings, comments, and regexes', () => {
+    const input = [
+      '// if(x) {}else {}',
+      'const msg = \'for(let i=0)\'',
+      'if(ok) {}else {}',
+      '',
+    ].join('\n')
+    expect(keywordSpacingRule.fix!(input, ctx)).toBe([
+      '// if(x) {}else {}',
+      'const msg = \'for(let i=0)\'',
+      'if (ok) {} else {}',
+      '',
+    ].join('\n'))
+  })
+
+  it('style/space-before-blocks preserves strings, comments, and regex quantifiers', () => {
+    const input = [
+      '// if (a){}',
+      'const tpl = \'foo{bar}\'',
+      'const re = /a{1,3}/',
+      'if (a){ return 1 }',
+      '',
+    ].join('\n')
+    expect(spaceBeforeBlocksRule.fix!(input, ctx)).toBe([
+      '// if (a){}',
+      'const tpl = \'foo{bar}\'',
+      'const re = /a{1,3}/',
+      'if (a) { return 1 }',
+      '',
+    ].join('\n'))
+  })
+
+  it('style/space-before-function-paren preserves strings and comments', () => {
+    const input = [
+      '// function() {}',
+      'const doc = \'function foo () {}\'',
+      'const fn = function() { return 1 }',
+      'function bar () { return 2 }',
+      '',
+    ].join('\n')
+    expect(spaceBeforeFunctionParenRule.fix!(input, ctx)).toBe([
+      '// function() {}',
+      'const doc = \'function foo () {}\'',
+      'const fn = function () { return 1 }',
+      'function bar() { return 2 }',
+      '',
+    ].join('\n'))
+  })
+
+  it('style/space-unary-ops preserves punctuation in strings/comments and new.target', () => {
+    const input = [
+      '// Warning! Do not edit',
+      'const greeting = \'Hello! World ~ foo\'',
+      'const t = typeof(x)',
+      'const neg = ! flag',
+      'const bit = ~ mask',
+      'const tgt = new.target',
+      '',
+    ].join('\n')
+    expect(spaceUnaryOpsRule.fix!(input, ctx)).toBe([
+      '// Warning! Do not edit',
+      'const greeting = \'Hello! World ~ foo\'',
+      'const t = typeof (x)',
+      'const neg = !flag',
+      'const bit = ~mask',
+      'const tgt = new.target',
       '',
     ].join('\n'))
   })

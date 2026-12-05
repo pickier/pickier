@@ -1,4 +1,8 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { transformCodeRegions } from '../../lexer'
+
+const KW_OPEN_PAREN_RE = /\b(if|for|while|switch|catch)\(/g
+const CLOSE_KW_RE = /([)}])(else|catch|finally)\b/g
 
 const KEYWORDS = ['if', 'else', 'for', 'while', 'do', 'switch', 'case', 'return', 'throw', 'try', 'catch', 'finally', 'const', 'let', 'var', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'yield', 'await', 'async', 'from', 'import', 'export', 'default', 'class', 'extends', 'as', 'break', 'continue']
 
@@ -86,27 +90,10 @@ export const keywordSpacingRule: RuleModule = {
     return issues
   },
   fix(content: string): string {
-    const lines = content.split(/\r?\n/)
-    const result: string[] = []
-
-    for (const line of lines) {
-      let fixed = line
-
-      // Add space after keywords before (
-      for (const kw of ['if', 'for', 'while', 'switch', 'catch']) {
-        const re = new RegExp(`(\\b${kw})\\(`, 'g')
-        fixed = fixed.replace(re, `$1 (`)
-      }
-
-      // Add space before keywords after ) or }
-      for (const kw of ['else', 'catch', 'finally']) {
-        fixed = fixed.replace(new RegExp(`\\)${kw}\\b`, 'g'), `) ${kw}`)
-        fixed = fixed.replace(new RegExp(`\\}${kw}\\b`, 'g'), `} ${kw}`)
-      }
-
-      result.push(fixed)
-    }
-
-    return result.join('\n')
+    return transformCodeRegions(content, (slice) => {
+      let fixed = slice.replace(KW_OPEN_PAREN_RE, '$1 (')
+      fixed = fixed.replace(CLOSE_KW_RE, '$1 $2')
+      return fixed
+    })
   },
 }
