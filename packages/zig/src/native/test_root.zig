@@ -23,4 +23,7 @@ test {
     _ = @import("rules/pg_import.zig");
     _ = @import("rules/no_unused_imports.zig");
     _ = @import("rules/prefer_global_buffer.zig");
+    _ = @import("rules/padded_blocks.zig");
+    _ = @import("rules/no_mixed_spaces_and_tabs.zig");
+    _ = @import("rules/spaced_comment.zig");
 }
