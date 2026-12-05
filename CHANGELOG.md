@@ -1,3 +1,43 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.1.102...v0.2.0)
+
+## ✨ Features
+
+- **stx**: add require-lang-on-html, no-accesskey, no-obsolete-attributes, no-duplicate-meta, and prefer-loading-lazy rules ([afbcd33](https://github.com/pickier/pickier/commit/afbcd33)) _(by Chris)_
+- **cli**: add --diff unified diff preview mode for --format and --fix ([b9e4954](https://github.com/pickier/pickier/commit/b9e4954)) _(by Chris)_
+- **rules**: add auto-fixers for node/prefer-global/buffer, node/prefer-global/process, and style/if-newline ([533c831](https://github.com/pickier/pickier/commit/533c831)) _(by Chris)_
+- **format**: improve YAML formatting to preserve block scalars and expand leading tabs ([ce14d92](https://github.com/pickier/pickier/commit/ce14d92)) _(by Chris)_
+- **security**: add lazy security plugin and json/sort-keys rule ([9c11064](https://github.com/pickier/pickier/commit/9c11064)) _(by Chris)_
+- **stx**: add prefer-shorthand-boolean-attribute, no-script-url, no-deprecated-html-tags, require-iframe-title, no-redundant-roles, no-void-element-children, and no-empty-heading rules ([8a8c068](https://github.com/pickier/pickier/commit/8a8c068)) _(by Chris)_
+- **css**: add lazy CSS linting plugin with 8 rules and auto-fixers ([9f721ee](https://github.com/pickier/pickier/commit/9f721ee)) _(by Chris)_
+- **style**: add auto-fixers for no-trailing-spaces, no-multiple-empty-lines, and no-multi-spaces ([60e41be](https://github.com/pickier/pickier/commit/60e41be)) _(by Chris)_
+- **cli**: add --timing per-rule profiler and --init config scaffolding ([03a69f2](https://github.com/pickier/pickier/commit/03a69f2)) _(by Chris)_
+- **cli**: add git-aware --staged, --changed, and --since targeting ([973670c](https://github.com/pickier/pickier/commit/973670c)) _(by Chris)_
+- **cli**: add --list-rules, --print-config, --rule overrides, and --report-unused-disable-directives ([99f20b7](https://github.com/pickier/pickier/commit/99f20b7)) _(by Chris)_
+- **ts**: add consistent-type-imports, no-non-null-assertion, no-empty-interface, prefer-as-const, and array-type rules ([39e1641](https://github.com/pickier/pickier/commit/39e1641)) _(by Chris)_
+- **yaml**: add lazy YAML validation plugin (valid-yaml, no-duplicate-keys, no-tabs, no-trailing-spaces) ([9c83231](https://github.com/pickier/pickier/commit/9c83231)) _(by Chris)_
+- **json**: add lazy JSON/JSONC validation plugin (valid-json, no-duplicate-keys, no-trailing-comma, no-comments) ([f2a20f2](https://github.com/pickier/pickier/commit/f2a20f2)) _(by Chris)_
+- **imports**: add auto-fixers for import-dedupe and sort-named-imports ([5bdc3c6](https://github.com/pickier/pickier/commit/5bdc3c6)) _(by Chris)_
+- **stx**: add consistent-directive-style, valid-else, no-dupe-else-if, no-nested-interactive, no-positive-tabindex, and no-empty-attribute rules ([3344f48](https://github.com/pickier/pickier/commit/3344f48)) _(by Chris)_
+- **cli**: add github, sarif, and summary reporters plus --quiet and --stdin support ([46d9347](https://github.com/pickier/pickier/commit/46d9347)) _(by Chris)_
+- **format**: add HTML, CSS, and generic JSON formatting to formatCode ([dc42a39](https://github.com/pickier/pickier/commit/dc42a39)) _(by Chris)_
+- **stx**: add script-sort-imports, script-quotes, script-no-var, no-inline-dom-access, and template whitespace rules ([bfe2187](https://github.com/pickier/pickier/commit/bfe2187)) _(by Chris)_
+- **stx**: add parseStx caching and a11y, security, and template hygiene rules ([438bd3b](https://github.com/pickier/pickier/commit/438bd3b)) _(by Chris)_
+- **stx**: add comprehensive STX component linting, formatting, and core Pickier improvements ([f85627c](https://github.com/pickier/pickier/commit/f85627c)) _(by Chris)_
+
+## 🐛 Bug Fixes
+
+- **cli**: flush stdout completely before exit on pipes and add --list-rules filters ([b37974c](https://github.com/pickier/pickier/commit/b37974c)) _(by Chris)_
+- **ignore**: implement --ignore-path and automatic .pickierignore loading ([91954af](https://github.com/pickier/pickier/commit/91954af)) _(by Chris)_
+- **linter**: recognize HTML comment lines in markup files to avoid false positives ([01d8982](https://github.com/pickier/pickier/commit/01d8982)) _(by Chris)_
+
+## 🔧 Chores
+
+- **release**: add release:minor script and silence format.ts type-signature lint warning ([58e9433](https://github.com/pickier/pickier/commit/58e9433)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.1.101...v0.1.102)
 
 ## 🐛 Bug Fixes
