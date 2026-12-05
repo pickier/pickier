@@ -10,6 +10,8 @@ export const linkImageStyleRule: RuleModule = {
   },
   check: (text, ctx) => {
     const issues: LintIssue[] = []
+    if (!text.includes('](') && !text.includes(']['))
+      return issues
     const lines = text.split(/\r?\n/)
     const inCode = getCodeBlockLines(lines)
 

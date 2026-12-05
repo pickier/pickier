@@ -23,6 +23,9 @@
  * indented (or blank with another indented line above it). Lines inside a
  * fenced block don't double-count as indented.
  */
+const RE_FENCE_OPEN = /^(`{3,}|~{3,})(.*)$/
+const RE_FENCE_CLOSE = /^(`{3,}|~{3,})\s*$/
+
 export function getCodeBlockLines(lines: string[]): Set<number> {
   const out = new Set<number>()
   let fenceChar: '`' | '~' | null = null
@@ -34,28 +37,31 @@ export function getCodeBlockLines(lines: string[]): Set<number> {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
     const trimmed = line.trim()
+    const firstCh = trimmed.length > 0 ? trimmed.charCodeAt(0) : 0
     // Fence boundary detection.
     if (fenceChar === null) {
       // Look for an opener: 3+ ticks or tildes, followed by an info string
       // that does NOT contain any backtick (CommonMark forbids this for
       // backtick fences) and does NOT include another fence run.
-      const open = trimmed.match(/^(`{3,}|~{3,})(.*)$/)
-      if (open) {
-        const run = open[1]
-        const info = open[2]
-        const ch = run[0] as '`' | '~'
-        // For backtick fences, the info string mustn't contain a backtick.
-        if (ch === '`' && info.includes('`')) {
-          // Not a valid fence opener — treat as content.
-        }
-        else {
-          fenceChar = ch
-          fenceLen = run.length
-          out.add(i)
-          // Opening a fence resets any indented-block tracking.
-          lastWasIndentedOrBlankInBlock = false
-          inIndentedBlock = false
-          continue
+      if (firstCh === 96 || firstCh === 126) {
+        const open = RE_FENCE_OPEN.exec(trimmed)
+        if (open) {
+          const run = open[1]
+          const info = open[2]
+          const ch = run[0] as '`' | '~'
+          // For backtick fences, the info string mustn't contain a backtick.
+          if (ch === '`' && info.includes('`')) {
+            // Not a valid fence opener — treat as content.
+          }
+          else {
+            fenceChar = ch
+            fenceLen = run.length
+            out.add(i)
+            // Opening a fence resets any indented-block tracking.
+            lastWasIndentedOrBlankInBlock = false
+            inIndentedBlock = false
+            continue
+          }
         }
       }
     }
@@ -64,16 +70,18 @@ export function getCodeBlockLines(lines: string[]): Set<number> {
       out.add(i)
       // Check if THIS line closes the fence: same char, >= len ticks,
       // empty info (only trailing whitespace).
-      const close = trimmed.match(/^(`{3,}|~{3,})\s*$/)
-      if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) {
-        fenceChar = null
-        fenceLen = 0
+      if (firstCh === 96 || firstCh === 126) {
+        const close = RE_FENCE_CLOSE.exec(trimmed)
+        if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) {
+          fenceChar = null
+          fenceLen = 0
+        }
       }
       continue
     }
     // Outside any fence — handle indented code blocks.
     const leadingSpaces = line.length - line.trimStart().length
-    const hasTab = /^\t/.test(line)
+    const hasTab = line.charCodeAt(0) === 9
     // 4+ leading spaces (or a leading tab) marks an indented code block,
     // BUT only if the previous non-blank line was also part of the block
     // OR there was a blank line above and the line before that was a
@@ -206,6 +214,8 @@ export function replaceOutsideInlineCode(line: string, transform: (segment: stri
  * inside a code span.
  */
 export function maskInlineCode(line: string): string {
+  if (!line.includes('`'))
+    return line
   let out = ''
   eachInlineSegment(line, (seg) => { out += seg }, (seg) => { out += ' '.repeat(seg.length) })
   return out
@@ -238,8 +248,20 @@ export function mapInlineCodeAcrossLines(
     }
 
     let end = index + 1
-    while (end < lines.length && !inCode.has(end) && lines[end]!.trim() !== '')
+    let hasBacktick = lines[index]!.includes('`')
+    while (end < lines.length && !inCode.has(end) && lines[end]!.trim() !== '') {
+      if (!hasBacktick && lines[end]!.includes('`'))
+        hasBacktick = true
       end++
+    }
+
+    // Fast path: a paragraph with no backticks has no inline code spans.
+    if (!hasBacktick) {
+      for (let j = index; j < end; j++)
+        out.push(lines[j]!)
+      index = end
+      continue
+    }
 
     let masked = ''
     let lineNumber = index + 1

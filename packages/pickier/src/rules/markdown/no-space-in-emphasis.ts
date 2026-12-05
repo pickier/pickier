@@ -53,6 +53,8 @@ export const noSpaceInEmphasisRule: RuleModule = {
   },
   check: (text, ctx) => {
     const issues: LintIssue[] = []
+    if (!text.includes('**') && !text.includes('__'))
+      return issues
     const lines = text.split(/\r?\n/)
     const codeLines = getCodeBlockLines(lines)
 
@@ -61,6 +63,8 @@ export const noSpaceInEmphasisRule: RuleModule = {
 
       // Skip fenced/indented code — emphasis markers there are content
       if (codeLines.has(i))
+        continue
+      if (!line.includes('**') && !line.includes('__'))
         continue
 
       for (const [from] of spacedSpans(line)) {

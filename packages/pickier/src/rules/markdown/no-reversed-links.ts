@@ -10,6 +10,8 @@ export const noReversedLinksRule: RuleModule = {
   },
   check: (text, ctx) => {
     const issues: LintIssue[] = []
+    if (!text.includes(')['))
+      return issues
     const lines = text.split(/\r?\n/)
     // Skip fenced and indented code blocks — content there is not parsed
     // as markdown, so things like TypeScript's `import('x')['y']` (which
@@ -22,6 +24,8 @@ export const noReversedLinksRule: RuleModule = {
       if (inCode.has(i))
         continue
       const line = masked[i]!
+      if (!line.includes(')['))
+        continue
 
       // Check for reversed link syntax: (text)[url] instead of [text](url)
       const matches = line.matchAll(/\(([^)]+)\)\[(?:[^\]]+)\]/g)

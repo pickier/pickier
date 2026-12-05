@@ -20,6 +20,7 @@ import { getCodeBlockLines, maskInlineCode, maskInlineCodeAcrossLines, replaceOu
  */
 const ASTERISK_EMPHASIS_SOURCE = '(?<!\\*)\\*(?!\\*)(?!\\s)([^*]*[^*\\s])\\*(?!\\*)'
 const ASTERISK_EMPHASIS = new RegExp(ASTERISK_EMPHASIS_SOURCE)
+const ASTERISK_EMPHASIS_G = new RegExp(ASTERISK_EMPHASIS_SOURCE, 'g')
 
 /**
  * Underscore emphasis, excluding the intraword case CommonMark excludes.
@@ -38,6 +39,7 @@ const ASTERISK_EMPHASIS = new RegExp(ASTERISK_EMPHASIS_SOURCE)
  */
 const UNDERSCORE_EMPHASIS_SOURCE = '(?<![A-Za-z0-9_])_(?!_)([^_]+)_(?![A-Za-z0-9_])'
 const UNDERSCORE_EMPHASIS = new RegExp(UNDERSCORE_EMPHASIS_SOURCE)
+const UNDERSCORE_EMPHASIS_G = new RegExp(UNDERSCORE_EMPHASIS_SOURCE, 'g')
 
 /**
  * MD049 - Emphasis style
@@ -48,6 +50,8 @@ export const emphasisStyleRule: RuleModule = {
   },
   check: (text, ctx) => {
     const issues: LintIssue[] = []
+    if (!text.includes('*') && !text.includes('_'))
+      return issues
     const lines = text.split(/\r?\n/)
 
     const options = (ctx.options as { style?: 'asterisk' | 'underscore' | 'consistent' }) || {}
@@ -81,63 +85,67 @@ export const emphasisStyleRule: RuleModule = {
       const stripped = masked[i] ?? maskInlineCode(line)
 
       // Find single asterisk emphasis (not double **)
-      const asteriskMatches = stripped.matchAll(new RegExp(ASTERISK_EMPHASIS_SOURCE, 'g'))
+      if (stripped.includes('*')) {
+        const asteriskMatches = stripped.matchAll(ASTERISK_EMPHASIS_G)
 
-      for (const match of asteriskMatches) {
-        if (style === 'underscore') {
-          issues.push({
-            filePath: ctx.filePath,
-            line: i + 1,
-            column: match.index! + 1,
-            ruleId: 'markdown/emphasis-style',
-            message: 'Expected underscore (_) for emphasis',
-            severity: 'error',
-          })
-        }
-        else if (style === 'consistent') {
-          if (detectedStyle === null) {
-            detectedStyle = 'asterisk'
-          }
-          else if (detectedStyle === 'underscore') {
+        for (const match of asteriskMatches) {
+          if (style === 'underscore') {
             issues.push({
               filePath: ctx.filePath,
               line: i + 1,
               column: match.index! + 1,
               ruleId: 'markdown/emphasis-style',
-              message: 'Emphasis style should be consistent throughout document',
+              message: 'Expected underscore (_) for emphasis',
               severity: 'error',
             })
+          }
+          else if (style === 'consistent') {
+            if (detectedStyle === null) {
+              detectedStyle = 'asterisk'
+            }
+            else if (detectedStyle === 'underscore') {
+              issues.push({
+                filePath: ctx.filePath,
+                line: i + 1,
+                column: match.index! + 1,
+                ruleId: 'markdown/emphasis-style',
+                message: 'Emphasis style should be consistent throughout document',
+                severity: 'error',
+              })
+            }
           }
         }
       }
 
       // Find single underscore emphasis (not double __)
-      const underscoreMatches = stripped.matchAll(new RegExp(UNDERSCORE_EMPHASIS_SOURCE, 'g'))
+      if (stripped.includes('_')) {
+        const underscoreMatches = stripped.matchAll(UNDERSCORE_EMPHASIS_G)
 
-      for (const match of underscoreMatches) {
-        if (style === 'asterisk') {
-          issues.push({
-            filePath: ctx.filePath,
-            line: i + 1,
-            column: match.index! + 1,
-            ruleId: 'markdown/emphasis-style',
-            message: 'Expected asterisk (*) for emphasis',
-            severity: 'error',
-          })
-        }
-        else if (style === 'consistent') {
-          if (detectedStyle === null) {
-            detectedStyle = 'underscore'
-          }
-          else if (detectedStyle === 'asterisk') {
+        for (const match of underscoreMatches) {
+          if (style === 'asterisk') {
             issues.push({
               filePath: ctx.filePath,
               line: i + 1,
               column: match.index! + 1,
               ruleId: 'markdown/emphasis-style',
-              message: 'Emphasis style should be consistent throughout document',
+              message: 'Expected asterisk (*) for emphasis',
               severity: 'error',
             })
+          }
+          else if (style === 'consistent') {
+            if (detectedStyle === null) {
+              detectedStyle = 'underscore'
+            }
+            else if (detectedStyle === 'asterisk') {
+              issues.push({
+                filePath: ctx.filePath,
+                line: i + 1,
+                column: match.index! + 1,
+                ruleId: 'markdown/emphasis-style',
+                message: 'Emphasis style should be consistent throughout document',
+                severity: 'error',
+              })
+            }
           }
         }
       }

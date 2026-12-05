@@ -22,6 +22,8 @@ export const noSpaceInCodeRule: RuleModule = {
   },
   check: (text, ctx) => {
     const issues: LintIssue[] = []
+    if (!text.includes('`'))
+      return issues
     mapInlineCodeAcrossLines(text.split('\n'), (span, line, column) => {
       const delimiterLength = span.match(/^`+/)![0].length
       const content = span.slice(delimiterLength, -delimiterLength)

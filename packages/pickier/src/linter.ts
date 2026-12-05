@@ -2328,7 +2328,7 @@ export function scanContentOptimized(
   const needIndent = Boolean(indentSeverity)
   const needDebugger = !skipCodeRules && Boolean(wantDebugger) && content.includes('debugger')
   const needConsole = !skipCodeRules && Boolean(wantConsole) && content.includes('console.log')
-  const needCurly = Boolean(wantNoTemplateCurly) && content.includes('${')
+  const needCurly = Boolean(wantNoTemplateCurly) && content.includes('\x24{')
   const needCondAssign = !skipCodeRules && Boolean(wantNoCondAssign) && content.includes('=')
   if (!needQuotes && !needIndent && !needDebugger && !needConsole && !needCurly && !needCondAssign)
     return issues
@@ -2451,7 +2451,7 @@ export function scanContentOptimized(
 
     // no-template-curly-in-string: flag ${...} inside normal strings (" or '), not in template literals
     // Skip this check for lines inside multi-line template literals (test content)
-    if (needCurly && line.includes('${')) {
+    if (needCurly && line.includes('\x24{')) {
       const ln = line
       let inStr: 'single' | 'double' | 'template' | null = null
       let inRegex = false

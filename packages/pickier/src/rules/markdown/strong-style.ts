@@ -21,6 +21,8 @@ export const strongStyleRule: RuleModule = {
   },
   check: (text, ctx) => {
     const issues: LintIssue[] = []
+    if (!text.includes('**') && !text.includes('__'))
+      return issues
     const lines = text.split(/\r?\n/)
     const inCode = getCodeBlockLines(lines)
 
@@ -33,12 +35,16 @@ export const strongStyleRule: RuleModule = {
       if (inCode.has(i))
         continue
 
+      const rawLine = lines[i]
+      if (!rawLine.includes('**') && !rawLine.includes('__'))
+        continue
+
       // Masked rather than stripped, so the columns reported stay the columns
       // the reader would count.
-      const line = maskInlineCode(lines[i])
+      const line = maskInlineCode(rawLine)
 
       // Find double asterisk strong
-      const asteriskMatches = line.matchAll(/\*\*([^*]+)\*\*/g)
+      const asteriskMatches = line.includes('**') ? line.matchAll(/\*\*([^*]+)\*\*/g) : []
 
       for (const match of asteriskMatches) {
         if (style === 'underscore') {
