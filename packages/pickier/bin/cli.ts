@@ -45,6 +45,7 @@ async function main() {
   let mode = isRunSubcommand ? 'auto' : sub === 'format' ? 'format' : 'lint'
   let check = false
   let write = false
+  let diff = false
   let format = false
   let verbose = false
   let config: string | undefined
@@ -86,6 +87,9 @@ async function main() {
     }
     else if (a === '--check') {
       check = true
+    }
+    else if (a === '--diff') {
+      diff = true
     }
     else if (a === '--write') {
       write = true
@@ -197,7 +201,7 @@ async function main() {
   // writes, as the default command in the full CLI does with it; `--check`
   // asks for a report instead. `pickier format .` is the sub-command, and
   // writes only with --write.
-  if (format && !check)
+  if (format && !check && !diff)
     write = true
 
   // Parse --rule specs into a RuleSeverity override map
@@ -438,7 +442,7 @@ export default config
   // round-trip through auto mode's "default to fix" branch in runUnified.
   if (useFastPath && (mode === 'format' || mode === 'auto' || mode === 'lint') && globs.length > 0) {
     const { runUnified } = await import('../src/run.ts')
-    const code = await runUnified(globs, { mode: mode as 'format' | 'auto' | 'lint', check, write, verbose, config, ext, ...(ignorePath && { ignorePath }), ...(quiet && { quiet }), ...(timing && { timing }), ...(ruleOverrides && { ruleOverrides }), ...(reportUnusedDisableDirectives && { reportUnusedDisableDirectives }), ...(noIgnore && { noIgnore }), ...(cache && { cache }), ...(cacheLocation && { cacheLocation }), ...(reporter && { reporter }) })
+    const code = await runUnified(globs, { mode: mode as 'format' | 'auto' | 'lint', check, write, ...(diff && { diff }), verbose, config, ext, ...(ignorePath && { ignorePath }), ...(quiet && { quiet }), ...(timing && { timing }), ...(ruleOverrides && { ruleOverrides }), ...(reportUnusedDisableDirectives && { reportUnusedDisableDirectives }), ...(noIgnore && { noIgnore }), ...(cache && { cache }), ...(cacheLocation && { cacheLocation }), ...(reporter && { reporter }) })
     process.exit(code)
   }
 
@@ -505,6 +509,7 @@ export default config
     .option('--fix', 'Auto-fix lint problems')
     .option('--format', 'Format files instead of linting')
     .option('--dry-run', 'Simulate fixes without writing')
+    .option('--diff', 'Print unified diffs for fixes/formatting without writing files')
     .option('--check', 'Check formatting without writing (CI-friendly)')
     .option('--max-warnings <n>', 'Max warnings before non-zero exit', { default: -1 })
     .option('--quiet', 'Report errors only (suppress warnings)')
@@ -543,7 +548,7 @@ export default config
       let runMode: 'lint' | 'format'
       if (opts.format) {
         runMode = 'format'
-        if (!opts.check && !opts.dryRun) opts.write = true
+        if (!opts.check && !opts.dryRun && !opts.diff) opts.write = true
       }
       else {
         runMode = 'lint'

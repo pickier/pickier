@@ -167,6 +167,8 @@ export interface LintRunResult {
 export interface LintOptions {
   fix?: boolean
   dryRun?: boolean
+  /** Print unified diffs for proposed fixes/formatting without modifying files on disk. */
+  diff?: boolean
   maxWarnings?: number
   quiet?: boolean
   /** Override individual rule severities from the CLI or API (e.g. `{ 'no-console': 'off' }`). */
@@ -198,6 +200,8 @@ export interface LintOptions {
 export interface FormatOptions {
   write?: boolean
   check?: boolean
+  /** Print unified diffs for proposed formatting changes without modifying files on disk. */
+  diff?: boolean
   config?: string
   ignorePath?: string
   /** Bypass default and configured ignore patterns while keeping ALWAYS_IGNORES directory safety. */

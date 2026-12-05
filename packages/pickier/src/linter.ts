@@ -5,6 +5,7 @@ import type { LazyLogger } from './logger'
 import { detectQuoteIssues, formatCode, hasIndentIssue } from './format'
 import { formatGitHub, formatSarif, formatStylish, formatSummary, formatVerbose } from './formatter'
 import { cacheApplies, openLintCache } from './cache'
+import { formatUnifiedDiff } from './diff'
 import { resetLexCache } from './lexer'
 import { createLazyLogger, flushLogs } from './logger'
 import { isNativeFile, lintNative, lintNativeAsync, mergeIssues, nativePlan } from './native'
@@ -2581,7 +2582,12 @@ export async function lintFileForRun(file: string, cfg: PickierConfig, options: 
   if (options._formatOnly) {
     const fixed = formatCode(src, cfg, file)
     if (fixed !== src) {
-      if (!options.dryRun) {
+      if (options.diff) {
+        const diffText = formatUnifiedDiff(relative(process.cwd(), file) || file, src, fixed)
+        if (diffText)
+          process.stdout.write(diffText)
+      }
+      if (!options.dryRun && !options.diff) {
         writeFileSync(file, fixed, 'utf8')
       }
       else {
@@ -2684,8 +2690,14 @@ export async function lintFileForRun(file: string, cfg: PickierConfig, options: 
       if (options.reportUnusedDisableDirectives)
         issues.push(...collectUnusedDisableDirectives(file, newSuppress))
 
-      // Write file only if not dry-run
-      if (!options.dryRun) {
+      if (options.diff) {
+        const diffText = formatUnifiedDiff(relative(process.cwd(), file) || file, src, fixed)
+        if (diffText)
+          process.stdout.write(diffText)
+      }
+
+      // Write file only if not dry-run / diff
+      if (!options.dryRun && !options.diff) {
         writeFileSync(file, fixed, 'utf8')
       }
 
@@ -2840,7 +2852,7 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
       if (list.length === 0)
         return []
       const lintHere = opts === options ? processFile : (file: string) => lintFileForRun(file, cfg, opts)
-      const workerCount = enableDiagnostics || enableTiming || ENV.TRACE ? 0 : workerThreadsFor(list.length)
+      const workerCount = enableDiagnostics || enableTiming || options.diff || ENV.TRACE ? 0 : workerThreadsFor(list.length)
       return workerCount > 1
         ? lintInWorkers(list, opts, workerCount, lintHere)
         : processWithConcurrency(list, concurrency, lintHere)

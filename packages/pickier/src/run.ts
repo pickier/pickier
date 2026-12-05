@@ -10,7 +10,7 @@ export type RunOptions = (Partial<LintOptions> & Partial<FormatOptions>) & {
 
 /** Explicit read-only flags take precedence over --write and --fix. */
 function wantsWrite(options: RunOptions): boolean {
-  return !options.check && !options.dryRun && (options.write === true || options.fix === true)
+  return !options.check && !options.dryRun && !options.diff && (options.write === true || options.fix === true)
 }
 
 export async function runUnified(globs: string[], options: RunOptions): Promise<number> {
@@ -18,7 +18,7 @@ export async function runUnified(globs: string[], options: RunOptions): Promise<
 
   // FAST PATH: format mode with a single concrete file (no glob chars)
   // Avoids importing linter.ts and its heavy deps (plugins, logger)
-  if (mode === 'format' && globs.length === 1 && !/[*?[\]{}()!]/.test(globs[0])) {
+  if (mode === 'format' && !options.diff && globs.length === 1 && !/[*?[\]{}()!]/.test(globs[0])) {
     try {
       const p = globs[0]
       const filePath = isAbsolute(p) ? p : resolve(process.cwd(), p)
@@ -45,8 +45,11 @@ export async function runUnified(globs: string[], options: RunOptions): Promise<
   // Full path: dynamically import linter to defer its heavy deps
   const { runLint } = await import('./linter')
 
-  if (mode === 'lint')
+  if (mode === 'lint') {
+    if (options.diff)
+      return runLint(globs, { ...(options as LintOptions), fix: true, dryRun: true, diff: true })
     return runLint(globs, options as LintOptions)
+  }
 
   if (mode === 'format') {
     const lintOpts: LintOptions = {
@@ -64,17 +67,17 @@ export async function runUnified(globs: string[], options: RunOptions): Promise<
   }
 
   // auto mode: infer from flags. We only write fixes when the user explicitly
-  // asked for them (--write, --fix), or via --check (which runs dry-run fix).
+  // asked for them (--write, --fix), or via --check / --diff (dry-run fix).
   // Bare `pickier .` is read-only lint, matching ESLint conventions and avoiding
   // accidental destructive edits on docs/templates from a casual invocation.
-  const wantsFix = options.fix === true || options.write === true || options.check === true
+  const wantsFix = options.fix === true || options.write === true || options.check === true || options.diff === true
   if (!wantsFix)
     return runLint(globs, options as LintOptions)
 
   const lintOpts: LintOptions = {
     ...(options as any),
     fix: true,
-    dryRun: !!(options.check || options.dryRun),
+    dryRun: !!(options.check || options.dryRun || options.diff),
     ext: options.ext,
   }
   return runLint(globs, lintOpts)
