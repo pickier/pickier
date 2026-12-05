@@ -609,44 +609,109 @@ function toPosixPath(p: string): string {
 
 interface CompiledIgnorePattern {
   raw: string
-  kind: 'extension' | 'segment' | 'suffix' | 'path'
+  kind: 'extension' | 'segment' | 'suffix' | 'path' | 'regex'
   value: string
+  regex?: RegExp
 }
 
 function compileIgnoreGlobs(ignoreGlobs: readonly string[]): CompiledIgnorePattern[] {
   const compiled: CompiledIgnorePattern[] = []
   for (const g of ignoreGlobs) {
     const gg = toPosixPath(g.trim())
-    if (!gg)
+    if (!gg || gg.startsWith('!'))
       continue
 
     // Literal files and directories are relative to the project root unless absolute.
-    if (!gg.startsWith('!') && !/[*?[\]{}]|[+@!]\(/.test(gg)) {
-      compiled.push({ raw: gg, kind: 'path', value: gg })
+    if (!/[*?[\]{}]|[+@!]\(/.test(gg)) {
+      compiled.push({ raw: gg, kind: 'path', value: gg.replace(/\/$/, '') })
       continue
     }
 
     // handle file extension patterns like **/*.test.ts or **/*.spec.ts
-    const filePattern = gg.match(/\*\*\/\*\.(.+)$/)
+    const filePattern = gg.match(/^\*\*\/\*\.([^/*?[\]{}]+)$/)
     if (filePattern) {
       compiled.push({ raw: gg, kind: 'extension', value: filePattern[1] })
       continue
     }
 
     // handle patterns like any-depth/name/any-depth (including dot-prefixed names)
-    const m = gg.match(/\*\*\/(.+?)\/\*\*$/)
+    const m = gg.match(/^\*\*\/([^/*?[\]{}]+)\/\*\*$/)
     if (m) {
       compiled.push({ raw: gg, kind: 'segment', value: m[1] })
       continue
     }
 
     // handle any-depth/name (no trailing any-depth)
-    const m2 = gg.match(/\*\*\/(.+)$/)
+    const m2 = gg.match(/^\*\*\/([^/*?[\]{}]+)\/?$/)
     if (m2) {
       compiled.push({ raw: gg, kind: 'suffix', value: m2[1].replace(/\/$/, '') })
+      continue
     }
+
+    // Skip unsupported extglob patterns (`@(a|b)`, `+(a)`, `!(a)`) so they do not match literally
+    if (/[+@!]\(/.test(gg))
+      continue
+
+    // General wildcard fallback (e.g. `src/*.gen.ts`, `**/foo-*.ts`)
+    compiled.push({ raw: gg, kind: 'regex', value: gg, regex: globToRegex(gg) })
   }
   return compiled
+}
+
+/**
+ * Parse lines from a `.pickierignore` or `.gitignore`-style file into ignore patterns.
+ */
+export function parseIgnoreFileContent(content: string): string[] {
+  const patterns: string[] = []
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith('#') || line.startsWith('!'))
+      continue
+    const normalized = toPosixPath(line)
+    // Root-anchored pattern like `/dist/` or `/src/generated.ts`
+    if (normalized.startsWith('/')) {
+      patterns.push(normalized.slice(1).replace(/\/$/, ''))
+      continue
+    }
+    // Directory-only pattern like `generated/` or `foo/bar/`
+    if (normalized.endsWith('/')) {
+      const stripped = normalized.slice(0, -1)
+      patterns.push(stripped.includes('/') ? stripped : `**/${stripped}/**`)
+      continue
+    }
+    // Wildcard without path separator like `*.min.js` or `*.gen.ts`
+    if (!normalized.includes('/') && /[*?[\]]/.test(normalized)) {
+      patterns.push(`**/${normalized}`)
+      continue
+    }
+    // Bare directory/file name without path separator
+    if (!normalized.includes('/')) {
+      patterns.push(`**/${normalized}`)
+      patterns.push(`**/${normalized}/**`)
+      continue
+    }
+    patterns.push(normalized)
+  }
+  return patterns
+}
+
+/**
+ * Load ignore patterns from `--ignore-path` (if provided) or a `.pickierignore`
+ * file in `cwd` (if present).
+ */
+export function loadIgnoreFilePatterns(ignorePath?: string, cwd: string = process.cwd()): string[] {
+  const target = ignorePath
+    ? (isAbsolute(ignorePath) ? ignorePath : resolve(cwd, ignorePath))
+    : resolve(cwd, '.pickierignore')
+  try {
+    const st = statSync(target, { throwIfNoEntry: false })
+    if (!st?.isFile())
+      return []
+    return parseIgnoreFileContent(readFileSync(target, 'utf8'))
+  }
+  catch {
+    return []
+  }
 }
 
 /**
@@ -665,17 +730,21 @@ export function withAlwaysIgnores(ignores: readonly string[]): string[] {
  * callers should create one matcher per run and reuse it instead of reparsing
  * glob strings for every path.
  */
-export function createIgnoreMatcher(ignoreGlobs: readonly string[], cwd: string = process.cwd()): IgnoreMatcher {
+export function createIgnoreMatcher(
+  ignoreGlobs: readonly string[],
+  cwd: string = process.cwd(),
+  alwaysApplyGlobs: readonly string[] = [],
+): IgnoreMatcher {
   // ALWAYS_IGNORES first, and not conditional on the caller passing anything:
   // an empty list used to mean "ignore nothing", which walked straight into
   // node_modules.
-  const compiled = compileIgnoreGlobs([...ALWAYS_IGNORES, ...ignoreGlobs])
+  const compiled = compileIgnoreGlobs([...ALWAYS_IGNORES, ...ignoreGlobs, ...alwaysApplyGlobs])
   if (compiled.length === 0)
     return () => false
 
   // Patterns that survive an outside-the-project scan, where a project's own
   // `docs/**` or test globs must not be applied to arbitrary external paths.
-  const universalRaw = new Set<string>([...UNIVERSAL_IGNORES, ...ALWAYS_IGNORES])
+  const universalRaw = new Set<string>([...UNIVERSAL_IGNORES, ...ALWAYS_IGNORES, ...alwaysApplyGlobs])
   const absoluteCwd = resolve(cwd)
   const normalizedCwd = toPosixPath(absoluteCwd).replace(/\/$/, '')
   const cwdPrefix = `${normalizedCwd}/`
@@ -718,6 +787,13 @@ export function createIgnoreMatcher(ignoreGlobs: readonly string[], cwd: string 
 
       if (pattern.kind === 'segment' || pattern.kind === 'suffix') {
         if (rel.includes(inner) || rel.endsWith(suffix))
+          return true
+        continue
+      }
+
+      if (pattern.kind === 'regex' && pattern.regex) {
+        const relWithoutLeadingSlash = rel.startsWith('/') ? rel.slice(1) : rel
+        if (pattern.regex.test(relWithoutLeadingSlash) || pattern.regex.test(normalizedAbs))
           return true
       }
     }

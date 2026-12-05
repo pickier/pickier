@@ -37,6 +37,7 @@ async function main() {
   let verbose = false
   let config: string | undefined
   let ext: string | undefined
+  let ignorePath: string | undefined
   let cache = false
   let cacheLocation: string | undefined
   let reporter: 'stylish' | 'json' | 'compact' | 'github' | 'sarif' | 'summary' | undefined
@@ -78,7 +79,7 @@ async function main() {
       ext = argv[++i]
     }
     else if (a === '--ignore-path') {
-      i++ // skip value
+      ignorePath = argv[++i]
     }
     else if (a === '--no-ignore') {
       noIgnore = true
@@ -309,7 +310,7 @@ async function main() {
   // round-trip through auto mode's "default to fix" branch in runUnified.
   if (useFastPath && (mode === 'format' || mode === 'auto' || mode === 'lint') && globs.length > 0) {
     const { runUnified } = await import('../src/run.ts')
-    const code = await runUnified(globs, { mode: mode as 'format' | 'auto' | 'lint', check, write, verbose, config, ext, ...(quiet && { quiet }), ...(ruleOverrides && { ruleOverrides }), ...(reportUnusedDisableDirectives && { reportUnusedDisableDirectives }), ...(noIgnore && { noIgnore }), ...(cache && { cache }), ...(cacheLocation && { cacheLocation }), ...(reporter && { reporter }) })
+    const code = await runUnified(globs, { mode: mode as 'format' | 'auto' | 'lint', check, write, verbose, config, ext, ...(ignorePath && { ignorePath }), ...(quiet && { quiet }), ...(ruleOverrides && { ruleOverrides }), ...(reportUnusedDisableDirectives && { reportUnusedDisableDirectives }), ...(noIgnore && { noIgnore }), ...(cache && { cache }), ...(cacheLocation && { cacheLocation }), ...(reporter && { reporter }) })
     process.exit(code)
   }
 

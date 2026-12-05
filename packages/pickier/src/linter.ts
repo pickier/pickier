@@ -11,7 +11,7 @@ import { isNativeFile, lintNative, lintNativeAsync, mergeIssues, nativePlan } fr
 import { lintInWorkers, workerThreadsFor } from './parallel'
 import { getLazyPlugins } from './plugins/lazy'
 import { computeLineStartsInTemplate } from './rules/general/_template-tracking'
-import { ALWAYS_IGNORES, applyRuleOverrides, colors, createIgnoreMatcher, ENV, expandPatterns, glob, getRuleSetting, isCodeFile, loadConfigFromPath, MAX_FIXER_PASSES, resolveRuleSeverity, UNIVERSAL_IGNORES, withAlwaysIgnores } from './utils'
+import { ALWAYS_IGNORES, applyRuleOverrides, colors, createIgnoreMatcher, ENV, expandPatterns, glob, getRuleSetting, isCodeFile, loadConfigFromPath, loadIgnoreFilePatterns, MAX_FIXER_PASSES, resolveRuleSeverity, UNIVERSAL_IGNORES, withAlwaysIgnores } from './utils'
 
 // Loads @stacksjs/clarity on first use; see logger.ts
 const _logger = createLazyLogger('pickier:lint')
@@ -185,14 +185,15 @@ async function discoverAndFilterLintTargets(
   })
 
   const noIgnore = options.noIgnore === true
+  const ignoreFilePatterns = noIgnore ? [] : loadIgnoreFilePatterns(options.ignorePath)
   const globIgnores = noIgnore
     ? [...ALWAYS_IGNORES]
     : isGlobbingOutsideProject
-      ? withAlwaysIgnores(UNIVERSAL_IGNORES)
-      : withAlwaysIgnores(cfg.ignores)
+      ? withAlwaysIgnores([...UNIVERSAL_IGNORES, ...ignoreFilePatterns])
+      : withAlwaysIgnores([...cfg.ignores, ...ignoreFilePatterns])
   const ignoreMatcher = noIgnore
     ? createIgnoreMatcher([])
-    : createIgnoreMatcher(globIgnores)
+    : createIgnoreMatcher(globIgnores, process.cwd(), ignoreFilePatterns)
 
   if (enableDiagnostics) {
     getLogger().info(`[pickier:diagnostics] Globbing outside project: ${isGlobbingOutsideProject}, noIgnore: ${noIgnore}, ignore patterns: ${globIgnores.length}`)
