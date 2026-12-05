@@ -1,4 +1,28 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { lexSource } from '../../lexer'
+
+function isEscaped(pattern: string, idx: number): boolean {
+  let backslashes = 0
+  for (let i = idx - 1; i >= 0 && pattern[i] === '\\'; i--)
+    backslashes++
+  return backslashes % 2 === 1
+}
+
+function stripUselessLazy(pattern: string): string {
+  // Trailing `+?$` / `*?$` / `??$` (unescaped)
+  if (pattern.length >= 3 && pattern.endsWith('$') && pattern[pattern.length - 2] === '?' && !isEscaped(pattern, pattern.length - 2)) {
+    const q = pattern[pattern.length - 3]
+    if ((q === '+' || q === '*' || q === '?') && !isEscaped(pattern, pattern.length - 3))
+      return `${pattern.slice(0, -2)}$`
+  }
+  // Trailing `+?` / `*?` / `??` (unescaped)
+  if (pattern.length >= 2 && pattern.endsWith('?') && !isEscaped(pattern, pattern.length - 1)) {
+    const q = pattern[pattern.length - 2]
+    if ((q === '+' || q === '*' || q === '?') && !isEscaped(pattern, pattern.length - 2))
+      return pattern.slice(0, -1)
+  }
+  return pattern
+}
 
 /**
  * Disallow lazy quantifiers when they don't affect matching behavior
@@ -59,5 +83,27 @@ export const noUselessLazy: RuleModule = {
     }
 
     return issues
+  },
+  fix(content: string): string {
+    if (!content.includes('?'))
+      return content
+    const { regions } = lexSource(content)
+    const edits: Array<{ start: number, end: number, replacement: string }> = []
+    for (const r of regions) {
+      if (r.kind !== 'regex')
+        continue
+      const body = content.slice(r.start, r.end)
+      const fixed = stripUselessLazy(body)
+      if (fixed !== body)
+        edits.push({ start: r.start, end: r.end, replacement: fixed })
+    }
+    if (edits.length === 0)
+      return content
+    let out = content
+    for (let i = edits.length - 1; i >= 0; i--) {
+      const e = edits[i]!
+      out = out.slice(0, e.start) + e.replacement + out.slice(e.end)
+    }
+    return out
   },
 }

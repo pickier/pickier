@@ -3,8 +3,10 @@ import { defaultConfig } from '../../src/config'
 import { noRegexSpaces } from '../../src/rules/general/no-regex-spaces'
 import { noReversedLinksRule } from '../../src/rules/markdown/no-reversed-links'
 import { noSpaceInLinksRule } from '../../src/rules/markdown/no-space-in-links'
+import { noUselessLazy } from '../../src/rules/regexp/no-useless-lazy'
 import { braceStyle } from '../../src/rules/style/brace-style'
 import { noMixedSpacesAndTabsRule } from '../../src/rules/style/no-mixed-spaces-and-tabs'
+import { topLevelFunctionRule } from '../../src/rules/style/top-level-function'
 
 const ctx = { filePath: 'test.ts', config: defaultConfig }
 
@@ -85,5 +87,31 @@ describe('markdown/no-space-in-links fixer', () => {
     expect(fixed).toBe('Check [docs](https://example.com), [`code`](url), [`ok`](url), and `[ keep ](url)`.\n')
     expect(noSpaceInLinksRule.check(fixed, mdCtx)).toEqual([])
     expect(noSpaceInLinksRule.fix!(fixed, mdCtx)).toBe(fixed)
+  })
+})
+
+describe('regexp/no-useless-lazy fixer', () => {
+  it('removes useless lazy quantifiers at pattern end or before $ while ignoring strings', () => {
+    const src = 'const a = /foo+?$/\nconst b = /bar*?/\n'
+    const fixed = noUselessLazy.fix!(src, ctx)
+    expect(fixed).toBe('const a = /foo+$/\nconst b = /bar*/\n')
+    expect(noUselessLazy.check(fixed, ctx)).toEqual([])
+    expect(noUselessLazy.fix!(fixed, ctx)).toBe(fixed)
+    expect(noUselessLazy.fix!('const s = \'/not+?/\'\n', ctx)).toBe('const s = \'/not+?/\'\n')
+  })
+})
+
+describe('style/top-level-function fixer', () => {
+  it('converts safe top-level block arrow and function expressions to function declarations', () => {
+    const src = 'const add = (a, b) => {\n  return a + b\n}\nconst mul = function(x, y) {\n  return x * y\n}\n'
+    const fixed = topLevelFunctionRule.fix!(src, ctx)
+    expect(fixed).toBe('function add(a, b) {\n  return a + b\n}\nfunction mul(x, y) {\n  return x * y\n}\n')
+    expect(topLevelFunctionRule.check(fixed, ctx)).toEqual([])
+    expect(topLevelFunctionRule.fix!(fixed, ctx)).toBe(fixed)
+  })
+
+  it('skips arrows that capture lexical this', () => {
+    const src = 'const bound = () => {\n  return this.value\n}\n'
+    expect(topLevelFunctionRule.fix!(src, ctx)).toBe(src)
   })
 })
