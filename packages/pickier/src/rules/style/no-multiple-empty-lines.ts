@@ -1,4 +1,5 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { computeLineStartsInTemplate } from '../general/_template-tracking'
 
 /**
  * Disallow more than 1 consecutive blank line.
@@ -48,5 +49,37 @@ export const noMultipleEmptyLines: RuleModule = {
     }
 
     return issues
+  },
+  fix(content: string): string {
+    const eol = content.includes('\r\n') ? '\r\n' : '\n'
+    const lines = content.split(/\r?\n/)
+    const inTemplate = computeLineStartsInTemplate(content)
+    const out: string[] = []
+    let consecutiveEmpty = 0
+    let changed = false
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]
+      if (inTemplate[i]) {
+        consecutiveEmpty = 0
+        out.push(line)
+        continue
+      }
+      if (line.trim() === '') {
+        consecutiveEmpty++
+        if (consecutiveEmpty <= 1) {
+          out.push(line)
+        }
+        else {
+          changed = true
+        }
+      }
+      else {
+        consecutiveEmpty = 0
+        out.push(line)
+      }
+    }
+
+    return changed ? out.join(eol) : content
   },
 }

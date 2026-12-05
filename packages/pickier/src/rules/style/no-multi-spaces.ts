@@ -66,4 +66,72 @@ export const noMultiSpaces: RuleModule = {
 
     return issues
   },
+  fix(content: string): string {
+    const eol = content.includes('\r\n') ? '\r\n' : '\n'
+    const lines = content.split(/\r?\n/)
+    let changed = false
+
+    const fixed = lines.map((line) => {
+      const trimmed = line.trim()
+      if (!trimmed || trimmed.startsWith('*') || trimmed.startsWith('/*') || trimmed.startsWith('//'))
+        return line
+
+      const leadingWhitespace = line.match(/^(\s*)/)?.[1] || ''
+      const codeAfterIndent = line.slice(leadingWhitespace.length)
+      if (!codeAfterIndent.includes('  '))
+        return line
+
+      let out = ''
+      let inQuote: string | null = null
+      let i = 0
+      while (i < codeAfterIndent.length) {
+        const ch = codeAfterIndent[i]
+        if (inQuote) {
+          out += ch
+          if (ch === '\\' && i + 1 < codeAfterIndent.length) {
+            out += codeAfterIndent[i + 1]
+            i += 2
+            continue
+          }
+          if (ch === inQuote)
+            inQuote = null
+          i++
+          continue
+        }
+        if (ch === '\'' || ch === '"' || ch === '`') {
+          inQuote = ch
+          out += ch
+          i++
+          continue
+        }
+        if (ch === '/' && codeAfterIndent[i + 1] === '/') {
+          out += codeAfterIndent.slice(i)
+          break
+        }
+        if (ch === '/' && codeAfterIndent[i + 1] === '*') {
+          const end = codeAfterIndent.indexOf('*/', i + 2)
+          if (end === -1) {
+            out += codeAfterIndent.slice(i)
+            break
+          }
+          out += codeAfterIndent.slice(i, end + 2)
+          i = end + 2
+          continue
+        }
+        if (ch === ' ' && codeAfterIndent[i + 1] === ' ') {
+          out += ' '
+          while (i < codeAfterIndent.length && codeAfterIndent[i] === ' ')
+            i++
+          changed = true
+          continue
+        }
+        out += ch
+        i++
+      }
+
+      return leadingWhitespace + out
+    })
+
+    return changed ? fixed.join(eol) : content
+  },
 }
