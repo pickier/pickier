@@ -288,6 +288,11 @@ export const defaultConfig: PickierConfig = {
     'stx/script-imports': 'error',
     'stx/no-unused-script-imports': 'warn',
     'stx/no-inline-dom-access': 'off',
+    // JSON / JSONC validation rules
+    'json/no-trailing-comma': 'error',
+    'json/no-comments': 'error',
+    'json/no-duplicate-keys': 'error',
+    'json/valid-json': 'error',
     // Spell-check rules (requires optional ts-spell-check dependency)
     'spell/check': 'off',
     'spell/check-comments': 'off',

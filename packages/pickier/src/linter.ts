@@ -747,6 +747,8 @@ function shouldSkipCommentOnlyPluginIssue(ruleId: string): boolean {
     && ruleId !== 'stx/html-comment-content-spacing'
     && ruleId !== 'html-comment-content-spacing'
     && ruleId !== 'stx/no-trailing-spaces'
+    && ruleId !== 'json/no-comments'
+    && ruleId !== 'no-comments'
 }
 
 /**
@@ -929,7 +931,7 @@ function getPluginPlan(cfg: PickierConfig): PluginPlan {
       // bare rule names within the code-plugin group, while keeping file-type
       // plugins (markdown, shell, stx, publint, lockfile) independent so e.g.
       // `stx/no-multi-spaces` is never shadowed by `style/no-multi-spaces`.
-      const isFileScopedPlugin = plugin.name === 'markdown' || plugin.name === 'shell' || plugin.name === 'stx' || plugin.name === 'publint' || plugin.name === 'lockfile'
+      const isFileScopedPlugin = plugin.name === 'markdown' || plugin.name === 'shell' || plugin.name === 'stx' || plugin.name === 'json' || plugin.name === 'publint' || plugin.name === 'lockfile'
       const dedupKey = isFileScopedPlugin ? `${plugin.name}/${ruleName}` : ruleName
       if (executedRules.has(dedupKey))
         continue
@@ -989,6 +991,8 @@ function shouldRunPlannedRule(rule: PlannedRule, filePath: string, content: stri
       return isShellPath(filePath, content)
     case 'stx':
       return /\.stx$/i.test(filePath)
+    case 'json':
+      return /\.jsonc?$/i.test(filePath)
     case 'publint':
       return /(?:^|[/\\])package\.json$/.test(filePath)
     case 'lockfile':
