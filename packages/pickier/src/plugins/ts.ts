@@ -1,5 +1,12 @@
 import type { PickierPlugin } from '../types'
 import { memberDelimiterStyleRule } from '../rules/ts/member-delimiter-style'
+import {
+  arrayTypeRule,
+  consistentTypeImportsRule,
+  noEmptyInterfaceRule,
+  noNonNullAssertionRule,
+  preferAsConstRule,
+} from '../rules/ts/modern-ts-rules'
 import { noExplicitAnyRule } from '../rules/ts/no-explicit-any'
 import { noFloatingPromisesRule } from '../rules/ts/no-floating-promises'
 import { noMisusedPromisesRule } from '../rules/ts/no-misused-promises'
@@ -30,5 +37,10 @@ export const tsPlugin: PickierPlugin = {
     'type-annotation-spacing': codeOnly(typeAnnotationSpacingRule),
     'type-generic-spacing': codeOnly(typeGenericSpacingRule),
     'type-named-tuple-spacing': codeOnly(typeNamedTupleSpacingRule),
+    'consistent-type-imports': codeOnly(consistentTypeImportsRule),
+    'no-non-null-assertion': codeOnly(noNonNullAssertionRule),
+    'no-empty-interface': codeOnly(noEmptyInterfaceRule),
+    'prefer-as-const': codeOnly(preferAsConstRule),
+    'array-type': codeOnly(arrayTypeRule),
   },
 }

@@ -137,6 +137,11 @@ export const defaultConfig: PickierConfig = {
     'style/indent-binary-ops': 'off',
     'ts/type-generic-spacing': 'off',
     'ts/type-named-tuple-spacing': 'off',
+    'ts/consistent-type-imports': 'off',
+    'ts/no-non-null-assertion': 'off',
+    'ts/no-empty-interface': 'off',
+    'ts/prefer-as-const': 'off',
+    'ts/array-type': 'off',
     // Markdown rules
     'markdown/heading-increment': 'warn',
     'markdown/heading-style': 'warn',
