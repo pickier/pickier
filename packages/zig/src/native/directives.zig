@@ -329,10 +329,28 @@ fn isCommentRegexFlag(c: u8) bool {
 
 const CommentState = enum { code, string_single, string_double, string_template, line_comment, block_comment };
 
+/// Sorted 1-based line numbers that hold only comments.
+/// Avoids per-file HashMap allocations while supporting O(log N) lookup and
+/// O(1) ascending cursor scans in `builtins.scan`.
+pub const CommentLines = struct {
+    lines: []const u32 = &.{},
+
+    pub fn contains(self: CommentLines, line: u32) bool {
+        if (self.lines.len == 0) return false;
+        var lo: usize = 0;
+        var hi: usize = self.lines.len;
+        while (lo < hi) {
+            const mid = (lo + hi) / 2;
+            if (self.lines[mid] < line) lo = mid + 1 else hi = mid;
+        }
+        return lo < self.lines.len and self.lines[lo] == line;
+    }
+};
+
 /// `getCommentLines`: the 1-based lines that hold only comments.
-pub fn getCommentLines(content: []const u8, allocator: Allocator) !std.AutoHashMap(u32, void) {
-    var comment_lines = std.AutoHashMap(u32, void).init(allocator);
-    if (std.mem.indexOf(u8, content, "//") == null and std.mem.indexOf(u8, content, "/*") == null) return comment_lines;
+pub fn getCommentLines(content: []const u8, allocator: Allocator) !CommentLines {
+    if (std.mem.indexOf(u8, content, "//") == null and std.mem.indexOf(u8, content, "/*") == null) return .{};
+    var comment_lines: std.ArrayList(u32) = .empty;
 
     var state: CommentState = .code;
     var line_no: u32 = 1;
@@ -350,7 +368,7 @@ pub fn getCommentLines(content: []const u8, allocator: Allocator) !std.AutoHashM
 
         if (ch == '\n') {
             if (isCommentLine(line_started_in_block, line_has_code, line_saw_comment, state))
-                try comment_lines.put(line_no, {});
+                try comment_lines.append(allocator, line_no);
             line_no += 1;
             line_has_code = false;
             line_saw_comment = false;
@@ -508,8 +526,8 @@ pub fn getCommentLines(content: []const u8, allocator: Allocator) !std.AutoHashM
     }
 
     if (isCommentLine(line_started_in_block, line_has_code, line_saw_comment, state))
-        try comment_lines.put(line_no, {});
-    return comment_lines;
+        try comment_lines.append(allocator, line_no);
+    return .{ .lines = comment_lines.items };
 }
 
 fn isCommentLine(started_in_block: bool, has_code: bool, saw_comment: bool, state: CommentState) bool {

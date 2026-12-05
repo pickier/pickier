@@ -194,7 +194,7 @@ pub fn scan(
     content: []const u8,
     settings: *const types.Settings,
     suppress: *const directives.DisableDirectives,
-    comment_lines: *const std.AutoHashMap(u32, void),
+    comment_lines: directives.CommentLines,
     out: *std.ArrayList(types.Issue),
 ) !void {
     const b = settings.builtins;
@@ -247,13 +247,13 @@ pub fn scan(
     var comment_buf: std.ArrayList(u8) = .empty;
     var blank_buf: std.ArrayList(u8) = .empty;
     var indent_help: ?[]const u8 = null;
-    const has_comments = comment_lines.count() > 0;
+    var in_comment: LineCursor = .{ .lines = comment_lines.lines };
 
     var it = lex.lines(content);
     var line_no: u32 = 0;
     while (it.next()) |line| {
         line_no += 1;
-        if (has_comments and comment_lines.contains(line_no)) continue;
+        if (in_comment.has(line_no)) continue;
         const templ = in_template.has(line_no);
         // `stripComments(stripRegexLiterals(line))`, once per line
         var stripped: ?[]const u8 = null;

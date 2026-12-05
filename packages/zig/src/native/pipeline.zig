@@ -98,16 +98,14 @@ pub fn lintFile(allocator: Allocator, path: []const u8, content: []const u8, set
     lexer.resetLexCache();
     js.resetUtf16Cache();
     var suppress = try directives.parseDisableDirectives(content, allocator);
-    var comment_lines = if (isCodePath(path))
+    const comment_lines: directives.CommentLines = if (isCodePath(path))
         try directives.getCommentLines(content, allocator)
     else
-        std.AutoHashMap(u32, void).init(allocator);
-    _ = &comment_lines;
+        .{};
 
     var issues: std.ArrayList(Issue) = .empty;
-    try builtins.scan(allocator, path, content, settings, &suppress, &comment_lines, &issues);
+    try builtins.scan(allocator, path, content, settings, &suppress, comment_lines, &issues);
 
-    const has_comment_lines = comment_lines.count() > 0;
     var raw: std.ArrayList(Issue) = .empty;
     for (settings.rules, 0..) |rule, rule_index| {
         if (!ruleApplies(rule.id, path)) continue;
@@ -128,7 +126,7 @@ pub fn lintFile(allocator: Allocator, path: []const u8, content: []const u8, set
                 issue.help = rule.default_help orelse try defaultHelp(allocator, rule.id);
             if (rule.severity) |sev| issue.severity = sev;
             if (directives.isSuppressed(issue.rule_id, issue.line, &suppress)) continue;
-            if (has_comment_lines and comment_lines.get(issue.line) != null and skipOnCommentLine(issue.rule_id)) continue;
+            if (comment_lines.contains(issue.line) and skipOnCommentLine(issue.rule_id)) continue;
             try issues.append(allocator, issue);
         }
     }

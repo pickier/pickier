@@ -1392,7 +1392,7 @@ const Checker = struct {
         return null;
     }
 
-    fn checkLines(self: *Checker, starts_in_template: []const bool, has_fn: bool, has_arrow: bool) !void {
+    fn checkLines(self: *Checker, starts_in_template: []const bool, has_fn: bool, has_arrow: bool, has_backtick: bool) !void {
         if (!has_fn and !has_arrow) return;
         if (!has_arrow) {
             // Only `function` declarations can trigger; skip regex/quote/template cleanups used only for arrows.
@@ -1411,6 +1411,21 @@ const Checker = struct {
             if (js.startsWith(js.trimStart(line), "//")) continue;
             // Lines inside a template body are generated code
             if (starts_in_template[i]) continue;
+
+            // Fast path when the file has no template literals: lines without `=>`
+            // never read `code_clean`, and `st` stays clean when quotes are balanced.
+            if (!has_backtick and !st.escaped and !st.in_single and !st.in_double and st.stack.items.len == 0) {
+                const exec_line = self.executable_lines[i];
+                const line_has_arrow = js.indexOfLit(exec_line, 0, "=>") != null;
+                if (!line_has_arrow) {
+                    if (has_fn) {
+                        if (findFunctionKeyword(exec_line)) |func_idx| {
+                            try self.functionParams(i, line, exec_line, func_idx);
+                        }
+                    }
+                    continue;
+                }
+            }
 
             // One pass for the characters the scanners below act on; a line
             // without them passes through those scanners unchanged
@@ -1788,6 +1803,7 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
         .vars_pattern = vars_pattern,
         .args_pattern = args_pattern,
     };
+    const has_backtick = std.mem.indexOfScalar(u8, ctx.content, '`') != null;
     if (has_decl) try checker.checkDeclarations(starts_in_template);
-    try checker.checkLines(starts_in_template, has_fn, has_arrow);
+    try checker.checkLines(starts_in_template, has_fn, has_arrow, has_backtick);
 }
