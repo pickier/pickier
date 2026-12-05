@@ -16,6 +16,7 @@ import { stxPlugin } from './stx'
 import { stylePlugin } from './style'
 import { tsPlugin } from './ts'
 import { unusedImportsPlugin } from './unused-imports'
+import { yamlPlugin } from './yaml'
 
 export function getAllPlugins(): PickierPlugin[] {
   return [
@@ -30,6 +31,7 @@ export function getAllPlugins(): PickierPlugin[] {
     shellPlugin, // shell/ prefix for shell script rules
     stxPlugin, // stx/ prefix for STX template & component rules
     jsonPlugin, // json/ prefix for JSON & JSONC validation rules
+    yamlPlugin, // yaml/ prefix for YAML validation rules
     spellPlugin, // spell/ prefix for spell-check rules (requires ts-spell-check)
     nodePlugin, // node/ prefix for Node.js-specific rules
     lockfilePlugin, // lockfile/ prefix for lockfile security rules

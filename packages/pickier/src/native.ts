@@ -61,7 +61,7 @@ const CODE_PLUGINS = new Set(['eslint', 'general', 'quality', 'pickier', 'style'
  * package.json and lockfile rules, and shell rules (a shell shebang makes
  * the engine decline the file).
  */
-const NON_CODE_PLUGINS = new Set(['markdown', 'publint', 'lockfile', 'shell', 'stx', 'json'])
+const NON_CODE_PLUGINS = new Set(['markdown', 'publint', 'lockfile', 'shell', 'stx', 'json', 'yaml'])
 
 /**
  * Rules of a code plugin that never apply to a file the engine lints: they
