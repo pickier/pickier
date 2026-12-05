@@ -47,6 +47,9 @@ async function main() {
   let stdinFilename: string | undefined
   let listRules = false
   let printConfig = false
+  let initConfig = false
+  let force = false
+  let timing = false
   let reportUnusedDisableDirectives = false
   let staged = false
   let changed = false
@@ -112,6 +115,15 @@ async function main() {
     else if (a === '--print-config') {
       printConfig = true
     }
+    else if (a === '--init') {
+      initConfig = true
+    }
+    else if (a === '--force') {
+      force = true
+    }
+    else if (a === '--timing') {
+      timing = true
+    }
     else if (a === '--report-unused-disable-directives') {
       reportUnusedDisableDirectives = true
     }
@@ -174,6 +186,55 @@ async function main() {
       }
       ruleOverrides[parsed[0]] = parsed[1]
     }
+  }
+
+  // --init: scaffold a starter pickier.config.ts in the current working directory
+  if (initConfig) {
+    const { existsSync, readFileSync, writeFileSync } = await import('node:fs')
+    const { resolve } = await import('node:path')
+    const targetPath = resolve(process.cwd(), 'pickier.config.ts')
+    if (existsSync(targetPath) && !force) {
+      process.stderr.write(`pickier: ${targetPath} already exists. Pass --force to overwrite.\n`)
+      process.exit(1)
+    }
+    let hasTailwind = false
+    try {
+      const pkgPath = resolve(process.cwd(), 'package.json')
+      if (existsSync(pkgPath)) {
+        const pkgText = readFileSync(pkgPath, 'utf8')
+        hasTailwind = /"tailwindcss"|"@tailwindcss\/|"crosswind"/.test(pkgText)
+      }
+    }
+    catch {}
+    const template = `import type { PickierOptions } from 'pickier'
+
+const config: PickierOptions = {
+  format: {
+    extensions: ['ts', 'js', 'stx', 'html', 'css', 'json', 'yaml', 'md'],
+    indent: 2,
+    quotes: 'single',
+    semi: false,
+  },
+  rules: {
+    noDebugger: 'error',
+    noConsole: 'warn',
+  },${hasTailwind
+    ? `
+  tailwind: {
+    enabled: true,
+  },`
+    : ''}
+  pluginRules: {
+    // Enforce one attribute per line on STX/HTML components
+    'stx/max-attributes-per-line': ['warn', { singleline: 1, multiline: 1 }],
+  },
+}
+
+export default config
+`
+    writeFileSync(targetPath, template, 'utf8')
+    process.stdout.write(`Created ${targetPath}\n`)
+    process.exit(0)
   }
 
   // --print-config: print the resolved configuration as JSON and exit
@@ -343,7 +404,7 @@ async function main() {
   // round-trip through auto mode's "default to fix" branch in runUnified.
   if (useFastPath && (mode === 'format' || mode === 'auto' || mode === 'lint') && globs.length > 0) {
     const { runUnified } = await import('../src/run.ts')
-    const code = await runUnified(globs, { mode: mode as 'format' | 'auto' | 'lint', check, write, verbose, config, ext, ...(ignorePath && { ignorePath }), ...(quiet && { quiet }), ...(ruleOverrides && { ruleOverrides }), ...(reportUnusedDisableDirectives && { reportUnusedDisableDirectives }), ...(noIgnore && { noIgnore }), ...(cache && { cache }), ...(cacheLocation && { cacheLocation }), ...(reporter && { reporter }) })
+    const code = await runUnified(globs, { mode: mode as 'format' | 'auto' | 'lint', check, write, verbose, config, ext, ...(ignorePath && { ignorePath }), ...(quiet && { quiet }), ...(timing && { timing }), ...(ruleOverrides && { ruleOverrides }), ...(reportUnusedDisableDirectives && { reportUnusedDisableDirectives }), ...(noIgnore && { noIgnore }), ...(cache && { cache }), ...(cacheLocation && { cacheLocation }), ...(reporter && { reporter }) })
     process.exit(code)
   }
 
@@ -418,6 +479,9 @@ async function main() {
     .option('--since <ref>', 'Lint or format files changed since a git ref (e.g. origin/main)')
     .option('--rule <spec>', 'Override rule severity (repeatable, e.g. no-console:off)')
     .option('--report-unused-disable-directives', 'Report unused disable-next-line directives as warnings')
+    .option('--timing', 'Print per-rule execution timing breakdown')
+    .option('--init', 'Scaffold a starter pickier.config.ts file')
+    .option('--force', 'Overwrite existing config when used with --init')
     .option('--list-rules', 'List all built-in and plugin rules with effective severities')
     .option('--print-config', 'Print resolved configuration as JSON')
     .option('--stdin', 'Read input from stdin')

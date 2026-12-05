@@ -173,6 +173,8 @@ export interface LintOptions {
   ruleOverrides?: Record<string, RuleSeverity>
   /** Report unused `disable-next-line` directives as warnings. */
   reportUnusedDisableDirectives?: boolean
+  /** Collect and print per-rule execution timing breakdown. */
+  timing?: boolean
   reporter?: Reporter
   config?: string
   ignorePath?: string

@@ -358,7 +358,10 @@ export async function runLintProgrammatic(
     const commentLines = getCommentLines(src, file)
 
     // Pass pre-computed data to avoid re-parsing
-    let issues = scanContentOptimized(file, src, cfg, suppress, commentLines)
+    const scanStart = activeRuleTimings ? performance.now() : 0
+  let issues = scanContentOptimized(file, src, cfg, suppress, commentLines)
+  if (activeRuleTimings)
+    recordRuleTiming('builtin/scan', performance.now() - scanStart)
 
     try {
       const pluginIssues = await applyPlugins(file, src, cfg)
@@ -1119,6 +1122,48 @@ export async function applyPlugins(filePath: string, content: string, cfg: Picki
   return issues
 }
 
+// Active per-rule timing collector (enabled via --timing or PICKIER_TIMING=1)
+export interface RuleTimingEntry {
+  ms: number
+  runs: number
+}
+
+let activeRuleTimings: Map<string, RuleTimingEntry> | null = null
+
+function recordRuleTiming(ruleId: string, ms: number): void {
+  if (!activeRuleTimings)
+    return
+  const entry = activeRuleTimings.get(ruleId)
+  if (entry) {
+    entry.ms += ms
+    entry.runs++
+  }
+  else {
+    activeRuleTimings.set(ruleId, { ms, runs: 1 })
+  }
+}
+
+export function formatRuleTimings(timings: ReadonlyMap<string, RuleTimingEntry>, limit = 15): string {
+  const entries = Array.from(timings.entries()).sort((a, b) => b[1].ms - a[1].ms)
+  if (entries.length === 0)
+    return ''
+  const totalMs = entries.reduce((sum, [, e]) => sum + e.ms, 0)
+  const shown = entries.slice(0, limit)
+  const nameWidth = Math.max(24, ...shown.map(([id]) => id.length + 2))
+  const lines: string[] = [
+    'Rule timing breakdown:',
+    `${'Rule'.padEnd(nameWidth)} | ${'Time (ms)'.padStart(10)} | ${'Runs'.padStart(6)} | ${'Relative'.padStart(8)}`,
+    `${'-'.repeat(nameWidth)}-+-${'-'.repeat(10)}-+-${'-'.repeat(6)}-+-${'-'.repeat(8)}`,
+  ]
+  for (const [id, entry] of shown) {
+    const pct = totalMs > 0 ? (entry.ms / totalMs) * 100 : 0
+    lines.push(`${id.padEnd(nameWidth)} | ${entry.ms.toFixed(2).padStart(10)} | ${String(entry.runs).padStart(6)} | ${`${pct.toFixed(1)}%`.padStart(8)}`)
+  }
+  lines.push(`${'-'.repeat(nameWidth)}-+-${'-'.repeat(10)}-+-${'-'.repeat(6)}-+-${'-'.repeat(8)}`)
+  lines.push(`${'Total'.padEnd(nameWidth)} | ${totalMs.toFixed(2).padStart(10)} | ${''.padStart(6)} | ${'100.0%'.padStart(8)}`)
+  return lines.join('\n')
+}
+
 async function runPlannedRule(planned: PlannedRule, filePath: string, content: string, baseCtx: RuleContext, issues: Array<any>): Promise<void> {
   const { fullRuleId, rule, severity: overrideSeverity } = planned
   if (!rule || typeof (rule as any).check !== 'function') {
@@ -1152,6 +1197,8 @@ async function runPlannedRule(planned: PlannedRule, filePath: string, content: s
       ? await withTimeout(Promise.resolve(result), Math.max(1, ruleTimeoutMs - synchronousElapsed), `rule:${fullRuleId}`)
       : result
     const elapsed = asynchronous ? performance.now() - started : synchronousElapsed
+    if (activeRuleTimings)
+      recordRuleTiming(fullRuleId, elapsed)
     if (elapsed > ruleTimeoutMs) {
       // A synchronous rule cannot be cut short, so by the time it is measured
       // it has finished and its findings below are complete: running slow on a
@@ -2556,7 +2603,10 @@ export async function lintFileForRun(file: string, cfg: PickierConfig, options: 
   const isCodeFileForComments = /\.(?:ts|js|tsx|jsx|mts|mjs|cts|cjs|stx|html|htm|vue|svelte)$/.test(file)
   const commentLines = isCodeFileForComments ? getCommentLines(src, file) : new Set<number>()
 
+  const scanStart = activeRuleTimings ? performance.now() : 0
   let issues = scanContentOptimized(file, src, cfg, suppress, commentLines)
+  if (activeRuleTimings)
+    recordRuleTiming('builtin/scan', performance.now() - scanStart)
 
   // Run plugin rules (async with timeouts) and merge
   try {
@@ -2707,6 +2757,10 @@ export async function runLint(globs: string[], options: LintOptions): Promise<nu
 async function lintFiles(globs: string[], options: LintOptions): Promise<LintRunResult> {
   trace('runLint:start', { globs, options })
   const enableDiagnostics = ENV.DIAGNOSTICS
+  const enableTiming = Boolean(options.timing || process.env.PICKIER_TIMING === '1')
+  const prevTimings = activeRuleTimings
+  if (enableTiming)
+    activeRuleTimings = new Map<string, RuleTimingEntry>()
   if (enableDiagnostics)
     getLogger().info('[pickier:diagnostics] Starting lint process...')
   try {
@@ -2782,7 +2836,7 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
       if (list.length === 0)
         return []
       const lintHere = opts === options ? processFile : (file: string) => lintFileForRun(file, cfg, opts)
-      const workerCount = enableDiagnostics || ENV.TRACE ? 0 : workerThreadsFor(list.length)
+      const workerCount = enableDiagnostics || enableTiming || ENV.TRACE ? 0 : workerThreadsFor(list.length)
       return workerCount > 1
         ? lintInWorkers(list, opts, workerCount, lintHere)
         : processWithConcurrency(list, concurrency, lintHere)
@@ -2792,7 +2846,7 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
     // linter would for the built-in checks and the rules it has ports of.
     // Rules it has no port of run here on the same files meanwhile, and the
     // two are merged. Files it declines, and everything else, are linted here.
-    const native = enableDiagnostics || ENV.TRACE ? null : nativePlan(cfg, options)
+    const native = enableDiagnostics || enableTiming || ENV.TRACE ? null : nativePlan(cfg, options)
     const lintAll = async (list: string[]): Promise<LintIssue[][]> => {
       const results = new Array<LintIssue[] | undefined>(list.length)
       if (native) {
@@ -2966,6 +3020,16 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
       // eslint-disable-next-line no-console
       console.log(colors.gray(`Scanned ${files.length} files, found ${errors} errors and ${warnings} warnings.`))
     }
+    if (enableTiming && activeRuleTimings && activeRuleTimings.size > 0) {
+      const table = formatRuleTimings(activeRuleTimings)
+      if (isMachineReporter) {
+        process.stderr.write(`\n${table}\n`)
+      }
+      else {
+        // eslint-disable-next-line no-console
+        console.log(`\n${table}`)
+      }
+    }
 
     const exitCode = computeLintExitCode(errors, warnings, options, cfg)
     trace('runLint:end', exitCode)
@@ -2975,5 +3039,8 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
     getLogger().error('[pickier:error] runLint failed:', e?.message || e)
     trace('runLint:exception', e)
     return { exitCode: 1, errors: 0, warnings: 0, issues: [], coverage: emptyCoverage() }
+  }
+  finally {
+    activeRuleTimings = prevTimings
   }
 }
