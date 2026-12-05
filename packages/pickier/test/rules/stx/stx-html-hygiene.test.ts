@@ -114,4 +114,50 @@ describe('STX HTML hygiene, a11y, security & shorthand rules', () => {
     expect(headingIssues.length).toBe(2)
     expect(headingIssues.map(i => i.line)).toEqual([1, 2])
   })
+
+  it('stx/require-lang-on-html flags <html> without lang and accepts static/dynamic lang', async () => {
+    expect((await lintText('<html><body>Hi</body></html>\n', defaultConfig, 'Layout.stx')).some(i => i.ruleId === 'stx/require-lang-on-html')).toBe(true)
+    expect((await lintText('<html lang="en"><body>Hi</body></html>\n', defaultConfig, 'Layout.stx')).some(i => i.ruleId === 'stx/require-lang-on-html')).toBe(false)
+    expect((await lintText('<html :lang="locale"><body>Hi</body></html>\n', defaultConfig, 'Layout.stx')).some(i => i.ruleId === 'stx/require-lang-on-html')).toBe(false)
+  })
+
+  it('stx/no-accesskey and stx/no-obsolete-attributes flag deprecated/a11y attributes on HTML tags', async () => {
+    const src = '<table cellpadding="4" bgcolor="#fff"><tr valign="top"><td accesskey="s">Hi</td></tr></table>\n'
+    const issues = await lintText(src, defaultConfig, 'Table.stx')
+    expect(issues.filter(i => i.ruleId === 'stx/no-obsolete-attributes').length).toBe(3)
+    expect(issues.filter(i => i.ruleId === 'stx/no-accesskey').length).toBe(1)
+  })
+
+  it('stx/no-duplicate-meta flags repeated meta names while allowing repeatable og:image and media-scoped theme-color', async () => {
+    const src = [
+      '<meta name="description" content="First" />',
+      '<meta name="description" content="Second" />',
+      '<meta property="og:image" content="/a.png" />',
+      '<meta property="og:image" content="/b.png" />',
+      '<meta name="theme-color" content="#000" media="(prefers-color-scheme: dark)" />',
+      '<meta name="theme-color" content="#fff" media="(prefers-color-scheme: light)" />',
+      '',
+    ].join('\n')
+    const issues = await lintText(src, defaultConfig, 'Head.stx')
+    const dupMeta = issues.filter(i => i.ruleId === 'stx/no-duplicate-meta')
+    expect(dupMeta.length).toBe(1)
+    expect(dupMeta[0].line).toBe(2)
+  })
+
+  it('stx/prefer-loading-lazy is opt-in and auto-fixes images without loading or fetchpriority="high"', async () => {
+    const cfg = {
+      ...defaultConfig,
+      pluginRules: { ...defaultConfig.pluginRules, 'stx/prefer-loading-lazy': 'warn' as const },
+    }
+    const src = [
+      '<img src="/photo.jpg" alt="Photo" />',
+      '<img src="/hero.jpg" alt="Hero" fetchpriority="high" />',
+      '',
+    ].join('\n')
+    const issues = await lintText(src, cfg, 'Gallery.stx')
+    expect(issues.filter(i => i.ruleId === 'stx/prefer-loading-lazy').length).toBe(1)
+    const fixed = fixText(src, cfg, 'Gallery.stx')
+    expect(fixed).toContain('loading="lazy"')
+    expect(fixText(fixed, cfg, 'Gallery.stx')).toBe(fixed)
+  })
 })

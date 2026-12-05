@@ -39,13 +39,18 @@ import {
   validElseRule,
 } from '../rules/stx/directives-and-a11y'
 import {
+  noAccesskeyRule,
   noDeprecatedHtmlTagsRule,
+  noDuplicateMetaRule,
   noEmptyHeadingRule,
+  noObsoleteAttributesRule,
   noRedundantRolesRule,
   noScriptUrlRule,
   noVoidElementChildrenRule,
+  preferLoadingLazyRule,
   preferShorthandBooleanAttributeRule,
   requireIframeTitleRule,
+  requireLangOnHtmlRule,
 } from '../rules/stx/html-hygiene'
 import { maxAttributesPerLineRule } from '../rules/stx/max-attributes-per-line'
 import {
@@ -126,6 +131,11 @@ export const stxPlugin: PickierPlugin = {
     'no-redundant-roles': stxOnly(noRedundantRolesRule),
     'no-void-element-children': stxOnly(noVoidElementChildrenRule),
     'no-empty-heading': stxOnly(noEmptyHeadingRule),
+    'require-lang-on-html': stxOnly(requireLangOnHtmlRule),
+    'no-accesskey': stxOnly(noAccesskeyRule),
+    'no-obsolete-attributes': stxOnly(noObsoleteAttributesRule),
+    'no-duplicate-meta': stxOnly(noDuplicateMetaRule),
+    'prefer-loading-lazy': stxOnly(preferLoadingLazyRule),
     'valid-else': stxOnly(validElseRule),
     'no-dupe-else-if': stxOnly(noDupeElseIfRule),
     'no-autofocus': stxOnly(noAutofocusRule),

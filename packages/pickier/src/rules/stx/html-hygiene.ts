@@ -469,3 +469,292 @@ export const noEmptyHeadingRule: RuleModule = {
     return issues
   },
 }
+
+// ---------------------------------------------------------------------------
+// stx/require-lang-on-html
+// ---------------------------------------------------------------------------
+
+export const requireLangOnHtmlRule: RuleModule = {
+  meta: {
+    docs: 'Require a non-empty `lang` (or `:lang`) attribute on `<html>` elements for accessibility (WCAG 3.1.1).',
+    recommended: true,
+  },
+
+  check: (content, ctx) => {
+    const parsed = parseStx(content)
+    const issues: LintIssue[] = []
+
+    for (const tok of parsed.tokens) {
+      if (tok.kind !== 'open' || tok.tagName.toLowerCase() !== 'html')
+        continue
+      if (isInsidePreformatted(parsed, tok.start))
+        continue
+
+      const hasLang = tok.attributes.some((a) => {
+        const lower = a.name.toLowerCase()
+        if (lower === ':lang' || lower === 'v-bind:lang' || lower === 'x-bind:lang')
+          return true
+        return lower === 'lang' && Boolean(a.value && a.value.trim().length > 0)
+      })
+
+      if (!hasLang) {
+        issues.push({
+          filePath: ctx.filePath,
+          line: tok.line,
+          column: tok.column,
+          ruleId: 'stx/require-lang-on-html',
+          message: '<html> element must include a non-empty "lang" attribute',
+          severity: 'warning',
+          help: 'Add `lang="en"` (or a dynamic `:lang="locale"`) to the <html> tag.',
+        })
+      }
+    }
+
+    return issues
+  },
+}
+
+// ---------------------------------------------------------------------------
+// stx/no-accesskey
+// ---------------------------------------------------------------------------
+
+export const noAccesskeyRule: RuleModule = {
+  meta: {
+    docs: 'Disallow the `accesskey` attribute because it conflicts with screen reader and browser keyboard shortcuts.',
+    recommended: true,
+  },
+
+  check: (content, ctx) => {
+    const parsed = parseStx(content)
+    const issues: LintIssue[] = []
+
+    for (const tok of parsed.tokens) {
+      if (tok.kind !== 'open')
+        continue
+      if (isInsidePreformatted(parsed, tok.start))
+        continue
+
+      for (const attr of tok.attributes) {
+        if (attr.baseName.toLowerCase() === 'accesskey') {
+          issues.push({
+            filePath: ctx.filePath,
+            line: attr.line,
+            column: attr.column,
+            ruleId: 'stx/no-accesskey',
+            message: 'Avoid using the "accesskey" attribute',
+            severity: 'warning',
+            help: 'Remove `accesskey`; rely on semantic navigation or application-level keyboard shortcuts instead.',
+          })
+        }
+      }
+    }
+
+    return issues
+  },
+}
+
+// ---------------------------------------------------------------------------
+// stx/no-obsolete-attributes
+// ---------------------------------------------------------------------------
+
+const OBSOLETE_HTML_ATTRIBUTES = new Set([
+  'align',
+  'bgcolor',
+  'cellpadding',
+  'cellspacing',
+  'frameborder',
+  'hspace',
+  'marginheight',
+  'marginwidth',
+  'noshade',
+  'nowrap',
+  'scrolling',
+  'valign',
+  'vspace',
+])
+
+export const noObsoleteAttributesRule: RuleModule = {
+  meta: {
+    docs: 'Disallow obsolete HTML4 presentational attributes (`align`, `bgcolor`, `cellpadding`, `valign`, `frameborder`, etc.).',
+    recommended: true,
+  },
+
+  check: (content, ctx) => {
+    const parsed = parseStx(content)
+    const issues: LintIssue[] = []
+
+    for (const tok of parsed.tokens) {
+      if (tok.kind !== 'open' || !isNativeHtmlTag(tok.tagName))
+        continue
+      if (isInsidePreformatted(parsed, tok.start))
+        continue
+
+      for (const attr of tok.attributes) {
+        if (attr.isTemplateDirective)
+          continue
+        const lower = attr.name.toLowerCase()
+        if (OBSOLETE_HTML_ATTRIBUTES.has(lower)) {
+          issues.push({
+            filePath: ctx.filePath,
+            line: attr.line,
+            column: attr.column,
+            ruleId: 'stx/no-obsolete-attributes',
+            message: `Obsolete HTML attribute "${attr.name}" on <${tok.tagName}>`,
+            severity: 'warning',
+            help: 'Use CSS utility classes instead of obsolete HTML4 presentational attributes.',
+          })
+        }
+      }
+    }
+
+    return issues
+  },
+}
+
+// ---------------------------------------------------------------------------
+// stx/no-duplicate-meta
+// ---------------------------------------------------------------------------
+
+const REPEATABLE_META_KEYS = new Set([
+  'og:image',
+  'og:image:url',
+  'og:image:secure_url',
+  'og:locale:alternate',
+  'article:tag',
+  'twitter:image',
+  'theme-color',
+])
+
+export const noDuplicateMetaRule: RuleModule = {
+  meta: {
+    docs: 'Disallow duplicate `<meta name="...">` or `<meta property="...">` declarations in the same template.',
+    recommended: true,
+  },
+
+  check: (content, ctx) => {
+    const parsed = parseStx(content)
+    const issues: LintIssue[] = []
+    const seen = new Set<string>()
+
+    for (const tok of parsed.tokens) {
+      if (tok.kind !== 'open' || tok.tagName.toLowerCase() !== 'meta')
+        continue
+      if (isInsidePreformatted(parsed, tok.start))
+        continue
+
+      // Skip conditional meta tags (`:if`, `:else-if`, `:else`) and media-scoped meta tags
+      const hasConditionalOrMedia = tok.attributes.some((a) => {
+        const lower = a.name.toLowerCase()
+        return lower === ':if' || lower === ':else-if' || lower === ':else' || lower === 'media'
+      })
+      if (hasConditionalOrMedia)
+        continue
+
+      const keyAttr = tok.attributes.find((a) => {
+        const lower = a.name.toLowerCase()
+        return (lower === 'name' || lower === 'property') && a.value && a.value.trim().length > 0
+      })
+      if (!keyAttr || !keyAttr.value)
+        continue
+
+      const keyVal = keyAttr.value.trim().toLowerCase()
+      if (REPEATABLE_META_KEYS.has(keyVal))
+        continue
+
+      const fullKey = `${keyAttr.name.toLowerCase()}:${keyVal}`
+      if (seen.has(fullKey)) {
+        issues.push({
+          filePath: ctx.filePath,
+          line: tok.line,
+          column: tok.column,
+          ruleId: 'stx/no-duplicate-meta',
+          message: `Duplicate <meta ${keyAttr.name}="${keyAttr.value}"> declaration`,
+          severity: 'warning',
+          help: 'Keep only one <meta> tag per name/property in a document head.',
+        })
+      }
+      else {
+        seen.add(fullKey)
+      }
+    }
+
+    return issues
+  },
+}
+
+// ---------------------------------------------------------------------------
+// stx/prefer-loading-lazy (opt-in, fixable)
+// ---------------------------------------------------------------------------
+
+export const preferLoadingLazyRule: RuleModule = {
+  meta: {
+    docs: 'Prefer `loading="lazy"` on `<img>` elements unless `loading` or `fetchpriority="high"` is explicitly specified (opt-in, auto-fixable).',
+    recommended: false,
+  },
+
+  check: (content, ctx) => {
+    const parsed = parseStx(content)
+    const issues: LintIssue[] = []
+
+    for (const tok of parsed.tokens) {
+      if (tok.kind !== 'open' || tok.tagName.toLowerCase() !== 'img')
+        continue
+      if (isInsidePreformatted(parsed, tok.start))
+        continue
+
+      const hasLoadingOrHighPriority = tok.attributes.some((a) => {
+        const lower = a.baseName.toLowerCase()
+        if (lower === 'loading')
+          return true
+        if (lower === 'fetchpriority' && a.value?.trim().toLowerCase() === 'high')
+          return true
+        return false
+      })
+
+      if (!hasLoadingOrHighPriority) {
+        issues.push({
+          filePath: ctx.filePath,
+          line: tok.line,
+          column: tok.column,
+          ruleId: 'stx/prefer-loading-lazy',
+          message: '<img> element is missing a "loading" attribute (consider `loading="lazy"`)',
+          severity: 'warning',
+          help: 'Add `loading="lazy"` for offscreen images or `loading="eager"` / `fetchpriority="high"` for LCP hero images.',
+        })
+      }
+    }
+
+    return issues
+  },
+
+  fix: (content) => {
+    const parsed = parseStx(content)
+    const edits: TextEdit[] = []
+
+    for (const tok of parsed.tokens) {
+      if (tok.kind !== 'open' || tok.tagName.toLowerCase() !== 'img')
+        continue
+      if (isInsidePreformatted(parsed, tok.start))
+        continue
+
+      const hasLoadingOrHighPriority = tok.attributes.some((a) => {
+        const lower = a.baseName.toLowerCase()
+        if (lower === 'loading')
+          return true
+        if (lower === 'fetchpriority' && a.value?.trim().toLowerCase() === 'high')
+          return true
+        return false
+      })
+      if (hasLoadingOrHighPriority)
+        continue
+
+      const closeLen = tok.selfClosing ? 2 : 1
+      let insertAt = tok.end - closeLen
+      while (insertAt > tok.start && (content[insertAt - 1] === ' ' || content[insertAt - 1] === '\t'))
+        insertAt--
+      edits.push({ start: insertAt, end: insertAt, replacement: ' loading="lazy"' })
+    }
+
+    return applyTextEdits(content, edits)
+  },
+}
