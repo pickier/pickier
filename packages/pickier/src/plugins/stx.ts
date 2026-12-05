@@ -1,5 +1,17 @@
 import type { PickierPlugin } from '../types'
 import {
+  noAriaHiddenOnFocusableRule,
+  noDuplicateClassRule,
+  noDuplicateIdRule,
+  noStaticInlineStylesRule,
+  noTargetBlankRule,
+  noUnclosedTagsRule,
+  noUnsafeRawHtmlRule,
+  noUselessMustachesRule,
+  preferButtonTypeRule,
+  requireImgAltRule,
+} from '../rules/stx/a11y-security'
+import {
   attributeQuotesRule,
   attributesOrderRule,
   firstAttributeLinebreakRule,
@@ -58,17 +70,27 @@ export const stxPlugin: PickierPlugin = {
     'html-closing-bracket-spacing': stxOnly(htmlClosingBracketSpacingRule),
     'html-self-closing': stxOnly(htmlSelfClosingRule),
     'mustache-interpolation-spacing': stxOnly(mustacheInterpolationSpacingRule),
+    'no-useless-mustaches': stxOnly(noUselessMustachesRule),
+    'no-duplicate-class': stxOnly(noDuplicateClassRule),
     'html-comment-content-spacing': stxOnly(htmlCommentContentSpacingRule),
     'html-indent': stxOnly(htmlIndentRule),
 
-    // Component correctness & directive safety
+    // Component correctness, a11y & security
     'require-for-key': stxOnly(requireForKeyRule),
     'no-duplicate-attributes': stxOnly(noDuplicateAttributesRule),
+    'no-duplicate-id': stxOnly(noDuplicateIdRule),
+    'no-unclosed-tags': stxOnly(noUnclosedTagsRule),
     'no-use-if-with-for': stxOnly(noUseIfWithForRule),
     'no-empty-block': stxOnly(noEmptyBlockRule),
     'component-name-casing': stxOnly(componentNameCasingRule),
     'no-lone-template': stxOnly(noLoneTemplateRule),
     'no-textarea-mustache': stxOnly(noTextareaMustacheRule),
+    'prefer-button-type': stxOnly(preferButtonTypeRule),
+    'no-target-blank': stxOnly(noTargetBlankRule),
+    'require-img-alt': stxOnly(requireImgAltRule),
+    'no-aria-hidden-on-focusable': stxOnly(noAriaHiddenOnFocusableRule),
+    'no-static-inline-styles': stxOnly(noStaticInlineStylesRule),
+    'no-unsafe-raw-html': stxOnly(noUnsafeRawHtmlRule),
 
     // Embedded <script> block rules
     'script-prefer-const': stxOnly(scriptPreferConstRule),

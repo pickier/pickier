@@ -361,11 +361,26 @@ export function isComponentTagName(tagName: string): boolean {
   return false
 }
 
+let _lastParsedSource: string | null = null
+let _lastParsedResult: ParsedStx | null = null
+
 /**
  * Parse an `.stx` or `.html` document into tag tokens, top-level SFC blocks,
  * mustache interpolations, and raw-text ranges.
+ *
+ * Caches the most recent parse result by exact source string identity so
+ * running 30+ `stx/*` rules over the same file parses it only once.
  */
 export function parseStx(source: string): ParsedStx {
+  if (_lastParsedSource === source && _lastParsedResult !== null)
+    return _lastParsedResult
+  const result = parseStxUncached(source)
+  _lastParsedSource = source
+  _lastParsedResult = result
+  return result
+}
+
+function parseStxUncached(source: string): ParsedStx {
   const lines = createLineIndex(source)
   const tokens: StxTagToken[] = []
   const blocks: StxBlock[] = []
