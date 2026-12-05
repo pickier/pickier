@@ -331,7 +331,7 @@ const CommentState = enum { code, string_single, string_double, string_template,
 /// `getCommentLines`: the 1-based lines that hold only comments.
 pub fn getCommentLines(content: []const u8, allocator: Allocator) !std.AutoHashMap(u32, void) {
     var comment_lines = std.AutoHashMap(u32, void).init(allocator);
-    if (std.mem.indexOfScalar(u8, content, '/') == null) return comment_lines;
+    if (std.mem.indexOf(u8, content, "//") == null and std.mem.indexOf(u8, content, "/*") == null) return comment_lines;
 
     var state: CommentState = .code;
     var line_no: u32 = 1;
@@ -456,7 +456,13 @@ pub fn getCommentLines(content: []const u8, allocator: Allocator) !std.AutoHashM
                     state = .code;
                 }
             },
-            .line_comment => {},
+            .line_comment => {
+                if (std.mem.indexOfScalarPos(u8, content, i + 1, '\n')) |nl| {
+                    i = nl - 1;
+                } else {
+                    i = len - 1;
+                }
+            },
             .block_comment => {
                 if (ch == '*' and next == '/') {
                     state = .code;

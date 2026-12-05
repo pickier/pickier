@@ -27,12 +27,14 @@ const gpa = std.heap.smp_allocator;
 /// paired with an engine of another version lints on the TypeScript path.
 pub const protocol_version = 2;
 
+const empty_issues_json: []const u8 = "{\"s\":[],\"i\":[]}";
+
 const Job = struct {
     io: std.Io,
     files: []const []const u8,
     settings: *const types.Settings,
     next: std.atomic.Value(usize) = .init(0),
-    results: []?[]u8,
+    results: []?[]const u8,
     failed: std.atomic.Value(bool) = .init(false),
 };
 
@@ -88,7 +90,7 @@ pub fn run(io: std.Io, arena: Allocator) !u8 {
     var files: std.ArrayList([]const u8) = .empty;
     for (root.get("files").?.array.items) |f| try files.append(arena, f.string);
 
-    const results = try arena.alloc(?[]u8, files.items.len);
+    const results = try arena.alloc(?[]const u8, files.items.len);
     @memset(results, null);
     var job: Job = .{ .io = io, .files = files.items, .settings = &settings, .results = results };
 
@@ -96,11 +98,11 @@ pub fn run(io: std.Io, arena: Allocator) !u8 {
     const wanted: usize = if (root.get("threads")) |t| @intCast(@max(1, t.integer)) else cpus;
     const threads = @max(1, @min(wanted, files.items.len));
 
-    // Plain threads with a generous stack: the rules recurse and keep line
-    // buffers on the stack, which the small default task stacks overflow.
-    const pool = try arena.alloc(?std.Thread, threads);
+    // Spawn `threads - 1` helper threads and run one worker on the main thread
+    // so total active workers equals `threads` without oversubscription.
+    const extra = threads - 1;
+    const pool = try arena.alloc(?std.Thread, extra);
     for (pool) |*t| t.* = std.Thread.spawn(.{ .stack_size = 16 << 20 }, worker, .{&job}) catch null;
-    // Threads that could not start leave their share to this one
     worker(&job);
     for (pool) |t| {
         if (t) |thread| thread.join();
@@ -108,7 +110,13 @@ pub fn run(io: std.Io, arena: Allocator) !u8 {
 
     if (job.failed.load(.acquire)) return 1;
 
+    // Pre-calculate exact output byte length for a single allocation.
+    var total_len: usize = 32;
+    for (results) |r| {
+        total_len += (if (r) |s| s.len else 4) + 1;
+    }
     var out: std.ArrayList(u8) = .empty;
+    try out.ensureTotalCapacity(arena, total_len);
     try out.print(arena, "{{\"v\":{d},\"f\":[", .{protocol_version});
     for (results, 0..) |r, i| {
         if (i > 0) try out.append(arena, ',');
@@ -122,23 +130,35 @@ pub fn run(io: std.Io, arena: Allocator) !u8 {
     return 0;
 }
 
+const worker_chunk_size: usize = 8;
+
 fn worker(job: *Job) void {
+    // Reuse a single ArenaAllocator across all files processed by this thread,
+    // retaining its backing capacity so we avoid thousands of mmap/munmap cycles.
+    var scratch_arena = std.heap.ArenaAllocator.init(gpa);
+    defer scratch_arena.deinit();
+
+    // Persistent thread-local arena for non-empty JSON slices written into job.results.
+    // Freed when the process exits (batch.run returns immediately after writing stdout).
+    var result_arena = std.heap.ArenaAllocator.init(gpa);
+    const result_alloc = result_arena.allocator();
+
     while (true) {
-        const i = job.next.fetchAdd(1, .acq_rel);
-        if (i >= job.files.len) return;
-        job.results[i] = lintOne(job, job.files[i]) catch |err| blk: {
-            if (err == error.UnsupportedRule) job.failed.store(true, .release);
-            break :blk null;
-        };
+        const start = job.next.fetchAdd(worker_chunk_size, .acq_rel);
+        if (start >= job.files.len) return;
+        const end = @min(start + worker_chunk_size, job.files.len);
+        for (start..end) |i| {
+            _ = scratch_arena.reset(.retain_capacity);
+            job.results[i] = lintOne(job, job.files[i], scratch_arena.allocator(), result_alloc) catch |err| blk: {
+                if (err == error.UnsupportedRule) job.failed.store(true, .release);
+                break :blk null;
+            };
+        }
     }
 }
 
 /// One file's issues as a JSON array, or an error if it could not be read.
-fn lintOne(job: *Job, path: []const u8) ![]u8 {
-    var arena_state = std.heap.ArenaAllocator.init(gpa);
-    defer arena_state.deinit();
-    const arena = arena_state.allocator();
-
+fn lintOne(job: *Job, path: []const u8, arena: Allocator, result_alloc: Allocator) ![]const u8 {
     const file = try std.Io.Dir.cwd().openFile(job.io, path, .{});
     defer file.close(job.io);
     // One read at the file's size; a streaming reader grows its buffer and
@@ -149,6 +169,7 @@ fn lintOne(job: *Job, path: []const u8) ![]u8 {
     const content = buf[0..n];
 
     const issues = try pipeline.lintFile(arena, path, content, job.settings);
+    if (issues.len == 0) return empty_issues_json;
 
     // `{"s":[strings],"i":[line,column,ruleId,message,severity,help,rule, ...]}`:
     // each issue is seven numbers, the strings indexes into `s` (help -1 when
@@ -183,7 +204,7 @@ fn lintOne(job: *Job, path: []const u8) ![]u8 {
     try json.appendSlice(arena, "],\"i\":[");
     try json.appendSlice(arena, numbers.items);
     try json.appendSlice(arena, "]}");
-    return gpa.dupe(u8, json.items);
+    return result_alloc.dupe(u8, json.items);
 }
 
 /// Strings numbered in the order they are first seen.
