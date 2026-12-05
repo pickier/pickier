@@ -1,3 +1,14 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.1.101...v0.1.102)
+
+## 🐛 Bug Fixes
+
+- **markdown/list-marker-space**: ignore code blocks ([0348953](https://github.com/pickier/pickier/commit/0348953)) _(by Chris)_
+- **no-unused-vars**: skip parameter names in constructor types ([71edb96](https://github.com/pickier/pickier/commit/71edb96)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.1.100...v0.1.101)
 
 ## 🐛 Bug Fixes
