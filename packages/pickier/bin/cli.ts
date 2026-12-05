@@ -11,6 +11,18 @@
 // fall through to the full CLI framework below.
 // ---------------------------------------------------------------------------
 
+async function writeStdoutAndExit(output: string, code = 0): Promise<never> {
+  if (output.length > 0) {
+    if (typeof Bun !== 'undefined' && typeof Bun.write === 'function') {
+      await Bun.write(Bun.stdout, output)
+    }
+    else {
+      await new Promise<void>(resolve => process.stdout.write(output, () => resolve()))
+    }
+  }
+  process.exit(code)
+}
+
 async function main() {
   const argv = process.argv.slice(2)
 
@@ -46,6 +58,9 @@ async function main() {
   let stdin = false
   let stdinFilename: string | undefined
   let listRules = false
+  let listPlugin: string | undefined
+  let listEnabledOnly = false
+  let listFixableOnly = false
   let printConfig = false
   let initConfig = false
   let force = false
@@ -111,6 +126,18 @@ async function main() {
     }
     else if (a === '--list-rules') {
       listRules = true
+    }
+    else if (a === '--plugin') {
+      listPlugin = argv[++i]
+    }
+    else if (a.startsWith('--plugin=')) {
+      listPlugin = a.slice('--plugin='.length)
+    }
+    else if (a === '--enabled') {
+      listEnabledOnly = true
+    }
+    else if (a === '--fixable') {
+      listFixableOnly = true
     }
     else if (a === '--print-config') {
       printConfig = true
@@ -233,8 +260,7 @@ const config: PickierOptions = {
 export default config
 `
     writeFileSync(targetPath, template, 'utf8')
-    process.stdout.write(`Created ${targetPath}\n`)
-    process.exit(0)
+    return writeStdoutAndExit(`Created ${targetPath}\n`, 0)
   }
 
   // --print-config: print the resolved configuration as JSON and exit
@@ -242,8 +268,7 @@ export default config
     const { applyRuleOverrides, loadConfigFromPath } = await import('../src/utils.ts')
     const cfg = applyRuleOverrides(await loadConfigFromPath(config), ruleOverrides)
     const serialized = JSON.stringify(cfg, (_k, v) => (typeof v === 'function' ? '[Function]' : v), 2)
-    process.stdout.write(`${serialized}\n`)
-    process.exit(0)
+    return writeStdoutAndExit(`${serialized}\n`, 0)
   }
 
   // --list-rules: list all built-in and plugin rules with effective severities and fixability
@@ -274,7 +299,7 @@ export default config
     ]
 
     const rulesMap = { ...(cfg.pluginRules || {}), ...(cfg.rules || {}) } as Record<string, any>
-    const listed: ListedRule[] = [...builtinList]
+    const allListed: ListedRule[] = [...builtinList]
     const seenIds = new Set<string>(builtinList.map(r => r.id))
 
     for (const plugin of plugins) {
@@ -286,7 +311,7 @@ export default config
         const setting = Object.prototype.hasOwnProperty.call(rulesMap, fullId)
           ? getRuleSetting(rulesMap, fullId)
           : getRuleSetting(rulesMap, ruleName)
-        listed.push({
+        allListed.push({
           id: fullId,
           plugin: plugin.name,
           severity: setting.enabled ? (setting.severity === 'error' ? 'error' : 'warn') : 'off',
@@ -296,29 +321,40 @@ export default config
       }
     }
 
+    const listed = allListed.filter((r) => {
+      if (listPlugin && r.plugin !== listPlugin)
+        return false
+      if (listEnabledOnly && r.severity === 'off')
+        return false
+      if (listFixableOnly && !r.fixable)
+        return false
+      return true
+    })
+
     if (reporter === 'json') {
-      process.stdout.write(`${JSON.stringify(listed, null, 2)}\n`)
+      return writeStdoutAndExit(`${JSON.stringify(listed, null, 2)}\n`, 0)
     }
-    else {
-      let currentPlugin = ''
-      let enabledCount = 0
-      let fixableCount = 0
-      for (const r of listed) {
-        if (r.plugin !== currentPlugin) {
-          if (currentPlugin) process.stdout.write('\n')
-          currentPlugin = r.plugin
-          process.stdout.write(`[${currentPlugin}]\n`)
-        }
-        if (r.severity !== 'off') enabledCount++
-        if (r.fixable) fixableCount++
-        const sevCol = r.severity.padEnd(5)
-        const fixCol = r.fixable ? '[fixable]' : '         '
-        const desc = r.docs ? `  ${r.docs}` : ''
-        process.stdout.write(`  ${r.id.padEnd(46)} ${sevCol}  ${fixCol}${desc}\n`)
+
+    const lines: string[] = []
+    let currentPlugin = ''
+    let enabledCount = 0
+    let fixableCount = 0
+    for (const r of listed) {
+      if (r.plugin !== currentPlugin) {
+        if (currentPlugin) lines.push('')
+        currentPlugin = r.plugin
+        lines.push(`[${currentPlugin}]`)
       }
-      process.stdout.write(`\nTotal: ${listed.length} rules (${enabledCount} enabled, ${fixableCount} auto-fixable)\n`)
+      if (r.severity !== 'off') enabledCount++
+      if (r.fixable) fixableCount++
+      const sevCol = r.severity.padEnd(5)
+      const fixCol = r.fixable ? '[fixable]' : '         '
+      const desc = r.docs ? `  ${r.docs}` : ''
+      lines.push(`  ${r.id.padEnd(46)} ${sevCol}  ${fixCol}${desc}`)
     }
-    process.exit(0)
+    lines.push('')
+    lines.push(`Total: ${listed.length} rules (${enabledCount} enabled, ${fixableCount} auto-fixable)`)
+    return writeStdoutAndExit(`${lines.join('\n')}\n`, 0)
   }
 
   // --stdin support: read source from stdin, lint/fix/format it, write output to stdout
@@ -334,14 +370,12 @@ export default config
       if (check) {
         process.exit(formatted === input ? 0 : 1)
       }
-      process.stdout.write(formatted)
-      process.exit(0)
+      return writeStdoutAndExit(formatted, 0)
     }
 
     if (write) {
       const { fixText } = await import('../src/linter.ts')
-      process.stdout.write(fixText(input, cfg, fileName))
-      process.exit(0)
+      return writeStdoutAndExit(fixText(input, cfg, fileName), 0)
     }
 
     const { lintText } = await import('../src/linter.ts')
@@ -351,32 +385,32 @@ export default config
     const warnings = issues.filter(i => i.severity === 'warning').length
     const activeReporter = reporter || cfg.lint.reporter
 
+    let output = ''
     if (activeReporter === 'json') {
-      process.stdout.write(`${JSON.stringify({ errors, warnings, issues }, null, 2)}\n`)
+      output = `${JSON.stringify({ errors, warnings, issues }, null, 2)}\n`
     }
     else if (activeReporter === 'sarif') {
       const { formatSarif } = await import('../src/formatter.ts')
-      process.stdout.write(`${formatSarif(issues)}\n`)
+      output = `${formatSarif(issues)}\n`
     }
     else if (activeReporter === 'github') {
       const { formatGitHub } = await import('../src/formatter.ts')
       const out = formatGitHub(issues)
-      if (out) process.stdout.write(`${out}\n`)
+      if (out) output = `${out}\n`
     }
     else if (activeReporter === 'summary') {
       const { formatSummary } = await import('../src/formatter.ts')
       const out = formatSummary(issues)
-      if (out) process.stdout.write(`${out}\n`)
+      if (out) output = `${out}\n`
     }
     else if (activeReporter === 'compact') {
-      for (const issue of issues)
-        process.stdout.write(`${issue.filePath}:${issue.line}:${issue.column} ${issue.severity} ${issue.ruleId} ${issue.message}\n`)
+      output = issues.map(issue => `${issue.filePath}:${issue.line}:${issue.column} ${issue.severity} ${issue.ruleId} ${issue.message}\n`).join('')
     }
     else if (issues.length > 0) {
       const { formatStylish } = await import('../src/formatter.ts')
-      process.stdout.write(`${formatStylish(issues)}\n`)
+      output = `${formatStylish(issues)}\n`
     }
-    process.exit(errors > 0 ? 1 : 0)
+    return writeStdoutAndExit(output, errors > 0 ? 1 : 0)
   }
 
   // Git-aware targeting: --staged, --changed, --since <ref>
@@ -386,11 +420,11 @@ export default config
     const gitFiles = resolveGitTargetFiles({ staged, changed, since })
     if (gitFiles.length === 0 && globs.length === 0) {
       if (reporter === 'json') {
-        process.stdout.write(`${JSON.stringify({ errors: 0, warnings: 0, issues: [] }, null, 2)}\n`)
+        return writeStdoutAndExit(`${JSON.stringify({ errors: 0, warnings: 0, issues: [] }, null, 2)}\n`, 0)
       }
       else if (reporter === 'sarif') {
         const { formatSarif } = await import('../src/formatter.ts')
-        process.stdout.write(`${formatSarif([])}\n`)
+        return writeStdoutAndExit(`${formatSarif([])}\n`, 0)
       }
       process.exit(0)
     }

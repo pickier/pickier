@@ -79,6 +79,12 @@ describe('CLI DX improvements', () => {
     expect(nonNull?.severity).toBe('error')
     const maxAttr = rules.find(r => r.id === 'stx/max-attributes-per-line')
     expect(maxAttr?.fixable).toBe(true)
+
+    const filteredRun = await runCli(['--list-rules', '--plugin', 'css', '--fixable', '--reporter', 'json'])
+    expect(filteredRun.exitCode).toBe(0)
+    const filteredRules = JSON.parse(filteredRun.stdout) as Array<{ id: string, plugin: string, fixable: boolean }>
+    expect(filteredRules.length).toBeGreaterThan(0)
+    expect(filteredRules.every(r => r.plugin === 'css' && r.fixable)).toBe(true)
   })
 
   it('--print-config outputs valid JSON reflecting --rule overrides', async () => {
