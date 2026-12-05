@@ -1,59 +1,59 @@
-import type { PickierConfig } from '../../src/types'
 import { describe, expect, it } from 'bun:test'
+import { defaultConfig } from '../../src/config'
 import { formatCode } from '../../src/format'
 
-/**
- * Formatting a YAML document means round-tripping it through Bun.YAML's
- * parsed value, and a comment is not in that value. Formatting deps.yaml
- * deleted the two lines saying why the Zig release is pinned, and would empty
- * a workflow file of every comment in it, so a document that holds a comment
- * keeps its text; everything else is still normalized.
- */
-const cfg: PickierConfig = {
-  verbose: false,
-  ignores: [],
-  lint: { extensions: ['yaml'], reporter: 'stylish', cache: false, maxWarnings: -1 },
-  format: {
-    extensions: ['yaml'],
-    trimTrailingWhitespace: true,
-    maxConsecutiveBlankLines: 1,
-    finalNewline: 'one',
-    indent: 2,
-    indentStyle: 'spaces',
-    quotes: 'single',
-    semi: false,
-  },
-  rules: { noDebugger: 'error', noConsole: 'warn' },
-  pluginRules: {},
-}
-
-function fmt(src: string): string {
-  return formatCode(src, cfg, 'deps.yaml')
-}
-
-describe('yaml formatting', () => {
-  it('keeps a comment on its own line', () => {
-    const src = [
-      'dependencies:',
-      '  bun.sh: ^1.4.2',
-      '  # Builds the native lint engine. A tagged release, not a dev build.',
-      '  ziglang.org: 0.16.0',
+describe('formatCode for YAML (.yaml / .yml)', () => {
+  it('converts leading tabs to spaces and formats commented YAML without stripping comments or blank lines', () => {
+    const input = [
+      '# CI workflow',
+      'name: CI   ',
+      'jobs:',
+      '\tbuild:',
+      '\t\truns-on: ubuntu-latest   ',
+      '',
+      '',
+      '',
+      '\t\tsteps:',
+      '\t\t\t- name: Test',
       '',
     ].join('\n')
-    expect(fmt(src)).toBe(src)
+
+    const formatted = formatCode(input, defaultConfig, '.github/workflows/ci.yml')
+    expect(formatted).toBe([
+      '# CI workflow',
+      'name: CI',
+      'jobs:',
+      '  build:',
+      '    runs-on: ubuntu-latest',
+      '',
+      '    steps:',
+      '      - name: Test',
+      '',
+    ].join('\n'))
+    expect(formatCode(formatted, defaultConfig, '.github/workflows/ci.yml')).toBe(formatted)
   })
 
-  it('keeps a comment after a value', () => {
-    const src = 'key: value # why this value\n'
-    expect(fmt(src)).toBe(src)
+  it('canonically formats simple comment-free tabbed YAML via Bun.YAML', () => {
+    const input = 'name:  demo\njobs:\n\tbuild:\n\t\truns-on:  ubuntu-latest\n'
+    const formatted = formatCode(input, defaultConfig, 'simple.yml')
+    expect(formatted).toBe('name: demo\njobs:\n  build:\n    runs-on: ubuntu-latest\n')
+    expect(formatCode(formatted, defaultConfig, 'simple.yml')).toBe(formatted)
   })
 
-  it('still trims and collapses around a comment', () => {
-    const src = 'dependencies:\n  # why the pin\n  bun.sh: ^1.4.2   \n\n\n  ziglang.org: 0.16.0\n'
-    expect(fmt(src)).toBe('dependencies:\n  # why the pin\n  bun.sh: ^1.4.2\n\n  ziglang.org: 0.16.0\n')
-  })
+  it('preserves literal block scalars and quotes verbatim', () => {
+    const input = [
+      'name: "Keep Double Quotes"',
+      'script: |',
+      '  echo "hello"',
+      '',
+      '',
+      '  echo "world"',
+      '',
+    ].join('\n')
 
-  it('normalizes a document with no comment in it', () => {
-    expect(fmt('dependencies:\n    bun.sh: ^1.4.2\n')).toBe('dependencies:\n  bun.sh: ^1.4.2\n')
+    const formatted = formatCode(input, defaultConfig, 'config.yaml')
+    expect(formatted).toContain('name: "Keep Double Quotes"')
+    expect(formatted).toContain('  echo "hello"\n\n\n  echo "world"')
+    expect(formatCode(formatted, defaultConfig, 'config.yaml')).toBe(formatted)
   })
 })

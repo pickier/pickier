@@ -175,6 +175,80 @@ function isCssFileExt(filePath: string): boolean {
   return CSS_EXTS.has(getFileExt(filePath).toLowerCase())
 }
 
+const RE_YAML_BLOCK_SCALAR = /(?:^|\n)[ \t]*(?:[^#\n]*?(?::|-))[ \t]*[|>][+-]?\d*(?:[ \t]+#[^\n]*)?(?:\n|$)/
+
+/**
+ * Format YAML files safely:
+ * - Always converts invalid leading hard tabs to spaces (outside block scalars)
+ * - For simple comment-free, block-scalar-free YAML without explicit quoted values,
+ *   formats canonically via `Bun.YAML`
+ * - For YAML containing comments, block scalars (`|`, `>`), or intentional quoting,
+ *   preserves comments, block scalar bodies, and quotes verbatim while fixing
+ *   leading tabs, trailing whitespace, and excessive blank lines
+ */
+function formatYaml(content: string, cfg: PickierConfig): string {
+  const indentSize = Math.max(1, cfg.format.indent || 2)
+  const tabSpaces = ' '.repeat(indentSize)
+  const maxBlanks = Math.max(0, cfg.format.maxConsecutiveBlankLines)
+  const lines = content.split('\n')
+  const out: string[] = []
+
+  let blockScalarIndent = -1
+  let blankRun = 0
+
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i]!
+    const expandedLead = line.replace(/^\t+/, tabs => tabSpaces.repeat(tabs.length))
+    const trimmed = expandedLead.trim()
+    const leadSpaces = expandedLead.length - expandedLead.trimStart().length
+
+    // Track whether we are inside a block scalar (`|`, `>`, `|-`, `>-`, etc.)
+    if (blockScalarIndent >= 0) {
+      if (trimmed === '' || leadSpaces > blockScalarIndent) {
+        out.push(cfg.format.trimTrailingWhitespace ? line.replace(/[ \t]+$/, '') : line)
+        continue
+      }
+      blockScalarIndent = -1
+    }
+
+    line = expandedLead
+    if (cfg.format.trimTrailingWhitespace)
+      line = line.replace(/[ \t]+$/, '')
+
+    if (line.trim() === '') {
+      blankRun++
+      if (blankRun <= maxBlanks)
+        out.push('')
+      continue
+    }
+
+    blankRun = 0
+    out.push(line)
+
+    // Detect block scalar header (e.g. `run: |`, `description: >-`, `- |`)
+    const withoutComment = line.replace(/\s+#.*$/, '').trimEnd()
+    if (/(?::|-)\s*[|>][+-]?\d*$/.test(withoutComment))
+      blockScalarIndent = leadSpaces
+  }
+
+  const normalized = out.join('\n')
+
+  // If the document has comments, block scalars, or quoted values, keep the
+  // lossless formatting above so nothing is stripped or rewritten unexpectedly.
+  if (RE_YAML_COMMENT.test(normalized) || RE_YAML_BLOCK_SCALAR.test(normalized) || /["']/.test(normalized))
+    return normalized
+
+  try {
+    const parsed = Bun.YAML.parse(normalized)
+    const indent = cfg.format.indentStyle === 'tabs' ? '\t' : indentSize
+    const result = Bun.YAML.stringify(parsed, null, indent)
+    return result.split('\n').map(l => l.replace(/[ \t]+$/, '')).join('\n')
+  }
+  catch {
+    return normalized
+  }
+}
+
 /**
  * Format CSS files cleanly:
  * - Normalizes brace-based indentation (supporting nested rules & `@media`/`@layer`/`@supports`)
@@ -483,25 +557,6 @@ function processShellLinesFused(content: string, cfg: PickierConfig): string {
 
 /** A `#` comment, at the start of a line or after whitespace. */
 const RE_YAML_COMMENT = /(?:^|\s)#/
-
-function formatYaml(src: string, cfg: PickierConfig): string {
-  // Formatting a document means round-tripping it through Bun.YAML's parsed
-  // value, and a comment is not in that value: formatting deps.yaml deleted
-  // the two lines saying why the Zig release is pinned, and would empty a
-  // workflow file of every comment in it. Nothing here can carry one
-  // through, so a document that has one is left as it is.
-  if (RE_YAML_COMMENT.test(src))
-    return src
-  try {
-    const parsed = Bun.YAML.parse(src)
-    const indent = cfg.format.indentStyle === 'tabs' ? '\t' : cfg.format.indent
-    const result = Bun.YAML.stringify(parsed, null, indent)
-    return result.split('\n').map(l => l.replace(/[ \t]+$/, '')).join('\n')
-  }
-  catch {
-    return src
-  }
-}
 
 // Indentation strings are rebuilt for every line; cache the common widths
 const SPACES_CACHE: string[] = Array.from({ length: 129 }, (_, n) => ' '.repeat(n))
@@ -1368,6 +1423,9 @@ export function formatCode(src: string, cfg: PickierConfig, filePath: string): s
   // Generic whitespace cleanup would change quoted shell values and heredocs.
   if (isShellFile(filePath, normalized))
     return applyFinalNewline(processShellLinesFused(normalized.replace(RE_LEADING_BLANKS, ''), cfg), cfg)
+  // YAML files: preserve literal block scalars (`|`, `>`) and comments before generic blank-line collapsing.
+  if (isYamlFileExt(filePath))
+    return applyFinalNewline(formatYaml(normalized.replace(RE_LEADING_BLANKS, ''), cfg), cfg)
 
   const rawLines = normalized.split('\n')
   let lines: string[]
@@ -1437,13 +1495,6 @@ export function formatCode(src: string, cfg: PickierConfig, filePath: string): s
   // import management (ts/js only)
   if (isCodeFileExt(filePath))
     joined = formatImports(joined)
-
-  // yaml formatting via Bun.YAML
-  if (isYamlFileExt(filePath)) {
-    const formatted = formatYaml(joined, cfg)
-    if (formatted !== joined)
-      joined = formatted
-  }
 
   // json/package/tsconfig sorting & pretty-printing
   if (isJsonFileExt(filePath)) {
