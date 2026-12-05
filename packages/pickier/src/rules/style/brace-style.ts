@@ -1,4 +1,5 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { maskNonCode } from '../../lexer'
 
 /**
  * Enforce consistent brace style for blocks.
@@ -62,5 +63,65 @@ export const braceStyle: RuleModule = {
     }
 
     return issues
+  },
+  fix(content: string): string {
+    const eol = content.includes('\r\n') ? '\r\n' : '\n'
+    const lines = content.split(/\r?\n/)
+    const maskedLines = maskNonCode(content).split(/\r?\n/)
+    const out: string[] = []
+    let changed = false
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!
+      const masked = maskedLines[i] ?? line
+      const trimmed = line.trim()
+
+      if (trimmed.startsWith('//') || trimmed.startsWith('/*')) {
+        out.push(line)
+        continue
+      }
+
+      // 1. Opening `{` alone on its own line -> attach to previous statement line
+      if (trimmed === '{' && out.length > 0) {
+        const prevRaw = out[out.length - 1]!
+        const prevTrimmed = prevRaw.trim()
+        const prevMasked = maskedLines[i - 1] ?? prevRaw
+        // Never move `{` onto a line ending with a line comment
+        const prevHasLineComment = prevMasked.includes('//')
+        if (
+          prevTrimmed
+          && !prevHasLineComment
+          && !prevTrimmed.startsWith('//')
+          && !prevTrimmed.startsWith('/*')
+          && !prevTrimmed.endsWith('*/')
+          && !prevTrimmed.endsWith('{')
+          && !prevTrimmed.endsWith(',')
+          && !prevTrimmed.endsWith('(')
+          && !prevTrimmed.endsWith('[')
+          && !/[=:]\s*$/.test(prevTrimmed)
+        ) {
+          out[out.length - 1] = `${prevRaw.trimEnd()} {`
+          changed = true
+          continue
+        }
+      }
+
+      // 2. `} else` / `} catch` / `} finally` on same line (verified on masked code)
+      const m = masked.match(/\}\s+(?:else|catch|finally)\b/)
+      if (m && m.index !== undefined) {
+        const lead = line.match(/^([ \t]*)/)?.[1] ?? ''
+        const braceIdx = m.index
+        const before = line.slice(0, braceIdx + 1)
+        const after = line.slice(braceIdx + 1).trimStart()
+        out.push(before)
+        out.push(`${lead}${after}`)
+        changed = true
+        continue
+      }
+
+      out.push(line)
+    }
+
+    return changed ? out.join(eol) : content
   },
 }

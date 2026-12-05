@@ -35,5 +35,42 @@ export const noMixedSpacesAndTabsRule: RuleModule = {
 
     return issues
   },
-  // No fixer - ambiguous which style to convert to
+  fix(content: string, context: RuleContext): string {
+    const eol = content.includes('\r\n') ? '\r\n' : '\n'
+    const lines = content.split(/\r?\n/)
+    const indentStyle = context.config?.format?.indentStyle ?? 'spaces'
+    const indentSize = Math.max(1, context.config?.format?.indent ?? 2)
+    const tabSpaces = ' '.repeat(indentSize)
+    let changed = false
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!
+      const match = line.match(/^([ \t]+)/)
+      if (!match)
+        continue
+      const indent = match[1]!
+      if (!indent.includes('\t') || !indent.includes(' '))
+        continue
+
+      let fixedIndent: string
+      if (indentStyle === 'tabs') {
+        let tabs = 0
+        let spaces = 0
+        for (let j = 0; j < indent.length; j++) {
+          if (indent[j] === '\t')
+            tabs++
+          else
+            spaces++
+        }
+        fixedIndent = '\t'.repeat(Math.max(1, tabs + Math.round(spaces / indentSize)))
+      }
+      else {
+        fixedIndent = indent.replace(/\t/g, tabSpaces)
+      }
+      lines[i] = fixedIndent + line.slice(indent.length)
+      changed = true
+    }
+
+    return changed ? lines.join(eol) : content
+  },
 }
