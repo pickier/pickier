@@ -72,6 +72,18 @@ describe('core Pickier improvements', () => {
     }
   })
 
+  test('HTML comments in .stx files do not trigger built-in no-console or no-debugger rules', async () => {
+    const src = `<!--
+console.log('debug')
+debugger
+-->
+<!-- console.log('inline') -->
+<div>Hello</div>
+`
+    const issues = await lintText(src, defaultConfig, '/test/view.stx')
+    expect(issues.filter(i => i.ruleId === 'no-console' || i.ruleId === 'no-debugger')).toHaveLength(0)
+  })
+
   test('file-scoped plugin rules are not shadowed by style rules of the same bare name', async () => {
     const cfg: PickierConfig = {
       ...defaultConfig,

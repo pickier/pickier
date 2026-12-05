@@ -36,7 +36,7 @@ export async function lintText(
 
   beginFile()
   const suppress = parseDisableDirectives(text)
-  const commentLines = getCommentLines(text)
+  const commentLines = getCommentLines(text, filePath)
   const issues = scanContentOptimized(filePath, text, cfg, suppress, commentLines)
   if (signal?.aborted)
     throw new Error('AbortError')
@@ -83,7 +83,7 @@ export async function lintText(
 export function fixText(text: string, cfg: PickierConfig, filePath = 'untitled'): string {
   beginFile()
   // Built-in fixer: remove debugger statement lines (same gates as the scan)
-  let fixed = removeDebuggerLines(filePath, text, cfg, parseDisableDirectives(text), getCommentLines(text))
+  let fixed = removeDebuggerLines(filePath, text, cfg, parseDisableDirectives(text), getCommentLines(text, filePath))
   // Apply plugin rule fixers
   fixed = applyPluginFixes(filePath, fixed, cfg)
   // Normalize leading whitespace on lines `hasIndentIssue` would flag.
@@ -96,7 +96,7 @@ export function fixText(text: string, cfg: PickierConfig, filePath = 'untitled')
   // run reports (#1372). Directives and comment lines are recomputed on
   // the current content because plugin fixers may have shifted lines.
   if (indentRuleSeverity(filePath, fixed, cfg))
-    fixed = fixIndentLineLocal(fixed, cfg, parseDisableDirectives(fixed), getCommentLines(fixed))
+    fixed = fixIndentLineLocal(fixed, cfg, parseDisableDirectives(fixed), getCommentLines(fixed, filePath))
   return fixed
 }
 
@@ -351,7 +351,7 @@ export async function runLintProgrammatic(
 
     // OPTIMIZATION: Parse directives and comment lines ONCE upfront
     const suppress = parseDisableDirectives(src)
-    const commentLines = getCommentLines(src)
+    const commentLines = getCommentLines(src, file)
 
     // Pass pre-computed data to avoid re-parsing
     let issues = scanContentOptimized(file, src, cfg, suppress, commentLines)
@@ -395,7 +395,7 @@ export async function runLintProgrammatic(
       // If content changed, re-scan the fixed version (both built-ins and plugins)
       if (fixed !== src) {
         const newSuppress = parseDisableDirectives(fixed)
-        const newCommentLines = getCommentLines(fixed)
+        const newCommentLines = getCommentLines(fixed, file)
         issues = scanContentOptimized(file, fixed, cfg, newSuppress, newCommentLines)
         try {
           const pluginIssues = await applyPlugins(file, fixed, cfg)
@@ -741,7 +741,11 @@ function shouldSkipCommentOnlyPluginIssue(ruleId: string): boolean {
   // Most code-oriented plugin rules should ignore comment-only lines to avoid
   // false positives from examples in comments. Comment rules are the exception:
   // their whole job is to inspect comment text.
-  return ruleId !== 'spaced-comment' && !ruleId.endsWith('/spaced-comment')
+  return ruleId !== 'spaced-comment'
+    && !ruleId.endsWith('/spaced-comment')
+    && ruleId !== 'stx/html-comment-content-spacing'
+    && ruleId !== 'html-comment-content-spacing'
+    && ruleId !== 'stx/no-trailing-spaces'
 }
 
 /**
@@ -1826,8 +1830,39 @@ function stripComments(line: string): string {
 
 // Build a set of line numbers that are entirely inside comments
 // Uses a proper state machine to handle strings, block comments, and line comments correctly
-function getCommentLines(content: string): Set<number> {
+function getCommentLines(content: string, filePath?: string): Set<number> {
   const commentLines = new Set<number>()
+  // Mark HTML `<!-- ... -->` comment-only lines in markup/template files so
+  // built-in rules (no-console, no-debugger) ignore commented-out markup/code.
+  if (content.includes('<!--') && (!filePath || /\.(?:stx|html|htm|vue|svelte)$/i.test(filePath))) {
+    const rawLines = content.split(/\r?\n/)
+    let inHtmlComment = false
+    for (let li = 0; li < rawLines.length; li++) {
+      const trimmed = rawLines[li]!.trim()
+      if (inHtmlComment) {
+        if (trimmed.includes('-->')) {
+          const after = trimmed.slice(trimmed.indexOf('-->') + 3).trim()
+          inHtmlComment = false
+          if (!after)
+            commentLines.add(li + 1)
+        }
+        else {
+          commentLines.add(li + 1)
+        }
+        continue
+      }
+      if (trimmed.startsWith('<!--')) {
+        const closeIdx = trimmed.indexOf('-->', 4)
+        if (closeIdx === -1) {
+          commentLines.add(li + 1)
+          inHtmlComment = true
+        }
+        else if (!trimmed.slice(closeIdx + 3).trim()) {
+          commentLines.add(li + 1)
+        }
+      }
+    }
+  }
 
   // Track state while parsing
   type State = 'code' | 'string-single' | 'string-double' | 'string-template' | 'line-comment' | 'block-comment'
@@ -2430,8 +2465,8 @@ export async function lintFileForRun(file: string, cfg: PickierConfig, options: 
 
   // OPTIMIZATION: Parse directives and comment lines ONCE upfront
   const suppress = parseDisableDirectives(src)
-  const isCodeFileForComments = /\.(?:ts|js|tsx|jsx|mts|mjs|cts|cjs)$/.test(file)
-  const commentLines = isCodeFileForComments ? getCommentLines(src) : new Set<number>()
+  const isCodeFileForComments = /\.(?:ts|js|tsx|jsx|mts|mjs|cts|cjs|stx|html|htm|vue|svelte)$/.test(file)
+  const commentLines = isCodeFileForComments ? getCommentLines(src, file) : new Set<number>()
 
   let issues = scanContentOptimized(file, src, cfg, suppress, commentLines)
 
@@ -2475,7 +2510,7 @@ export async function lintFileForRun(file: string, cfg: PickierConfig, options: 
     // If content changed, re-scan the fixed version (both built-ins and plugins)
     if (fixed !== src) {
       const newSuppress = parseDisableDirectives(fixed)
-      const newCommentLines = isCodeFileForComments ? getCommentLines(fixed) : new Set<number>()
+      const newCommentLines = isCodeFileForComments ? getCommentLines(fixed, file) : new Set<number>()
       issues = scanContentOptimized(file, fixed, cfg, newSuppress, newCommentLines)
       try {
         const pluginIssues = await applyPlugins(file, fixed, cfg)
