@@ -109,7 +109,7 @@ export function formatVerbose(issues: LintIssue[]): string {
   let out = ''
   for (const [filePath, fileIssues] of byFile) {
     // Print filename header
-    out += `\n${colors.bold(`\x1B[4m${filePath}\x1B[24m`)}\n`
+    out += `\n${colors.bold(colors.underline(filePath))}\n`
 
     // Read the file to get source code for snippets
     let fileContent: string
@@ -203,7 +203,7 @@ export function formatStylish(issues: LintIssue[]): string {
   let out = ''
   for (const [filePath, fileIssues] of byFile) {
     // Use full absolute path and underline it (ESLint style)
-    out += `\n${colors.bold(`\x1B[4m${filePath}\x1B[24m`)}\n`
+    out += `\n${colors.bold(colors.underline(filePath))}\n`
 
     for (const issue of fileIssues) {
       const sev = issue.severity === 'error' ? errorLabel : warnLabel

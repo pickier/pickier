@@ -178,6 +178,8 @@ export interface LintOptions {
   /** Collect and print per-rule execution timing breakdown. */
   timing?: boolean
   reporter?: Reporter
+  /** Write formatted report output to a file path instead of stdout (auto-creates parent dirs). */
+  outputFile?: string
   config?: string
   ignorePath?: string
   /** Bypass default and configured ignore patterns (e.g. **\/*.test.ts) while keeping ALWAYS_IGNORES directory safety. */

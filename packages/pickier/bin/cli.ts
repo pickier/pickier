@@ -54,6 +54,8 @@ async function main() {
   let cache = false
   let cacheLocation: string | undefined
   let reporter: 'stylish' | 'json' | 'compact' | 'github' | 'sarif' | 'summary' | undefined
+  let outputFile: string | undefined
+  let noColor = false
   let noIgnore = false
   let quiet = false
   let stdin = false
@@ -118,6 +120,15 @@ async function main() {
     else if (a === '--reporter') {
       const value = argv[++i]
       reporter = (value === 'json' || value === 'compact' || value === 'github' || value === 'sarif' || value === 'summary') ? value : 'stylish'
+    }
+    else if (a === '--output-file' || a === '-o') {
+      outputFile = argv[++i]
+    }
+    else if (a.startsWith('--output-file=')) {
+      outputFile = a.slice('--output-file='.length)
+    }
+    else if (a === '--no-color') {
+      noColor = true
     }
     else if (a === '--quiet') {
       quiet = true
@@ -195,6 +206,12 @@ async function main() {
     else {
       globs.push(a)
     }
+  }
+
+  // Respect --no-color before any output is generated (fast path and full CLI)
+  if (noColor || argv.includes('--no-color')) {
+    const { setColorEnabled } = await import('../src/utils.ts')
+    setColorEnabled(false)
   }
 
   // `--format` is the imperative shorthand - "format these files" - so it
@@ -414,6 +431,16 @@ export default config
       const { formatStylish } = await import('../src/formatter.ts')
       output = `${formatStylish(issues)}\n`
     }
+    if (outputFile) {
+      const { mkdirSync, writeFileSync } = await import('node:fs')
+      const { dirname, isAbsolute, resolve } = await import('node:path')
+      const { stripAnsi } = await import('../src/utils.ts')
+      const outPath = isAbsolute(outputFile) ? outputFile : resolve(process.cwd(), outputFile)
+      mkdirSync(dirname(outPath), { recursive: true })
+      const plain = (activeReporter === 'json' || activeReporter === 'sarif') ? output : stripAnsi(output)
+      writeFileSync(outPath, plain, 'utf8')
+      process.exit(errors > 0 ? 1 : 0)
+    }
     return writeStdoutAndExit(output, errors > 0 ? 1 : 0)
   }
 
@@ -442,7 +469,7 @@ export default config
   // round-trip through auto mode's "default to fix" branch in runUnified.
   if (useFastPath && (mode === 'format' || mode === 'auto' || mode === 'lint') && globs.length > 0) {
     const { runUnified } = await import('../src/run.ts')
-    const code = await runUnified(globs, { mode: mode as 'format' | 'auto' | 'lint', check, write, ...(diff && { diff }), verbose, config, ext, ...(ignorePath && { ignorePath }), ...(quiet && { quiet }), ...(timing && { timing }), ...(ruleOverrides && { ruleOverrides }), ...(reportUnusedDisableDirectives && { reportUnusedDisableDirectives }), ...(noIgnore && { noIgnore }), ...(cache && { cache }), ...(cacheLocation && { cacheLocation }), ...(reporter && { reporter }) })
+    const code = await runUnified(globs, { mode: mode as 'format' | 'auto' | 'lint', check, write, ...(diff && { diff }), verbose, config, ext, ...(ignorePath && { ignorePath }), ...(quiet && { quiet }), ...(timing && { timing }), ...(ruleOverrides && { ruleOverrides }), ...(reportUnusedDisableDirectives && { reportUnusedDisableDirectives }), ...(noIgnore && { noIgnore }), ...(cache && { cache }), ...(cacheLocation && { cacheLocation }), ...(reporter && { reporter }), ...(outputFile && { outputFile }) })
     process.exit(code)
   }
 
@@ -461,6 +488,12 @@ export default config
     const opts = optsRaw && typeof optsRaw === 'object' ? { ...(optsRaw as Record<string, unknown>) } : {}
     if (opts.noIgnore === true || opts.ignore === false)
       opts.noIgnore = true
+    if (opts.noColor === true || opts.color === false) {
+      const { setColorEnabled } = await import('../src/utils.ts')
+      setColorEnabled(false)
+    }
+    if (typeof opts.o === 'string' && !opts.outputFile)
+      opts.outputFile = opts.o
     if (opts.rule !== undefined) {
       const { parseRuleOverrideSpec } = await import('../src/utils.ts')
       const specs = Array.isArray(opts.rule) ? opts.rule : [opts.rule]
@@ -526,6 +559,8 @@ export default config
     .option('--stdin', 'Read input from stdin')
     .option('--stdin-filename <path>', 'Virtual filename when reading from stdin')
     .option('--reporter <name>', 'stylish|json|compact|github|sarif|summary', { default: 'stylish' })
+    .option('-o, --output-file <path>', 'Write report output to a file instead of stdout')
+    .option('--no-color', 'Disable ANSI color output')
     .option('--config <path>', 'Path to pickier config')
     .option('--ignore-path <file>', 'Ignore file (like .gitignore)')
     .option('--no-ignore', 'Bypass default and configured ignore patterns')
@@ -573,6 +608,8 @@ export default config
     .option('--stdin', 'Read input from stdin')
     .option('--stdin-filename <path>', 'Virtual filename when reading from stdin')
     .option('--reporter <name>', 'stylish|json|compact|github|sarif|summary', { default: 'stylish' })
+    .option('-o, --output-file <path>', 'Write report output to a file instead of stdout')
+    .option('--no-color', 'Disable ANSI color output')
     .option('--config <path>', 'Path to pickier config')
     .option('--ignore-path <file>', 'Ignore file (like .gitignore)')
     .option('--no-ignore', 'Bypass default and configured ignore patterns')
@@ -624,6 +661,8 @@ export default config
     .option('--rule <spec>', 'Override rule severity (repeatable, e.g. no-console:off)')
     .option('--report-unused-disable-directives', 'Report unused disable-next-line directives as warnings')
     .option('--reporter <name>', 'stylish|json|compact|github|sarif|summary (lint mode)', { default: 'stylish' })
+    .option('-o, --output-file <path>', 'Write report output to a file instead of stdout')
+    .option('--no-color', 'Disable ANSI color output')
     .option('--write', 'Write changes to files (format mode)')
     .option('--check', 'Check without writing (format mode)')
     .option('--config <path>', 'Path to pickier config')

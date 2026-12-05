@@ -1,6 +1,6 @@
 import type { LintIssue, LintOptions, LintRunResult, LintScanCoverage, PickierConfig, PickierPlugin, RuleContext, RulesConfigMap } from './types'
-import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { LazyLogger } from './logger'
 import { detectQuoteIssues, formatCode, hasIndentIssue } from './format'
 import { formatGitHub, formatSarif, formatStylish, formatSummary, formatVerbose } from './formatter'
@@ -11,7 +11,7 @@ import { createLazyLogger, flushLogs } from './logger'
 import { isNativeFile, lintNative, lintNativeAsync, mergeIssues, nativePlan } from './native'
 import { lintInWorkers, workerThreadsFor } from './parallel'
 import { computeLineStartsInTemplate } from './rules/general/_template-tracking'
-import { ALWAYS_IGNORES, applyRuleOverrides, colors, createIgnoreMatcher, ENV, expandPatterns, glob, getRuleSetting, isCodeFile, loadConfigFromPath, loadIgnoreFilePatterns, MAX_FIXER_PASSES, resolveRuleSeverity, UNIVERSAL_IGNORES, withAlwaysIgnores } from './utils'
+import { ALWAYS_IGNORES, applyRuleOverrides, colors, createIgnoreMatcher, ENV, expandPatterns, glob, getRuleSetting, isCodeFile, loadConfigFromPath, loadIgnoreFilePatterns, MAX_FIXER_PASSES, resolveRuleSeverity, stripAnsi, UNIVERSAL_IGNORES, withAlwaysIgnores } from './utils'
 
 // Loads @stacksjs/clarity on first use; see logger.ts
 const _logger = createLazyLogger('pickier:lint')
@@ -3055,36 +3055,39 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
     // Determine verbose mode with proper precedence: CLI option > config > default
     const isVerbose = options.verbose !== undefined ? options.verbose : cfg.verbose
 
+    let reportText = ''
     if (reporter === 'json') {
       const { scannedFiles: _scannedFiles, ...jsonCoverage } = coverage
-      // eslint-disable-next-line no-console
-      console.log(JSON.stringify({ errors, warnings, issues: allIssues, coverage: jsonCoverage }, null, 2))
+      reportText = JSON.stringify({ errors, warnings, issues: allIssues, coverage: jsonCoverage }, null, 2)
     }
     else if (reporter === 'sarif') {
-      // eslint-disable-next-line no-console
-      console.log(formatSarif(allIssues))
+      reportText = formatSarif(allIssues)
     }
     else if (reporter === 'github') {
-      if (allIssues.length > 0) {
-        // eslint-disable-next-line no-console
-        console.log(formatGitHub(allIssues))
-      }
+      if (allIssues.length > 0)
+        reportText = formatGitHub(allIssues)
     }
     else if (reporter === 'summary') {
-      if (allIssues.length > 0) {
-        // eslint-disable-next-line no-console
-        console.log(formatSummary(allIssues))
-      }
+      if (allIssues.length > 0)
+        reportText = formatSummary(allIssues)
     }
     else if (reporter === 'compact') {
-      for (const i of allIssues) {
-        // eslint-disable-next-line no-console
-        console.log(`${relative(process.cwd(), i.filePath)}:${i.line}:${i.column} ${i.severity} ${i.ruleId} ${i.message}`)
-      }
+      if (allIssues.length > 0)
+        reportText = allIssues.map(i => `${relative(process.cwd(), i.filePath)}:${i.line}:${i.column} ${i.severity} ${i.ruleId} ${i.message}`).join('\n')
     }
     else if (allIssues.length > 0) {
+      reportText = isVerbose ? formatVerbose(allIssues) : formatStylish(allIssues)
+    }
+
+    if (options.outputFile) {
+      const outPath = isAbsolute(options.outputFile) ? options.outputFile : resolve(process.cwd(), options.outputFile)
+      mkdirSync(dirname(outPath), { recursive: true })
+      const plain = isMachineReporter ? reportText : stripAnsi(reportText)
+      writeFileSync(outPath, plain.length > 0 ? `${plain}\n` : '', 'utf8')
+    }
+    else if (reportText.length > 0) {
       // eslint-disable-next-line no-console
-      console.log(isVerbose ? formatVerbose(allIssues) : formatStylish(allIssues))
+      console.log(reportText)
     }
 
     // Print summary (similar to ESLint)

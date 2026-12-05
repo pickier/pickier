@@ -461,10 +461,43 @@ export function isRuleOff(cfg: Pick<PickierConfig, 'rules' | 'pluginRules'>, rul
     || normalizeRuleSeverity((cfg.pluginRules as any)?.[ruleId]) === 'off'
 }
 
+let _colorOverride: boolean | undefined
+
+/**
+ * Override color output programmatically (used by CLI `--no-color` / `--color`).
+ * Pass `undefined` to restore automatic `NO_COLOR` / `FORCE_COLOR` detection.
+ */
+export function setColorEnabled(enabled: boolean | undefined): void {
+  _colorOverride = enabled
+}
+
+/**
+ * Whether ANSI color codes should be emitted.
+ * Respects explicit override (`--no-color`), `NO_COLOR` (https://no-color.org/),
+ * and `FORCE_COLOR=0`.
+ */
+export function isColorEnabled(): boolean {
+  if (_colorOverride !== undefined)
+    return _colorOverride
+  if (process.env.NO_COLOR !== undefined && process.env.NO_COLOR !== '')
+    return false
+  if (process.env.FORCE_COLOR === '0')
+    return false
+  return true
+}
+
+/** Strip ANSI CSI escape sequences (used when writing plain-text reports to `--output-file`). */
+export function stripAnsi(text: string): string {
+  // eslint-disable-next-line no-control-regex
+  return text.replace(/\x1B\[[0-9;]*m/g, '')
+}
+
 /**
  * Colorize console output (simple ANSI colors)
  */
 export function colorize(code: string, text: string): string {
+  if (!isColorEnabled())
+    return text
   return `\x1B[${code}m${text}\x1B[0m`
 }
 
@@ -492,6 +525,12 @@ export function bold(text: string): string {
   return colorize('1', text)
 }
 
+export function underline(text: string): string {
+  if (!isColorEnabled())
+    return text
+  return `\x1B[4m${text}\x1B[24m`
+}
+
 export const colors: {
   green: (text: string) => string
   red: (text: string) => string
@@ -499,6 +538,7 @@ export const colors: {
   blue: (text: string) => string
   gray: (text: string) => string
   bold: (text: string) => string
+  underline: (text: string) => string
 } = {
   green,
   red,
@@ -506,6 +546,7 @@ export const colors: {
   blue,
   gray,
   bold,
+  underline,
 }
 
 // Shared CLI utilities (moved from cli/utils.ts)
