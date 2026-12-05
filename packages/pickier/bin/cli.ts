@@ -48,6 +48,9 @@ async function main() {
   let listRules = false
   let printConfig = false
   let reportUnusedDisableDirectives = false
+  let staged = false
+  let changed = false
+  let since: string | undefined
   const ruleSpecs: string[] = []
   const globs: string[] = []
   // Anything the framework below answers itself - the version, the help - is
@@ -111,6 +114,18 @@ async function main() {
     }
     else if (a === '--report-unused-disable-directives') {
       reportUnusedDisableDirectives = true
+    }
+    else if (a === '--staged') {
+      staged = true
+    }
+    else if (a === '--changed') {
+      changed = true
+    }
+    else if (a === '--since') {
+      since = argv[++i]
+    }
+    else if (a.startsWith('--since=')) {
+      since = a.slice('--since='.length)
     }
     else if (a === '--rule') {
       const val = argv[++i]
@@ -303,6 +318,24 @@ async function main() {
     process.exit(errors > 0 ? 1 : 0)
   }
 
+  // Git-aware targeting: --staged, --changed, --since <ref>
+  const hasGitTarget = staged || changed || Boolean(since)
+  if (hasGitTarget && !stdin && useFastPath) {
+    const { resolveGitTargetFiles } = await import('../src/git.ts')
+    const gitFiles = resolveGitTargetFiles({ staged, changed, since })
+    if (gitFiles.length === 0 && globs.length === 0) {
+      if (reporter === 'json') {
+        process.stdout.write(`${JSON.stringify({ errors: 0, warnings: 0, issues: [] }, null, 2)}\n`)
+      }
+      else if (reporter === 'sarif') {
+        const { formatSarif } = await import('../src/formatter.ts')
+        process.stdout.write(`${formatSarif([])}\n`)
+      }
+      process.exit(0)
+    }
+    globs.push(...gitFiles)
+  }
+
   // The fast path only handles modes that DON'T write files unless asked
   // (lint reports issues; format/auto write only when --write or `bun
   // pickier .` is used in their respective semantics). Lint mode flows
@@ -346,6 +379,28 @@ async function main() {
         opts.ruleOverrides = overrides
       delete opts.rule
     }
+    if (opts.staged || opts.changed || typeof opts.since === 'string') {
+      const { resolveGitTargetFiles } = await import('../src/git.ts')
+      const gitFiles = resolveGitTargetFiles({
+        staged: Boolean(opts.staged),
+        changed: Boolean(opts.changed),
+        since: typeof opts.since === 'string' ? opts.since : undefined,
+      })
+      delete opts.staged
+      delete opts.changed
+      delete opts.since
+      if (gitFiles.length === 0 && cmdGlobs.length === 0) {
+        if (opts.reporter === 'json') {
+          process.stdout.write(`${JSON.stringify({ errors: 0, warnings: 0, issues: [] }, null, 2)}\n`)
+        }
+        else if (opts.reporter === 'sarif') {
+          const { formatSarif } = await import('../src/formatter.ts')
+          process.stdout.write(`${formatSarif([])}\n`)
+        }
+        process.exit(0)
+      }
+      cmdGlobs.push(...gitFiles)
+    }
     return [cmdGlobs, opts]
   }
 
@@ -358,6 +413,9 @@ async function main() {
     .option('--check', 'Check formatting without writing (CI-friendly)')
     .option('--max-warnings <n>', 'Max warnings before non-zero exit', { default: -1 })
     .option('--quiet', 'Report errors only (suppress warnings)')
+    .option('--staged', 'Lint or format git staged files only')
+    .option('--changed', 'Lint or format git modified, staged, and untracked files')
+    .option('--since <ref>', 'Lint or format files changed since a git ref (e.g. origin/main)')
     .option('--rule <spec>', 'Override rule severity (repeatable, e.g. no-console:off)')
     .option('--report-unused-disable-directives', 'Report unused disable-next-line directives as warnings')
     .option('--list-rules', 'List all built-in and plugin rules with effective severities')
@@ -404,6 +462,9 @@ async function main() {
     .option('--dry-run', 'Simulate fixes without writing')
     .option('--max-warnings <n>', 'Max warnings before non-zero exit', { default: -1 })
     .option('--quiet', 'Report errors only (suppress warnings)')
+    .option('--staged', 'Lint git staged files only')
+    .option('--changed', 'Lint git modified, staged, and untracked files')
+    .option('--since <ref>', 'Lint files changed since a git ref')
     .option('--rule <spec>', 'Override rule severity (repeatable, e.g. no-console:off)')
     .option('--report-unused-disable-directives', 'Report unused disable-next-line directives as warnings')
     .option('--stdin', 'Read input from stdin')
@@ -454,6 +515,9 @@ async function main() {
     .option('--dry-run', 'Simulate fixes or formatting without writing')
     .option('--max-warnings <n>', 'Max warnings before non-zero exit (lint mode)', { default: -1 })
     .option('--quiet', 'Report errors only (suppress warnings)')
+    .option('--staged', 'Lint or format git staged files only')
+    .option('--changed', 'Lint or format git modified, staged, and untracked files')
+    .option('--since <ref>', 'Lint or format files changed since a git ref')
     .option('--rule <spec>', 'Override rule severity (repeatable, e.g. no-console:off)')
     .option('--report-unused-disable-directives', 'Report unused disable-next-line directives as warnings')
     .option('--reporter <name>', 'stylish|json|compact|github|sarif|summary (lint mode)', { default: 'stylish' })
