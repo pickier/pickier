@@ -1,9 +1,5 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
-
-// Match // without space after (but allow ///, //! for triple-slash directives and shebang-like)
-const _LINE_COMMENT_NO_SPACE = /\/\/([^\s/!])/
-// Match /* without space after (but allow /** for JSDoc)
-const _BLOCK_COMMENT_NO_SPACE = /\/\*([^\s*!])/
+import { lexSource } from '../../lexer'
 
 export const spacedCommentRule: RuleModule = {
   meta: {
@@ -12,11 +8,12 @@ export const spacedCommentRule: RuleModule = {
   },
   check(content: string, context: RuleContext): LintIssue[] {
     const issues: LintIssue[] = []
+    if (!content.includes('//') && !content.includes('/*'))
+      return issues
     const lines = content.split(/\r?\n/)
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
-      const _trimmed = line.trim()
 
       // Check line comments: // without space
       const lineCommentIdx = line.indexOf('//')
@@ -75,21 +72,42 @@ export const spacedCommentRule: RuleModule = {
     return issues
   },
   fix(content: string): string {
-    const lines = content.split(/\r?\n/)
-    const result: string[] = []
+    if (!content.includes('//') && !content.includes('/*'))
+      return content
+    // Use the lexer so only real comment tokens are modified — never URLs,
+    // glob strings ('**/*.ts'), quoted strings, template literals, or regexes.
+    const { regions } = lexSource(content)
+    const inserts: number[] = []
 
-    for (const line of lines) {
-      let fixed = line
-
-      // Fix line comments: //word -> // word (but not ///, //!, or URLs)
-      fixed = fixed.replace(/(\/\/)([^\s/!])/, '$1 $2')
-
-      // Fix block comments: /*word -> /* word (but not /**, /*!)
-      fixed = fixed.replace(/(\/\*)([^\s*!])/, '$1 $2')
-
-      result.push(fixed)
+    for (const r of regions) {
+      if (r.kind !== 'comment' || r.start >= r.end)
+        continue
+      const first = content[r.start]
+      if (first === ' ' || first === '\t' || first === '\n' || first === '\r' || first === '!')
+        continue
+      const opener = content.slice(r.start - 2, r.start)
+      if (opener === '//') {
+        // Allow `///` triple-slash directives
+        if (first === '/')
+          continue
+        inserts.push(r.start)
+      }
+      else if (opener === '/*') {
+        // Allow `/**` JSDoc comments
+        if (first === '*')
+          continue
+        inserts.push(r.start)
+      }
     }
 
-    return result.join('\n')
+    if (inserts.length === 0)
+      return content
+
+    let out = content
+    for (let i = inserts.length - 1; i >= 0; i--) {
+      const pos = inserts[i]!
+      out = `${out.slice(0, pos)} ${out.slice(pos)}`
+    }
+    return out
   },
 }

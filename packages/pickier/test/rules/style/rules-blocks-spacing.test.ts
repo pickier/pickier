@@ -400,4 +400,28 @@ describe('style/spaced-comment', () => {
     const result = spacedCommentRule.fix!(input, ctx)
     expect(result).toBe(input)
   })
+
+  it('should never corrupt URLs, glob strings, regexes, JSDoc, or triple-slash directives when fixing', () => {
+    const input = [
+      '/// <reference types="bun" />',
+      '/** JSDoc comment */',
+      'const url = \'https://example.com/a//b\'',
+      'const glob = \'**/*.ts\'',
+      'const re = /\\/\\*foo/',
+      'const x = 1 //fixme',
+      '/*block*/ const y = 2',
+      '',
+    ].join('\n')
+    const expected = [
+      '/// <reference types="bun" />',
+      '/** JSDoc comment */',
+      'const url = \'https://example.com/a//b\'',
+      'const glob = \'**/*.ts\'',
+      'const re = /\\/\\*foo/',
+      'const x = 1 // fixme',
+      '/* block*/ const y = 2',
+      '',
+    ].join('\n')
+    expect(spacedCommentRule.fix!(input, ctx)).toBe(expected)
+  })
 })
