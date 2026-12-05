@@ -33,4 +33,8 @@ test {
     _ = @import("rules/no_irregular_whitespace.zig");
     _ = @import("rules/no_empty_interface.zig");
     _ = @import("rules/no_non_null_assertion.zig");
+    _ = @import("rules/array_type.zig");
+    _ = @import("rules/no_new_wrappers.zig");
+    _ = @import("rules/no_proto.zig");
+    _ = @import("rules/use_isnan.zig");
 }
