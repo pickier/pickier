@@ -118,9 +118,14 @@ export async function lintInWorkers(
 
   if (entry !== null) {
     let next = 0
+    const retryQueue: Array<[number, string]> = []
+    const retriedIndices = new Set<number>()
     const batchSize = options._formatOnly ? FORMAT_BATCH_SIZE : BATCH_SIZE
     const takeBatch = (): Array<[number, string]> => {
       const batch: Array<[number, string]> = []
+      while (batch.length < batchSize && retryQueue.length > 0) {
+        batch.push(retryQueue.shift()!)
+      }
       while (batch.length < batchSize && next < files.length) {
         batch.push([next, files[next]!])
         next++
@@ -192,9 +197,18 @@ export async function lintInWorkers(
               finished(false)
             }
           }
-          // Failed to load, threw, or exited: its unfinished files fall to
-          // this thread. An exit raises no error event, only `close`.
+          // Failed to load, threw, or exited: if healthy sibling workers are
+          // still running, re-queue each unfinished file at most once so a
+          // sibling picks it up; otherwise it falls back to this thread.
           const lost = (): void => {
+            if (live > 1) {
+              for (const item of inFlight) {
+                if (!retriedIndices.has(item[0])) {
+                  retriedIndices.add(item[0])
+                  retryQueue.push(item)
+                }
+              }
+            }
             inFlight = []
             finished(false)
           }
