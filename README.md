@@ -327,11 +327,34 @@ Spacing:
 
 ## Benchmarks
 
-Measured on an Apple M3 Pro with Bun 1.4.2 and Node 26.10.0, against oxfmt 0.72.0, oxlint 1.87.0, Prettier 3.9.9, Biome 2.5.15 and ESLint 10.12.0. Formatters run in check mode. oxfmt, Prettier and Biome parse and reprint; Pickier's formatter is line-based, and for Markdown it normalizes whitespace and leaves code blocks verbatim. Each linter runs its own default rules. Methodology, every table and the commands to reproduce them are in [`bechmarks/README.md`](bechmarks/README.md).
+Measured on an Apple M3 Pro (11 cores) with Bun 1.4.4 and Node 26.13.1, against **oxlint 1.94.0**, **oxfmt 0.79.0**, **Biome 2.6.8**, **Prettier 3.10.2**, and **ESLint 10.15.0** (`typescript-eslint 8.73.0`). Formatters run in check mode; each linter runs its own default rules. Full tables, methodology, and reproduction commands are in [the Benchmarks docs](docs/features/benchmarks.md) and [`bechmarks/README.md`](bechmarks/README.md).
 
-### Markdown — mdn/content
+### Linting — Pickier vs oxlint vs Biome vs ESLint
 
-14,706 `.md` files (57.9 MB) at a pinned commit, `--check` over `files/**/*.md`, timed with hyperfine. Both tools use all 11 cores unless limited.
+The CLI lints TS/JS files with its native Zig engine (**56** native rule IDs, **0** parity differences vs TypeScript across 635 files — **31.3x faster** than TS) across every core.
+
+| Workload | Pickier (API) | Pickier (CLI) | oxlint | Biome | ESLint |
+|----------|--------------:|--------------:|-------:|------:|-------:|
+| Small (52 lines) | **244 µs** | **36.2 ms** | 71.6 ms (2.0x) | 97.0 ms (2.7x) | 323 ms (8.9x) |
+| Medium (419 lines) | **2.20 ms** | **34.5 ms** | 65.4 ms (1.9x) | 64.1 ms (1.9x) | 382 ms (11.1x) |
+| Large (1,279 lines) | **5.77 ms** | **46.2 ms** | 69.1 ms (1.5x) | 107 ms (2.3x) | 380 ms (8.2x) |
+| Whole project (322 files, 1 run) | — | **48.7 ms** | 59.4 ms (1.2x) | 106 ms (2.2x) | 1.64 s (33.7x) |
+| Warm `--cache` (322 files) | — | **~30–38 ms** | — | — | — |
+| Combined lint + format (large, CLI) | **6.15 ms** | **63.8 ms** | 113 ms (oxlint + oxfmt) | 85.2 ms | 348 ms (+ Prettier) |
+
+### TypeScript Formatting
+
+| Workload | Pickier | oxfmt | Biome | Prettier |
+|----------|--------:|------:|------:|---------:|
+| Large file (1,279 lines), in memory | **462 µs** | 614 µs (1.3x) | 61.0 ms (stdin) | 19.8 ms (42.9x) |
+| Large file, CLI | **24.8 ms** | 79.7 ms (3.2x) | 153 ms (6.1x) | 289 ms (11.6x) |
+| All three fixtures, CLI | **82.2 ms** | 179 ms (2.2x) | 232 ms (2.8x) | 382 ms (4.7x) |
+
+### Markdown — In Memory & Whole Repository (mdn/content)
+
+In-memory formatting (`bench:markdown`): **3.71 µs** small (**13.2x** faster than oxfmt, **217x** faster than Prettier) and **101 µs** large 88 KB (**15.7x** faster than oxfmt, **785x** faster than Prettier).
+
+Whole-repository corpus (`mdn/content`, 14,706 `.md` files / 57.9 MB, `--check` over `files/**/*.md`, timed with hyperfine across all 11 cores unless limited):
 
 | Tool | Mean ± σ | vs Pickier |
 |------|---------:|-----------:|
@@ -341,31 +364,15 @@ Measured on an Apple M3 Pro with Bun 1.4.2 and Node 26.10.0, against oxfmt 0.72.
 | oxfmt (`--threads=1`) | 5.460 s ± 0.052 s | 9.4x slower |
 | Prettier | 79.699 s ± 1.300 s | 137x slower |
 
-### TypeScript formatting
-
-| | Pickier | oxfmt | Biome | Prettier |
-|---|--------:|------:|------:|---------:|
-| Large file (1,279 lines), in memory | **397 µs** | 769 µs | 48.9 ms (stdin) | 17.9 ms |
-| Large file, CLI | **17.0 ms** | 45.8 ms | 91.6 ms | 151 ms |
-| All three fixtures, CLI | **49.4 ms** | 133 ms | 193 ms | 364 ms |
-
-### Linting
-
-The CLI lints TS/JS files with a native engine on every core, and reports exactly what its TypeScript rules report.
-
-| | Pickier | oxlint | Biome | ESLint |
-|---|--------:|-------:|------:|-------:|
-| Large file (1,279 lines), CLI | **23.9 ms** | 44.7 ms | 79.1 ms | 359 ms |
-| Whole project (299 files), one invocation | **34.7 ms** | 50.1 ms | 112 ms | 1.27 s |
-| Lint + format, all three fixtures | **113 ms** | 261 ms (oxlint + oxfmt) | 194 ms | 1.02 s (+ Prettier) |
-
 ```bash
 # reproduce locally
 bun run --cwd packages/pickier build
 cd bechmarks && bun install
-bun run bench:markdown-corpus
-bun run bench:format-comparison
 bun run bench:lint
+bun run bench:format-comparison
+bun run bench:markdown
+bun run bench:combined
+bun run bench:markdown-corpus
 ```
 
 ## Programmatic Usage

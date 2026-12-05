@@ -17,17 +17,33 @@ Automatically detects or explicitly sets the operation mode.
   - `lint`: Linting mode
   - `format`: Formatting mode
 - `--fix` - Auto-fix linting problems (lint mode)
+- `--fix-dry-run` - Simulate auto-fixes without writing files (alias for `--fix --dry-run`)
 - `--dry-run` - Simulate fixes without writing files
+- `--diff` - Print unified diffs for fixes or formatting without writing files
 - `--write` - Write formatted changes to files (format mode). Without it,
   format mode reports what is not formatted and exits non-zero, writing
   nothing - the same as `--check`
 - `--check` - Check formatting without writing (format mode)
 - `--max-warnings <n>` - Fail if warnings exceed threshold (default: `-1` disables)
-- `--reporter <name>` - Output format: `stylish` | `json` | `compact` (default: `stylish`)
+- `--quiet` - Report errors only (suppress warnings)
+- `--reporter <name>` - Output format: `stylish` | `json` | `compact` | `github` | `sarif` | `summary` (default: `stylish`)
+- `-o, --output-file <path>` - Write report output to a file (auto-creating parent directories) instead of stdout
+- `--no-color` - Disable ANSI color output (also honors `NO_COLOR` / `FORCE_COLOR`)
+- `--staged` - Lint or format git staged files only
+- `--changed` - Lint or format git modified, staged, and untracked files
+- `--since <ref>` - Lint or format files changed since a git ref (e.g. `origin/main`)
+- `--rule <spec>` - Override rule severity on the command line (repeatable, e.g. `--rule no-console:off`)
+- `--report-unused-disable-directives` - Report unused `eslint-disable-next-line` / `pickier-disable-next-line` comments as warnings
+- `--timing` - Print per-rule execution timing breakdown
+- `--init` / `--force` - Scaffold a starter `pickier.config.ts` (auto-detecting Tailwind/Crosswind)
+- `--list-rules` - List all built-in and plugin rules with effective severities (supports `--plugin <name>`, `--enabled`, `--fixable`, `--reporter json`)
+- `--print-config` - Print resolved configuration as JSON
+- `--stdin` / `--stdin-filename <path>` - Read source from stdin (supports linting, `--fix`, and `--format`)
 - `--config <path>` - Path to Pickier configuration file
-- `--ignore-path <file>` - Ignore file path (gitignore-style patterns)
+- `--ignore-path <file>` - Ignore file path (gitignore-style patterns; `.pickierignore` is loaded automatically if present)
+- `--no-ignore` - Bypass default and configured ignore patterns
 - `--ext <exts>` - Comma-separated file extensions (defaults to config)
-- `--cache` - Keep each file's lint results and only lint files whose content changed
+- `--cache` - Stat-based + content-hash lint cache that skips reading unchanged files
 - `--cache-location <path>` - Where the cache lives (default `.pickiercache`); outside the checkout, a fresh checkout of the same project reuses it
 - `--verbose` - Enable verbose output with detailed error context
 

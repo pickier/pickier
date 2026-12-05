@@ -4,14 +4,14 @@ Performance benchmarks comparing Pickier against other tools. All benchmarks use
 
 ## Results
 
-Measured on an Apple M3 Pro (11 cores) with Bun 1.4.2 and Node 26.10.0. Tool versions: oxfmt 0.72.0, oxlint 1.87.0, Prettier 3.9.9, Biome 2.5.15, and ESLint 10.12.0 with typescript-eslint 8.71.1. The machine was not idle: its load average stayed between 4 and 7 throughout. The mitata suites report means; the corpus run reports hyperfine's mean ± σ.
+Measured on an Apple M3 Pro (11 cores) with Bun 1.4.4 and Node 26.13.1. Tool versions: oxfmt 0.79.0, oxlint 1.94.0, Prettier 3.10.2, Biome 2.6.8, and ESLint 10.15.0 with typescript-eslint 8.73.0. The mitata suites report means; the `mdn/content` corpus run reports hyperfine's mean ± σ.
 
 The tools do not do identical work, so read the numbers with that in mind:
 
 - **Formatting:** oxfmt, Prettier and Biome parse each file to an AST and reprint it. Pickier's formatter is line-based (whitespace, indentation, quotes, spacing, semicolons, imports). For Markdown it normalizes whitespace and leaves code blocks verbatim.
 - **Linting:** each linter runs its own default rule set, which differs from tool to tool. ESLint uses `eslint.config.js` here, its recommended rules plus typescript-eslint's, because without a config it exits before linting.
 
-Every formatter runs in check mode. Before anything is timed, each suite confirms that every tool actually ran and produced output, so a tool that exits early is never timed. The whole-project row also confirms each linter covered all 299 files.
+Every formatter runs in check mode. Before anything is timed, each suite confirms that every tool actually ran and produced output, so a tool that exits early is never timed. The whole-project row also confirms each linter covered all 322 files.
 
 ### Markdown — mdn/content (CLI, whole repository)
 
@@ -33,10 +33,10 @@ From `bench:markdown`: each tool formats the same string through its JS API: Pic
 
 | File | Pickier | oxfmt | Prettier |
 |------|--------:|------:|---------:|
-| Small (88 lines, 2.3 KB) | **3.57 µs** | 58.2 µs | 833 µs |
-| Medium (451 lines, 14.9 KB) | **21.2 µs** | 118 µs | 6.83 ms |
-| Large (1,755 lines, 88 KB) | **98.4 µs** | 1.99 ms | 83.5 ms |
-| All three x 10 (throughput) | **1.24 ms** | 22.0 ms | 911 ms |
+| Small (88 lines, 2.3 KB) | **3.71 µs** | 49.0 µs (13.2x) | 805 µs (217x) |
+| Medium (451 lines, 14.9 KB) | **19.3 µs** | 101 µs (5.2x) | 6.47 ms (335x) |
+| Large (1,755 lines, 88.0 KB) | **101 µs** | 1.58 ms (15.7x) | 79.0 ms (785x) |
+| All three x 10 (throughput) | **1.25 ms** | 17.7 ms (14.2x) | 870 ms (696x) |
 
 ### TypeScript formatting — in-memory API
 
@@ -44,10 +44,10 @@ From `bench:format-comparison`. Pickier, oxfmt and Prettier run in-process throu
 
 | File | Pickier | oxfmt | Prettier | Biome (stdin) |
 |------|--------:|------:|---------:|--------------:|
-| Small (52 lines, 1 KB) | **15.4 µs** | 67.7 µs | 933 µs | 44.7 ms |
-| Medium (419 lines, 10 KB) | **141 µs** | 304 µs | 6.80 ms | 45.8 ms |
-| Large (1,279 lines, 31 KB) | **397 µs** | 769 µs | 17.9 ms | 48.9 ms |
-| Large x 20 (throughput) | **7.77 ms** | 15.4 ms | 336 ms | 987 ms |
+| Small (52 lines, 1.1 KB) | **18.4 µs** | 55.5 µs (3.0x) | 968 µs (52.6x) | 55.0 ms |
+| Medium (419 lines, 10.3 KB) | **173 µs** | 248 µs (1.4x) | 7.23 ms (41.8x) | 59.3 ms |
+| Large (1,279 lines, 31.3 KB) | **462 µs** | 614 µs (1.3x) | 19.8 ms (42.9x) | 61.0 ms |
+| Large x 20 (throughput) | **8.53 ms** | 11.3 ms (1.3x) | 323 ms (37.9x) | 1.11 s |
 
 ### TypeScript formatting — CLI
 
@@ -55,25 +55,26 @@ Every tool spawns a process and reads the file from disk, in check mode, with no
 
 | File | Pickier | oxfmt | Biome | Prettier |
 |------|--------:|------:|------:|---------:|
-| Small (52 lines) | **14.9 ms** | 44.3 ms | 48.2 ms | 90.5 ms |
-| Medium (419 lines) | **16.4 ms** | 43.9 ms | 57.1 ms | 118 ms |
-| Large (1,279 lines) | **17.0 ms** | 45.8 ms | 91.6 ms | 151 ms |
-| All three, sequentially | **49.4 ms** | 133 ms | 193 ms | 364 ms |
+| Small (52 lines) | **24.4 ms** | 56.6 ms (2.3x) | 61.8 ms (2.5x) | 108 ms (4.4x) |
+| Medium (419 lines) | **33.6 ms** | 55.8 ms (1.7x) | 70.6 ms (2.1x) | 135 ms (4.0x) |
+| Large (1,279 lines) | **24.8 ms** | 79.7 ms (3.2x) | 153 ms (6.1x) | 289 ms (11.6x) |
+| All three, sequentially | **82.2 ms** | 179 ms (2.2x) | 232 ms (2.8x) | 382 ms (4.7x) |
 
 ### Linting — Pickier vs ESLint vs oxlint vs Biome
 
 From `bench:lint`, with each linter on its default rules (see above):
 
 - **`pickier (api)`:** `runLintProgrammatic()` in-process, with no process start.
-- **CLIs:** every other column spawns the tool's CLI. Pickier's is the npm build, which lints TS/JS files with its native engine (`dist/native`) on every core, and reports exactly what its TypeScript rules report.
+- **CLIs:** every other column spawns the tool's CLI. Pickier's is the npm build, which lints TS/JS files with its native Zig engine (`dist/native`, 56 native rule IDs, 0 parity differences) on every core, and reports exactly what its TypeScript rules report.
 
 | File | Pickier (api) | Pickier (cli) | oxlint | Biome | ESLint |
 |------|-------------:|--------------:|-------:|------:|-------:|
-| Small (52 lines) | **180 µs** | **22.4 ms** | 45.6 ms | 46.1 ms | 330 ms |
-| Medium (419 lines) | **1.24 ms** | **23.1 ms** | 44.9 ms | 50.1 ms | 341 ms |
-| Large (1,279 lines) | **4.30 ms** | **23.9 ms** | 44.7 ms | 79.1 ms | 359 ms |
-| All three, one process each | **6.51 ms** | **71.7 ms** | 133 ms | 175 ms | 1.08 s |
-| Whole project (`packages/pickier/src`, 299 files, one invocation) | — | **34.7 ms** | 50.1 ms | 112 ms | 1.27 s |
+| Small (52 lines) | **244 µs** | **36.2 ms** | 71.6 ms (2.0x) | 97.0 ms (2.7x) | 323 ms (8.9x) |
+| Medium (419 lines) | **2.20 ms** | **34.5 ms** | 65.4 ms (1.9x) | 64.1 ms (1.9x) | 382 ms (11.1x) |
+| Large (1,279 lines) | **5.77 ms** | **46.2 ms** | 69.1 ms (1.5x) | 107 ms (2.3x) | 380 ms (8.2x) |
+| All three, one process each | **10.2 ms** | **110 ms** | 183 ms (1.7x) | 207 ms (1.9x) | 955 ms (8.7x) |
+| Whole project (`packages/pickier/src`, 322 files, one invocation) | — | **48.7 ms** | 59.4 ms (1.2x) | 106 ms (2.2x) | 1.64 s (33.7x) |
+| Warm `--cache` (`packages/pickier/src`, 322 files, stat fast-path) | — | **~30–38 ms** | — | — | — |
 
 ### Combined — Lint + Format Workflow
 
@@ -81,10 +82,10 @@ From `bench:combined`: lint and format-check each fixture. Pickier does both in 
 
 | File | Pickier (api) | Pickier (cli) | Biome | oxlint + oxfmt | ESLint + Prettier |
 |------|-------------:|--------------:|------:|---------------:|------------------:|
-| Small (52 lines) | **204 µs** | **38.5 ms** | 50.3 ms | 90.7 ms | 338 ms |
-| Medium (419 lines) | **1.47 ms** | **40.7 ms** | 62.9 ms | 87.3 ms | 350 ms |
-| Large (1,279 lines) | **4.64 ms** | **39.1 ms** | 78.0 ms | 89.0 ms | 375 ms |
-| All three, one process each | **6.19 ms** | **113 ms** | 194 ms | 261 ms | 1.02 s |
+| Small (52 lines) | **230 µs** | **52.1 ms** | 58.0 ms (1.1x) | 103 ms (2.0x) | 259 ms (5.0x) |
+| Medium (419 lines) | **1.74 ms** | **64.3 ms** | 70.3 ms (1.1x) | 106 ms (1.6x) | 319 ms (5.0x) |
+| Large (1,279 lines) | **6.15 ms** | **63.8 ms** | 85.2 ms (1.3x) | 113 ms (1.8x) | 348 ms (5.5x) |
+| All three, one process each | **14.7 ms** | **459 ms** | 751 ms (1.6x) | 1.12 s (2.4x) | 2.66 s (5.8x) |
 
 ## Running
 
