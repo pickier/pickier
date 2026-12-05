@@ -10,7 +10,6 @@ import { resetLexCache } from './lexer'
 import { createLazyLogger, flushLogs } from './logger'
 import { isNativeFile, lintNative, lintNativeAsync, mergeIssues, nativePlan } from './native'
 import { lintInWorkers, workerThreadsFor } from './parallel'
-import { getLazyPlugins } from './plugins/lazy'
 import { computeLineStartsInTemplate } from './rules/general/_template-tracking'
 import { ALWAYS_IGNORES, applyRuleOverrides, colors, createIgnoreMatcher, ENV, expandPatterns, glob, getRuleSetting, isCodeFile, loadConfigFromPath, loadIgnoreFilePatterns, MAX_FIXER_PASSES, resolveRuleSeverity, UNIVERSAL_IGNORES, withAlwaysIgnores } from './utils'
 
@@ -957,6 +956,10 @@ interface PluginPlan {
 const pluginPlanCache = new WeakMap<PickierConfig, PluginPlan>()
 
 function getPluginDefinitions(cfg: PickierConfig): PickierPlugin[] {
+  // Defer loading code plugins until linting actually needs them so `--format`
+  // never pays the module-load cost of 100+ lint rules.
+  // eslint-disable-next-line ts/no-require-imports
+  const { getLazyPlugins } = require('./plugins/lazy') as typeof import('./plugins/lazy')
   let pluginDefs: PickierPlugin[] = getLazyPlugins()
 
   if (cfg.plugins && cfg.plugins.length > 0) {
@@ -2871,7 +2874,7 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
       if (list.length === 0)
         return []
       const lintHere = opts === options ? processFile : (file: string) => lintFileForRun(file, cfg, opts)
-      const workerCount = enableDiagnostics || enableTiming || options.diff || ENV.TRACE ? 0 : workerThreadsFor(list.length)
+      const workerCount = enableDiagnostics || enableTiming || options.diff || ENV.TRACE ? 0 : workerThreadsFor(list.length, Boolean(opts._formatOnly))
       return workerCount > 1
         ? lintInWorkers(list, opts, workerCount, lintHere)
         : processWithConcurrency(list, concurrency, lintHere)
@@ -3043,21 +3046,22 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
       const errorsText = errors === 1 ? 'error' : 'errors'
       const warningsText = warnings === 1 ? 'warning' : 'warnings'
 
-      // Count fixable issues from the cached plugin plan.
-      const pluginPlan = getPluginPlan(cfg)
-
+      // Count fixable issues from the cached plugin plan (skip loading plugins for format-only runs).
       let fixableErrors = 0
       let fixableWarnings = 0
-      for (const issue of allIssues) {
-        const ruleId = issue.ruleId as string
-        const isFixable = pluginPlan.fixableRuleIds.has(ruleId)
-          || pluginPlan.fixableBareRuleNames.has(ruleId)
+      if (!options._formatOnly) {
+        const pluginPlan = getPluginPlan(cfg)
+        for (const issue of allIssues) {
+          const ruleId = issue.ruleId as string
+          const isFixable = pluginPlan.fixableRuleIds.has(ruleId)
+            || pluginPlan.fixableBareRuleNames.has(ruleId)
 
-        if (isFixable) {
-          if (issue.severity === 'error')
-            fixableErrors++
-          else if (issue.severity === 'warning')
-            fixableWarnings++
+          if (isFixable) {
+            if (issue.severity === 'error')
+              fixableErrors++
+            else if (issue.severity === 'warning')
+              fixableWarnings++
+          }
         }
       }
 

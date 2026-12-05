@@ -5,22 +5,27 @@ import { ENV } from './utils'
 
 /** Below this many files a worker's start-up costs more than it saves. */
 const MIN_FILES_FOR_WORKERS = 32
+const MIN_FILES_FOR_FORMAT_WORKERS = 64
 /** Never start more workers than one per this many files. */
-const FILES_PER_WORKER = 8
+const FILES_PER_WORKER = 16
+const FILES_PER_FORMAT_WORKER = 64
 /** Files handed to a worker at a time; small, so workers finish together. */
-const BATCH_SIZE = 4
+const BATCH_SIZE = 8
+const FORMAT_BATCH_SIZE = 16
 
 /**
  * How many worker threads to lint `fileCount` files with; 0 or 1 means the
  * main thread alone. PICKIER_WORKERS overrides the choice.
  */
-export function workerThreadsFor(fileCount: number): number {
+export function workerThreadsFor(fileCount: number, formatOnly = false): number {
   const configured = ENV.WORKERS
   if (configured !== null)
     return Math.min(configured, fileCount)
-  if (fileCount < MIN_FILES_FOR_WORKERS)
+  const minFiles = formatOnly ? MIN_FILES_FOR_FORMAT_WORKERS : MIN_FILES_FOR_WORKERS
+  if (fileCount < minFiles)
     return 0
-  return Math.min(Math.max(1, availableParallelism() - 1), Math.ceil(fileCount / FILES_PER_WORKER))
+  const filesPerWorker = formatOnly ? FILES_PER_FORMAT_WORKER : FILES_PER_WORKER
+  return Math.min(Math.max(1, availableParallelism() - 1), Math.ceil(fileCount / filesPerWorker))
 }
 
 /**
@@ -113,9 +118,10 @@ export async function lintInWorkers(
 
   if (entry !== null) {
     let next = 0
+    const batchSize = options._formatOnly ? FORMAT_BATCH_SIZE : BATCH_SIZE
     const takeBatch = (): Array<[number, string]> => {
       const batch: Array<[number, string]> = []
-      while (batch.length < BATCH_SIZE && next < files.length) {
+      while (batch.length < batchSize && next < files.length) {
         batch.push([next, files[next]!])
         next++
       }

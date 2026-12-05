@@ -6,7 +6,7 @@
  * the same lintFileForRun, posting each batch's issues back by file index.
  */
 import type { LintIssue, LintOptions, PickierConfig } from './types'
-import { lintFileForRun } from './linter'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { flushLogs } from './logger'
 import { applyRuleOverrides, loadConfigFromPath } from './utils'
 
@@ -14,6 +14,34 @@ declare const self: Worker
 
 let options: LintOptions
 let config: Promise<PickierConfig> | null = null
+let formatFn: ((src: string, cfg: PickierConfig, filePath: string) => string) | null = null
+let lintFn: ((file: string, cfg: PickierConfig, opts: LintOptions) => Promise<LintIssue[]>) | null = null
+
+async function runFormatOnly(file: string, cfg: PickierConfig, opts: LintOptions): Promise<LintIssue[]> {
+  if (!formatFn) {
+    const mod = await import('./format')
+    formatFn = mod.formatCode
+  }
+  const src = readFileSync(file, 'utf8')
+  const fixed = formatFn(src, cfg, file)
+  if (fixed !== src) {
+    if (!opts.dryRun && !opts.diff) {
+      writeFileSync(file, fixed, 'utf8')
+    }
+    else {
+      return [{
+        filePath: file,
+        line: 1,
+        column: 1,
+        ruleId: 'format',
+        message: 'File is not formatted',
+        severity: 'error',
+        help: 'Run pickier format with --write to apply formatting.',
+      }]
+    }
+  }
+  return []
+}
 
 self.onmessage = async (event: MessageEvent) => {
   const message = event.data
@@ -26,9 +54,19 @@ self.onmessage = async (event: MessageEvent) => {
   try {
     const cfg = await config!
     const results: Array<[number, LintIssue[]]> = []
-    for (const [index, file] of message.batch as Array<[number, string]>)
-      results.push([index, await lintFileForRun(file, cfg, options)])
-    // The main thread terminates this worker once the files run out
+    if (options._formatOnly) {
+      for (const [index, file] of message.batch as Array<[number, string]>)
+        results.push([index, await runFormatOnly(file, cfg, options)])
+    }
+    else {
+      if (!lintFn) {
+        const mod = await import('./linter')
+        lintFn = mod.lintFileForRun
+      }
+      for (const [index, file] of message.batch as Array<[number, string]>)
+        results.push([index, await lintFn(file, cfg, options)])
+    }
+    // The main thread parks this worker once the files run out
     await flushLogs()
     postMessage({ type: 'done', results })
   }

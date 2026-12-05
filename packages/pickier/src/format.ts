@@ -871,6 +871,9 @@ function normalizeSpacingLine(line: string, indentLen: number): string {
     }
   }
 
+  if (t === text)
+    return line
+
   return strings.length > 0 ? unmaskStrings(t, strings) : t
 }
 
@@ -2050,32 +2053,35 @@ function formatImportLines(lines: string[]): string[] | null {
   const restClean = restFrom === 0 ? restLines : restLines.slice(restFrom)
 
   // Remove unused only for simple named (no alias). Keep defaults, namespaces, and all type specifiers.
-  const usedCache = new Map<string, boolean>()
-  const used = (name: string): boolean => {
-    let hit = usedCache.get(name)
-    if (hit === undefined) {
-      // An identifier never spans a line break, so each line can be searched alone
-      hit = false
-      for (const l of restLines) {
+  // Scan restLines in a single pass with early exit as soon as all pending identifiers are seen.
+  const pendingNames = new Set<string>()
+  for (const imp of imports) {
+    if (imp.kind !== 'value')
+      continue
+    for (const s of imp.named) {
+      if (!s.alias)
+        pendingNames.add(s.name)
+    }
+  }
+  const usedNames = new Set<string>()
+  if (pendingNames.size > 0) {
+    for (let li = 0; li < restLines.length && pendingNames.size > 0; li++) {
+      const l = restLines[li]
+      if (l.length === 0)
+        continue
+      for (const name of pendingNames) {
         if (hasIdentifierToken(l, name)) {
-          hit = true
-          break
+          usedNames.add(name)
+          pendingNames.delete(name)
         }
       }
-      usedCache.set(name, hit)
     }
-    return hit
   }
   for (const imp of imports) {
     if (imp.kind !== 'value')
       continue
     // keep default and namespace regardless
-    imp.named = imp.named.filter((s) => {
-      // if alias present, keep
-      if (s.alias)
-        return true
-      return used(s.name)
-    })
+    imp.named = imp.named.filter(s => s.alias ? true : usedNames.has(s.name))
     // keep all type specifiers
   }
 
