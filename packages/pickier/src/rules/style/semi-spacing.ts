@@ -1,4 +1,8 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { transformCodeRegions } from '../../lexer'
+
+const SPACE_SEMI_RE = new RegExp('([^ \\t\\r\\n])[ \\t]+' + ';', 'g')
+const SEMI_NON_SPACE_RE = new RegExp(';' + '([^ \\t\\r\\n;)])', 'g')
 
 function isInStringOrComment(line: string, index: number): boolean {
   const before = line.slice(0, index)
@@ -16,6 +20,8 @@ export const semiSpacingRule: RuleModule = {
     recommended: true,
   },
   check(content: string, context: RuleContext): LintIssue[] {
+    if (!content.includes(';'))
+      return []
     const issues: LintIssue[] = []
     const lines = content.split(/\r?\n/)
 
@@ -71,24 +77,14 @@ export const semiSpacingRule: RuleModule = {
     return issues
   },
   fix(content: string): string {
-    const lines = content.split(/\r?\n/)
-    const result: string[] = []
-
-    for (const line of lines) {
-      let fixed = line
-      // Remove space before semicolon
-      const spaceSemiRe = new RegExp(' ' + ';', 'g')
-      fixed = fixed.replace(spaceSemiRe, String.fromCharCode(59))
-      // Add space after semicolon in for-loop headers
-      const semiNonSpaceRe = new RegExp(';' + '(\\S)', 'g')
-      fixed = fixed.replace(semiNonSpaceRe, (m, after) => {
-        if (after === ';' || after === ')')
-          return m
-        return `; ${after}`
-      })
-      result.push(fixed)
-    }
-
-    return result.join('\n')
+    if (!content.includes(';'))
+      return content
+    return transformCodeRegions(content, (slice) => {
+      if (!slice.includes(';'))
+        return slice
+      let fixed = slice.replace(SPACE_SEMI_RE, `$1${String.fromCharCode(59)}`)
+      fixed = fixed.replace(SEMI_NON_SPACE_RE, '; $1')
+      return fixed
+    })
   },
 }

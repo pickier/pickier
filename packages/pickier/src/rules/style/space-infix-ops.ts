@@ -1,8 +1,13 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { transformCodeRegions } from '../../lexer'
 
 // Operators that need spacing - careful not to match inside strings/comments/regex
 // We check for operators without space on either side
 const INFIX_OPS = ['&&', '||', '??', '+=', '-=', '*=', '/=', '%=', '**=', '<<=', '>>=', '>>>=', '&=', '|=', '^=', '??=', '||=', '&&=']
+const INFIX_FIX_RE = new RegExp(
+  `([ \\t]*)(${[...INFIX_OPS].sort((a, b) => b.length - a.length).map(op => op.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})([ \\t]*)`,
+  'g',
+)
 
 function isInStringOrComment(line: string, index: number): boolean {
   const before = line.slice(0, index)
@@ -79,16 +84,17 @@ export const spaceInfixOpsRule: RuleModule = {
     return issues
   },
   fix(content: string): string {
-    let result = content
-    // Sort operators by length (longest first) to avoid partial replacements
-    const sorted = [...INFIX_OPS].sort((a, b) => b.length - a.length)
-    for (const op of sorted) {
-      const escaped = op.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      // Add space before operator if missing
-      result = result.replace(new RegExp(`(\\S)${escaped}`, 'g'), `$1 ${op}`)
-      // Add space after operator if missing
-      result = result.replace(new RegExp(`${escaped}(\\S)`, 'g'), `${op} $1`)
-    }
-    return result
+    return transformCodeRegions(content, slice =>
+      slice.replace(INFIX_FIX_RE, (full, beforeWs: string, op: string, afterWs: string, matchOffset: number) => {
+        const prevCh = matchOffset > 0 ? slice[matchOffset - 1] : ''
+        const nextIdx = matchOffset + full.length
+        const nextCh = nextIdx < slice.length ? slice[nextIdx] : ''
+        const needBefore = beforeWs.length === 0 && prevCh !== '' && prevCh !== '\n' && prevCh !== '\r'
+        const needAfter = afterWs.length === 0 && nextCh !== '' && nextCh !== '\n' && nextCh !== '\r'
+        const lead = needBefore ? ' ' : beforeWs
+        const trail = needAfter ? ' ' : afterWs
+        return `${lead}${op}${trail}`
+      }),
+    )
   },
 }

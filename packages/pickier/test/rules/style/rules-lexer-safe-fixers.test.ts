@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'bun:test'
 import { defaultConfig } from '../../../src/config'
+import { arrayBracketSpacingRule } from '../../../src/rules/style/array-bracket-spacing'
 import { arrowParensRule } from '../../../src/rules/style/arrow-parens'
+import { commaSpacingRule } from '../../../src/rules/style/comma-spacing'
 import { computedPropertySpacingRule } from '../../../src/rules/style/computed-property-spacing'
 import { restSpreadSpacingRule } from '../../../src/rules/style/rest-spread-spacing'
+import { semiSpacingRule } from '../../../src/rules/style/semi-spacing'
+import { spaceInParensRule } from '../../../src/rules/style/space-in-parens'
+import { spaceInfixOpsRule } from '../../../src/rules/style/space-infix-ops'
 import { templateCurlySpacingRule } from '../../../src/rules/style/template-curly-spacing'
 import { wrapIifeRule } from '../../../src/rules/style/wrap-iife'
 
@@ -91,6 +96,107 @@ describe('lexer-safe style fixers (syntax rules)', () => {
       '// = function() { return 1 }()',
       'const doc = \'= function() { return 1 }()\'',
       'const val = (function() { return 1 })()',
+      '',
+    ].join('\n'))
+  })
+})
+
+describe('lexer-safe style fixers (spacing rules)', () => {
+  it('style/comma-spacing preserves CSV strings, comments, and regex quantifiers', () => {
+    const input = [
+      '// a,b,c',
+      'const csv = \'a,b,c\'',
+      'const re = /a{1,3}/',
+      'const arr = [1 ,2,3]',
+      'fn(\'a\',\'b\')',
+      '',
+    ].join('\n')
+    expect(commaSpacingRule.fix!(input, ctx)).toBe([
+      '// a,b,c',
+      'const csv = \'a,b,c\'',
+      'const re = /a{1,3}/',
+      'const arr = [1, 2, 3]',
+      'fn(\'a\', \'b\')',
+      '',
+    ].join('\n'))
+  })
+
+  it('style/semi-spacing preserves strings, HTML entities, and comments', () => {
+    const input = [
+      '// a;b',
+      'const html = \'a&amp;b;c\'',
+      'for (let i = 0 ;i < 10;i++) {}',
+      '',
+    ].join('\n')
+    expect(semiSpacingRule.fix!(input, ctx)).toBe([
+      '// a;b',
+      'const html = \'a&amp;b;c\'',
+      'for (let i = 0; i < 10; i++) {}',
+      '',
+    ].join('\n'))
+  })
+
+  it('style/space-in-parens preserves strings, comments, and multiline parens', () => {
+    const input = [
+      '// fn( a )',
+      'const msg = \'hello ( world )\'',
+      'const res = fn( \'hi\', a )',
+      'const multi = (\n  a\n)',
+      '',
+    ].join('\n')
+    expect(spaceInParensRule.fix!(input, ctx)).toBe([
+      '// fn( a )',
+      'const msg = \'hello ( world )\'',
+      'const res = fn(\'hi\', a)',
+      'const multi = (\n  a\n)',
+      '',
+    ].join('\n'))
+  })
+
+  it('style/array-bracket-spacing preserves strings, comments, regexes, and multiline arrays', () => {
+    const input = [
+      '// [ 1, 2 ]',
+      'const text = \'[ foo ]\'',
+      'const re = /[ a ]/',
+      'const list = [ \'x\', \'y\' ]',
+      'const multi = [\n  1,\n]',
+      '',
+    ].join('\n')
+    expect(arrayBracketSpacingRule.fix!(input, ctx)).toBe([
+      '// [ 1, 2 ]',
+      'const text = \'[ foo ]\'',
+      'const re = /[ a ]/',
+      'const list = [\'x\', \'y\']',
+      'const multi = [\n  1,\n]',
+      '',
+    ].join('\n'))
+  })
+
+  it('style/space-infix-ops preserves strings, URLs, comments, regexes, and compound assignment operators', () => {
+    const input = [
+      '// a&&b &&= c',
+      'const url = \'https://example.com?a=1&&b=2||c=3\'',
+      'const re = /a*=b/',
+      'let x = a&&b||c??d',
+      'x&&=1',
+      'x||=2',
+      'x??=3',
+      'x**=4',
+      'x>>>=1',
+      'const kept = y &&= z',
+      '',
+    ].join('\n')
+    expect(spaceInfixOpsRule.fix!(input, ctx)).toBe([
+      '// a&&b &&= c',
+      'const url = \'https://example.com?a=1&&b=2||c=3\'',
+      'const re = /a*=b/',
+      'let x = a && b || c ?? d',
+      'x &&= 1',
+      'x ||= 2',
+      'x ??= 3',
+      'x **= 4',
+      'x >>>= 1',
+      'const kept = y &&= z',
       '',
     ].join('\n'))
   })

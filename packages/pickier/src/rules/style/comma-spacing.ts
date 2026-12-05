@@ -1,4 +1,5 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { transformCodeRegions } from '../../lexer'
 
 function isInStringOrComment(line: string, index: number): boolean {
   const before = line.slice(0, index)
@@ -16,6 +17,8 @@ export const commaSpacingRule: RuleModule = {
     recommended: true,
   },
   check(content: string, context: RuleContext): LintIssue[] {
+    if (!content.includes(','))
+      return []
     const issues: LintIssue[] = []
     const lines = content.split(/\r?\n/)
 
@@ -66,18 +69,16 @@ export const commaSpacingRule: RuleModule = {
     return issues
   },
   fix(content: string): string {
-    const lines = content.split(/\r?\n/)
-    const result: string[] = []
-
-    for (const line of lines) {
-      let fixed = line
-      // Remove space before comma
-      fixed = fixed.replace(/ ,/g, ',')
-      // Add space after comma if missing (but not at end of line)
-      fixed = fixed.replace(/,(\S)/g, ', $1')
-      result.push(fixed)
-    }
-
-    return result.join('\n')
+    if (!content.includes(','))
+      return content
+    return transformCodeRegions(content, (slice) => {
+      if (!slice.includes(','))
+        return slice
+      // Remove space before comma (preserving indentation on comma-first lines)
+      let fixed = slice.replace(/([^ \t\r\n])[ \t]+,/g, '$1,')
+      // Add space after comma when followed by non-whitespace on the same line
+      fixed = fixed.replace(/,([^ \t\r\n])/g, ', $1')
+      return fixed
+    })
   },
 }

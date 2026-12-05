@@ -1,4 +1,5 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { transformCodeRegions } from '../../lexer'
 
 function isInStringOrComment(line: string, index: number): boolean {
   const before = line.slice(0, index)
@@ -16,6 +17,8 @@ export const spaceInParensRule: RuleModule = {
     recommended: true,
   },
   check(content: string, context: RuleContext): LintIssue[] {
+    if (!content.includes('(') && !content.includes(')'))
+      return []
     const issues: LintIssue[] = []
     const lines = content.split(/\r?\n/)
 
@@ -73,18 +76,15 @@ export const spaceInParensRule: RuleModule = {
     return issues
   },
   fix(content: string): string {
-    const lines = content.split(/\r?\n/)
-    const result: string[] = []
-
-    for (const line of lines) {
-      let fixed = line
-      // Remove space after (
-      fixed = fixed.replace(/\(\s+(\S)/g, '($1')
-      // Remove space before )
-      fixed = fixed.replace(/(\S)\s+\)/g, '$1)')
-      result.push(fixed)
-    }
-
-    return result.join('\n')
+    if (!content.includes('(') && !content.includes(')'))
+      return content
+    return transformCodeRegions(content, (slice) => {
+      if (!slice.includes('(') && !slice.includes(')'))
+        return slice
+      // Remove horizontal spaces after ( and before ) without collapsing multiline parens
+      let fixed = slice.replace(/\([ \t]+([^ \t\r\n)])/g, '($1')
+      fixed = fixed.replace(/([^ \t\r\n(])[ \t]+\)/g, '$1)')
+      return fixed
+    })
   },
 }
