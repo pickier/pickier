@@ -1,4 +1,5 @@
 import type { LintIssue, RuleModule } from '../../types'
+import { getCodeBlockLines } from './_fence-tracking'
 
 /**
  * MD030 - Spaces after list markers
@@ -15,7 +16,13 @@ export const listMarkerSpaceRule: RuleModule = {
     const ulSingle = options.ul_single || 1
     const olSingle = options.ol_single || 1
 
+    // A `*` or `1.` at the start of a line inside a code block is code (a
+    // JSDoc comment, a shell prompt), not a list marker.
+    const inCode = getCodeBlockLines(lines)
+
     for (let i = 0; i < lines.length; i++) {
+      if (inCode.has(i))
+        continue
       const line = lines[i]
 
       // Check for unordered list item
@@ -61,7 +68,10 @@ export const listMarkerSpaceRule: RuleModule = {
     const olSingle = options.ol_single || 1
 
     const lines = text.split(/\r?\n/)
-    const fixedLines = lines.map((line) => {
+    const inCode = getCodeBlockLines(lines)
+    const fixedLines = lines.map((line, i) => {
+      if (inCode.has(i))
+        return line
       // Fix unordered list marker spacing
       line = line.replace(/^(\s*)([*\-+])\s+/, (_match, indent, marker) => {
         return `${indent}${marker}${' '.repeat(ulSingle)}`
