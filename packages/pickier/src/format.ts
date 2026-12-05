@@ -417,6 +417,7 @@ function formatStx(content: string, cfg: PickierConfig, filePath: string): strin
 
   // 2) Apply STX template formatting passes in canonical order
   const baseCtx: RuleContext = { filePath, config: cfg }
+  // eslint-disable-next-line pickier/no-unused-vars
   const steps: Array<[string, (src: string, ctx: RuleContext) => string]> = [
     ['stx/padding-line-between-blocks', paddingLineBetweenBlocksRule.fix!],
     ['stx/element-newline', elementNewlineRule.fix!],
