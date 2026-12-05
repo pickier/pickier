@@ -1,11 +1,31 @@
-import type { PickierConfig } from './types'
+import type { PickierConfig, RuleContext } from './types'
 import { maskNonCode } from './lexer'
 import { ShellContinuation } from './rules/shell/_continuation'
 import { shellSourceLines } from './rules/shell/_shared'
+import { applyTextEdits, parseStx } from './rules/stx/_parser'
+import {
+  attributeQuotesRule,
+  firstAttributeLinebreakRule,
+  htmlClosingBracketNewlineRule,
+  htmlClosingBracketSpacingRule,
+  noMultiSpacesRule,
+  noSpacesAroundEqualSignsInAttributeRule,
+} from './rules/stx/attribute-formatting'
+import { maxAttributesPerLineRule } from './rules/stx/max-attributes-per-line'
+import { extractJsScriptBlocks } from './rules/stx/script-blocks'
+import {
+  elementNewlineRule,
+  htmlCommentContentSpacingRule,
+  htmlIndentRule,
+  htmlSelfClosingRule,
+  mustacheInterpolationSpacingRule,
+  paddingLineBetweenBlocksRule,
+} from './rules/stx/template-formatting'
 
-const CODE_EXTS = new Set(['.ts', '.js'])
+const CODE_EXTS = new Set(['.ts', '.js', '.mts', '.mjs', '.cts', '.cjs'])
 const JSON_EXTS = new Set(['.json', '.jsonc'])
 const YAML_EXTS = new Set(['.yaml', '.yml'])
+const STX_EXTS = new Set(['.stx'])
 const SHELL_EXTS = new Set(['.sh', '.bash', '.zsh', '.ksh', '.dash'])
 const MARKDOWN_EXTS = new Set(['.md', '.mdx', '.markdown'])
 const SHELL_SHEBANG_RE = /^#!\s*(?:\/usr\/bin\/env\s+)?(?:ba|z|k|da)?sh\b/
@@ -139,6 +159,103 @@ function isYamlFileExt(filePath: string): boolean {
 
 function isMarkdownFileExt(filePath: string): boolean {
   return MARKDOWN_EXTS.has(getFileExt(filePath))
+}
+
+function isStxFileExt(filePath: string): boolean {
+  return STX_EXTS.has(getFileExt(filePath).toLowerCase())
+}
+
+function isStxRuleDisabled(cfg: PickierConfig, ruleId: string): boolean {
+  const bare = ruleId.includes('/') ? ruleId.slice(ruleId.indexOf('/') + 1) : ruleId
+  const pr = cfg.pluginRules as unknown as Record<string, unknown> | undefined
+  const r = cfg.rules as unknown as Record<string, unknown> | undefined
+  const check = (val: unknown): boolean => val === 'off' || (Array.isArray(val) && val[0] === 'off')
+  return check(r?.[ruleId]) || check(r?.[bare]) || check(pr?.[ruleId]) || check(pr?.[bare])
+}
+
+function getStxRuleOptions(cfg: PickierConfig, ruleId: string): unknown {
+  const pr = cfg.pluginRules as unknown as Record<string, unknown> | undefined
+  const r = cfg.rules as unknown as Record<string, unknown> | undefined
+  const val = r?.[ruleId] ?? pr?.[ruleId]
+  return Array.isArray(val) ? val[1] : undefined
+}
+
+const STX_NAMED_IMPORT_RE = /^([ \t]*import\s+(?:type\s+)?\{)([^}]+)(\}\s+from\s+['"][^'"]+['"][ \t]*;?)$/
+
+function sortStxScriptNamedImports(lines: string[]): string[] {
+  return lines.map((line) => {
+    const m = STX_NAMED_IMPORT_RE.exec(line)
+    if (!m)
+      return line
+    const items = m[2]!.split(',').map(s => s.trim()).filter(Boolean)
+    if (items.length <= 1)
+      return line
+    const sorted = [...items].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()))
+    return `${m[1]} ${sorted.join(', ')} ${m[3]}`
+  })
+}
+
+/**
+ * Format an `.stx` single-file component:
+ * 1. Format inline JS/TS `<script>` blocks (sort named imports without
+ *    dropping template-referenced symbols, normalize quotes/semicolons/spacing).
+ * 2. Format STX template markup (block spacing, element newlines, attribute
+ *    normalization, max-attributes-per-line, closing bracket alignment,
+ *    self-closing components, mustache/comment spacing, and HTML indentation).
+ */
+function formatStx(content: string, cfg: PickierConfig, filePath: string): string {
+  let out = content
+
+  // 1) Format inline JS/TS <script> blocks (never drop template-used imports!)
+  const parsed = parseStx(out)
+  const scripts = extractJsScriptBlocks(parsed)
+  if (scripts.length > 0) {
+    const edits: Array<{ start: number, end: number, replacement: string }> = []
+    for (const block of scripts) {
+      const leadingNlMatch = block.body.match(/^(\n+)/)
+      const trailingWsMatch = block.body.match(/(\n[ \t]*)$/)
+      const trimmedBody = block.body.replace(/^\n+/, '').replace(/\n[ \t]*$/, '')
+      if (!trimmedBody.trim())
+        continue
+      const rawScriptLines = trimmedBody.split('\n').map(l => cfg.format.trimTrailingWhitespace ? l.replace(RE_TRAILING_WS, '') : l)
+      const sortedLines = sortStxScriptNamedImports(rawScriptLines)
+      const formattedBody = processCodeLinesFused(sortedLines, cfg).join('\n')
+      const leading = leadingNlMatch ? '\n' : ''
+      const trailing = trailingWsMatch ? trailingWsMatch[1] : ''
+      const replacement = `${leading}${formattedBody}${trailing}`
+      if (replacement !== block.body) {
+        edits.push({ start: block.bodyStart, end: block.bodyEnd, replacement })
+      }
+    }
+    out = applyTextEdits(out, edits)
+  }
+
+  // 2) Apply STX template formatting passes in canonical order
+  const baseCtx: RuleContext = { filePath, config: cfg }
+  const steps: Array<[string, (src: string, ctx: RuleContext) => string]> = [
+    ['stx/padding-line-between-blocks', paddingLineBetweenBlocksRule.fix!],
+    ['stx/element-newline', elementNewlineRule.fix!],
+    ['stx/no-spaces-around-equal-signs-in-attribute', noSpacesAroundEqualSignsInAttributeRule.fix!],
+    ['stx/no-multi-spaces', noMultiSpacesRule.fix!],
+    ['stx/attribute-quotes', attributeQuotesRule.fix!],
+    ['stx/html-self-closing', htmlSelfClosingRule.fix!],
+    ['stx/max-attributes-per-line', maxAttributesPerLineRule.fix!],
+    ['stx/first-attribute-linebreak', firstAttributeLinebreakRule.fix!],
+    ['stx/html-closing-bracket-newline', htmlClosingBracketNewlineRule.fix!],
+    ['stx/html-closing-bracket-spacing', htmlClosingBracketSpacingRule.fix!],
+    ['stx/mustache-interpolation-spacing', mustacheInterpolationSpacingRule.fix!],
+    ['stx/html-comment-content-spacing', htmlCommentContentSpacingRule.fix!],
+    ['stx/html-indent', htmlIndentRule.fix!],
+  ]
+
+  for (const [ruleId, fixer] of steps) {
+    if (isStxRuleDisabled(cfg, ruleId))
+      continue
+    const options = getStxRuleOptions(cfg, ruleId)
+    out = fixer(out, { ...baseCtx, options })
+  }
+
+  return out
 }
 
 function isShellFileExt(filePath: string): boolean {
@@ -1227,6 +1344,10 @@ export function formatCode(src: string, cfg: PickierConfig, filePath: string): s
   // Shell formatting: indentation normalization
   if (isShellFile(filePath, joined)) {
     joined = processShellLinesFused(joined, cfg)
+  }
+  // STX single-file component formatting (embedded scripts + component markup)
+  else if (isStxFileExt(filePath)) {
+    joined = formatStx(joined, cfg, filePath)
   }
   // FUSED: quotes + indentation + spacing + semicolons in ONE split/join pass
   else if (isCodeFileExt(filePath)) {

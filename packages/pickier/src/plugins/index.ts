@@ -11,6 +11,7 @@ import { qualityPlugin } from './quality'
 import { regexpPlugin } from './regexp'
 import { shellPlugin } from './shell'
 import { spellPlugin } from './spell'
+import { stxPlugin } from './stx'
 import { stylePlugin } from './style'
 import { tsPlugin } from './ts'
 import { unusedImportsPlugin } from './unused-imports'
@@ -26,6 +27,7 @@ export function getAllPlugins(): PickierPlugin[] {
     tsPlugin, // ts/ prefix for TypeScript rules
     markdownPlugin, // markdown/ prefix for markdown rules
     shellPlugin, // shell/ prefix for shell script rules
+    stxPlugin, // stx/ prefix for STX template & component rules
     spellPlugin, // spell/ prefix for spell-check rules (requires ts-spell-check)
     nodePlugin, // node/ prefix for Node.js-specific rules
     lockfilePlugin, // lockfile/ prefix for lockfile security rules

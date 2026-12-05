@@ -7,7 +7,7 @@
  * Markdown, shell or package.json rules. Kept in step with the plugins by
  * test/plugin/lazy-plugins.test.ts.
  */
-export const LAZY_PLUGIN_RULES: Record<'markdown' | 'shell' | 'spell' | 'lockfile' | 'publint', Record<string, boolean>> = {
+export const LAZY_PLUGIN_RULES: Record<'markdown' | 'shell' | 'stx' | 'spell' | 'lockfile' | 'publint', Record<string, boolean>> = {
   markdown: {
     'heading-increment': true,
     'heading-style': true,
@@ -85,6 +85,32 @@ export const LAZY_PLUGIN_RULES: Record<'markdown' | 'shell' | 'spell' | 'lockfil
     'consistent-case-terminators': false,
     'no-broken-redirect': false,
     'heredoc-indent': false,
+  },
+  stx: {
+    'padding-line-between-blocks': true,
+    'element-newline': true,
+    'no-spaces-around-equal-signs-in-attribute': true,
+    'no-multi-spaces': true,
+    'attribute-quotes': true,
+    'attributes-order': true,
+    'max-attributes-per-line': true,
+    'first-attribute-linebreak': true,
+    'html-closing-bracket-newline': true,
+    'html-closing-bracket-spacing': true,
+    'html-self-closing': true,
+    'mustache-interpolation-spacing': true,
+    'html-comment-content-spacing': true,
+    'html-indent': true,
+    'require-for-key': false,
+    'no-duplicate-attributes': false,
+    'no-use-if-with-for': false,
+    'no-empty-block': false,
+    'component-name-casing': false,
+    'no-lone-template': false,
+    'no-textarea-mustache': false,
+    'script-prefer-const': true,
+    'script-imports': false,
+    'no-unused-script-imports': true,
   },
   spell: {
     'check': false,

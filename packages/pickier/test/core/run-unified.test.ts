@@ -166,7 +166,7 @@ describe('runUnified mode routing', () => {
 
     it('applies fixes with --fix', async () => {
       const file = join(dir, 'test.ts')
-      writeFileSync(file, 'debugger\nconst x = 1\n', 'utf8')
+      writeFileSync(file, 'debugger\nexport const x = 1\n', 'utf8')
 
       const { runUnified } = await import('../../src/run')
       const code = await runUnified([file], { mode: 'lint', fix: true })

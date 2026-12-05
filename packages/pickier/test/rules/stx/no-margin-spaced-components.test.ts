@@ -452,7 +452,13 @@ describe('no-margin-spaced-components - rule', () => {
   })
 
   test('--fix leaves the template as written', async () => {
-    const { dir, cfgPath } = project({ 'a.stx': src }, { pluginRules: { 'pickier/sort-tailwind-classes': 'off' } })
+    const { dir, cfgPath } = project({ 'a.stx': src }, {
+      pluginRules: {
+        'pickier/sort-tailwind-classes': 'off',
+        'stx/element-newline': 'off',
+        'stx/html-indent': 'off',
+      },
+    })
     await runLint([dir], { config: cfgPath, fix: true, reporter: 'json' })
     expect(readFileSync(join(dir, 'a.stx'), 'utf8')).toBe(src)
   })

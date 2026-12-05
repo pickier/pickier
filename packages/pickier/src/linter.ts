@@ -392,11 +392,39 @@ export async function runLintProgrammatic(
     if (options.fix) {
       const fixed = fixText(src, cfg, file)
 
-      // If content changed, re-scan the fixed version
+      // If content changed, re-scan the fixed version (both built-ins and plugins)
       if (fixed !== src) {
         const newSuppress = parseDisableDirectives(fixed)
         const newCommentLines = getCommentLines(fixed)
         issues = scanContentOptimized(file, fixed, cfg, newSuppress, newCommentLines)
+        try {
+          const pluginIssues = await applyPlugins(file, fixed, cfg)
+          for (const i of pluginIssues) {
+            if (signal?.aborted)
+              throw new Error('AbortError')
+            if (isSuppressed(i.ruleId as string, i.line, newSuppress))
+              continue
+            if (newCommentLines.has(i.line) && shouldSkipCommentOnlyPluginIssue(i.ruleId as string))
+              continue
+            issues.push({
+              filePath: i.filePath,
+              line: i.line,
+              column: i.column,
+              ruleId: i.ruleId,
+              message: i.message,
+              severity: i.severity,
+              ...(i.help && { help: i.help }),
+            })
+          }
+        }
+        catch {}
+        const seen = new Set<string>()
+        issues = issues.filter((i) => {
+          const key = `${i.line}:${i.column}:${i.ruleId}`
+          if (seen.has(key)) return false
+          seen.add(key)
+          return true
+        })
 
         // Write file only if not dry-run
         if (!options.dryRun) {
@@ -536,6 +564,60 @@ function parseDisableDirectives(content: string): DisableDirectives {
           currentlyDisabled.add(item)
         }
         rangeDisable.set(lineNo, set)
+      }
+      continue
+    }
+
+    // Match HTML comment disable-next-line directives (<!-- eslint-disable-next-line --> or <!-- pickier-disable-next-line -->)
+    const htmlNextLineMatch = t.match(/^<!--\s*(?:eslint|pickier)-disable-next-line(?:\s+([^\s-][^\n]*?))?\s*-->$/)
+    if (htmlNextLineMatch) {
+      const ruleText = htmlNextLineMatch[1]?.replace(/\s+--\s.*$/, '')
+      const list = ruleText ? ruleText.split(',').map(s => s.trim()).filter(Boolean) : ['*']
+      if (list.length > 0) {
+        const target = lineNo + 1
+        const set = nextLine.get(target) || new Set<string>()
+        for (const item of list) set.add(item)
+        nextLine.set(target, set)
+      }
+      continue
+    }
+
+    // Match HTML comment range disable directives (<!-- eslint-disable --> or <!-- pickier-disable -->)
+    const htmlDisableMatch = t.match(/^<!--\s*(?:eslint|pickier)-disable(?:\s+([^\s-][^\n]*?))?\s*-->$/)
+    if (htmlDisableMatch) {
+      const ruleList = htmlDisableMatch[1]?.trim().replace(/\s+--\s.*$/, '')
+      if (!ruleList || ruleList === '') {
+        rangeDisable.set(lineNo, new Set(['*']))
+        currentlyDisabled.add('*')
+      }
+      else {
+        const list = ruleList.split(',').map(s => s.trim()).filter(Boolean)
+        const set = rangeDisable.get(lineNo) || new Set<string>()
+        for (const item of list) {
+          set.add(item)
+          currentlyDisabled.add(item)
+        }
+        rangeDisable.set(lineNo, set)
+      }
+      continue
+    }
+
+    // Match HTML comment range enable directives (<!-- eslint-enable --> or <!-- pickier-enable -->)
+    const htmlEnableMatch = t.match(/^<!--\s*(?:eslint|pickier)-enable(?:\s+([^\s-][^\n]*?))?\s*-->$/)
+    if (htmlEnableMatch) {
+      const ruleList = htmlEnableMatch[1]?.trim()
+      if (!ruleList || ruleList === '') {
+        rangeEnable.set(lineNo, new Set(['*']))
+        currentlyDisabled.clear()
+      }
+      else {
+        const list = ruleList.split(',').map(s => s.trim()).filter(Boolean)
+        const set = rangeEnable.get(lineNo) || new Set<string>()
+        for (const item of list) {
+          set.add(item)
+          currentlyDisabled.delete(item)
+        }
+        rangeEnable.set(lineNo, set)
       }
       continue
     }
@@ -837,11 +919,16 @@ function getPluginPlan(cfg: PickierConfig): PluginPlan {
       if (!setting.enabled)
         continue
 
-      // Compatibility aliases can point multiple plugin prefixes at the same
-      // implementation. Execute the first enabled bare rule once per file.
-      if (executedRules.has(ruleName))
+      // Compatibility aliases (eslint/, general/, quality/, pickier/, etc.) can
+      // point multiple plugin prefixes at the same implementation. Deduplicate
+      // bare rule names within the code-plugin group, while keeping file-type
+      // plugins (markdown, shell, stx, publint, lockfile) independent so e.g.
+      // `stx/no-multi-spaces` is never shadowed by `style/no-multi-spaces`.
+      const isFileScopedPlugin = plugin.name === 'markdown' || plugin.name === 'shell' || plugin.name === 'stx' || plugin.name === 'publint' || plugin.name === 'lockfile'
+      const dedupKey = isFileScopedPlugin ? `${plugin.name}/${ruleName}` : ruleName
+      if (executedRules.has(dedupKey))
         continue
-      executedRules.add(ruleName)
+      executedRules.add(dedupKey)
 
       const rule = plugin.rules[ruleName]!
       const planned: PlannedRule = {
@@ -895,6 +982,8 @@ function shouldRunPlannedRule(rule: PlannedRule, filePath: string, content: stri
       return filePath.endsWith('.md')
     case 'shell':
       return isShellPath(filePath, content)
+    case 'stx':
+      return /\.stx$/i.test(filePath)
     case 'publint':
       return /(?:^|[/\\])package\.json$/.test(filePath)
     case 'lockfile':
@@ -2383,11 +2472,37 @@ export async function lintFileForRun(file: string, cfg: PickierConfig, options: 
   if (options.fix) {
     const fixed = fixText(src, cfg, file)
 
-    // If content changed, re-scan the fixed version
+    // If content changed, re-scan the fixed version (both built-ins and plugins)
     if (fixed !== src) {
       const newSuppress = parseDisableDirectives(fixed)
-      const newCommentLines = getCommentLines(fixed)
+      const newCommentLines = isCodeFileForComments ? getCommentLines(fixed) : new Set<number>()
       issues = scanContentOptimized(file, fixed, cfg, newSuppress, newCommentLines)
+      try {
+        const pluginIssues = await applyPlugins(file, fixed, cfg)
+        for (const i of pluginIssues) {
+          if (isSuppressed(i.ruleId as string, i.line, newSuppress))
+            continue
+          if (newCommentLines.has(i.line) && shouldSkipCommentOnlyPluginIssue(i.ruleId as string))
+            continue
+          issues.push({
+            filePath: i.filePath,
+            line: i.line,
+            column: i.column,
+            ruleId: i.ruleId,
+            message: i.message,
+            severity: i.severity,
+            ...(i.help && { help: i.help }),
+          })
+        }
+      }
+      catch {}
+      const seen = new Set<string>()
+      issues = issues.filter((i) => {
+        const key = `${i.line}:${i.column}:${i.ruleId}`
+        if (seen.has(key)) return false
+        seen.add(key)
+        return true
+      })
 
       // Write file only if not dry-run
       if (!options.dryRun) {

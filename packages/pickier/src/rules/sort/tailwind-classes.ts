@@ -167,12 +167,14 @@ function sortClasses(classes: string[]): string[] {
 // Attribute value extraction helpers
 // ---------------------------------------------------------------------------
 
-// Matches: class="...", className="...", :class="..."
-// Also: class='...', className='...'
-const ATTR_RE = /\b(?:class|className|:class)\s*=\s*(?:"([^"]*?)"|'([^']*?)')/g
+// Matches: class="...", className="...", :class="...", x-class="...", x-bind:class="..."
+// Word-starting attribute names use `\b` (so `'class="..."'` inside JS strings
+// still matches), while colon-prefixed `:class` uses a non-word boundary since
+// `:` is not a word character and `\b:class` never matched `<div :class="...">`.
+const ATTR_RE = /(?:\b(?:class|className|x-class|x-bind:class)|(?:^|[\s<'"`]):class)\s*=\s*(?:"([^"]*?)"|'([^']*?)')/g
 
 // Matches template literal class strings: class={`...`}, className={`...`}
-const ATTR_TMPL_RE = /\b(?:class|className|:class)\s*=\s*\{`([^`]*?)`\}/g
+const ATTR_TMPL_RE = /(?:\b(?:class|className)|(?:^|[\s<'"`]):class)\s*=\s*\{`([^`]*?)`\}/g
 
 // Matches utility function calls: clsx("..."), cn("..."), tw("..."), cva("..."), tv("...")
 const UTIL_FN_RE = /\b(?:clsx|cn|tw|cva|tv)\s*\(\s*(?:"([^"]*?)"|'([^']*?)')/g
@@ -215,12 +217,27 @@ function looksLikeJsExpression(value: string): boolean {
   return false
 }
 
-function extractClassValues(content: string): ClassMatch[] {
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function extractClassValues(content: string, extraAttrs?: string[], extraCallees?: string[]): ClassMatch[] {
   const matches: ClassMatch[] = []
-  if (!content.includes('class') && !content.includes('clsx') && !content.includes('cn(') && !content.includes('tw(') && !content.includes('cva(') && !content.includes('tv('))
+  const hasCustom = (extraAttrs && extraAttrs.length > 0) || (extraCallees && extraCallees.length > 0)
+  if (!hasCustom && !content.includes('class') && !content.includes('clsx') && !content.includes('cn(') && !content.includes('tw(') && !content.includes('cva(') && !content.includes('tv('))
     return matches
 
-  for (const re of [ATTR_RE, ATTR_TMPL_RE, UTIL_FN_RE]) {
+  const regexes: RegExp[] = [ATTR_RE, ATTR_TMPL_RE, UTIL_FN_RE]
+  if (extraAttrs && extraAttrs.length > 0) {
+    const alt = extraAttrs.map(escapeRegex).join('|')
+    regexes.push(new RegExp(`(?:^|[\\s<])(?::|x-bind:)?(?:${alt})\\s*=\\s*(?:"([^"]*?)"|'([^']*?)')`, 'g'))
+  }
+  if (extraCallees && extraCallees.length > 0) {
+    const alt = extraCallees.map(escapeRegex).join('|')
+    regexes.push(new RegExp(`\\b(?:${alt})\\s*\\(\\s*(?:"([^"]*?)"|'([^']*?)')`, 'g'))
+  }
+
+  for (const re of regexes) {
     re.lastIndex = 0
     let m: RegExpExecArray | null
     while ((m = re.exec(content)) !== null) {
@@ -238,9 +255,14 @@ function extractClassValues(content: string): ClassMatch[] {
     }
   }
 
-  // Sort by position so we process them in order
+  // Sort and deduplicate by start offset
   matches.sort((a, b) => a.start - b.start)
-  return matches
+  const deduped: ClassMatch[] = []
+  for (const m of matches) {
+    if (deduped.length === 0 || deduped[deduped.length - 1]!.start !== m.start)
+      deduped.push(m)
+  }
+  return deduped
 }
 
 function parseClasses(value: string): string[] {
@@ -292,7 +314,7 @@ export const sortTailwindClassesRule: RuleModule = {
 
   check: (content, ctx) => {
     const issues: ReturnType<RuleModule['check']> = []
-    const matches = extractClassValues(content)
+    const matches = extractClassValues(content, ctx.config?.tailwind?.attributes, ctx.config?.tailwind?.callees)
 
     for (const { value, start } of matches) {
       const classes = parseClasses(value)
@@ -320,8 +342,8 @@ export const sortTailwindClassesRule: RuleModule = {
     return issues
   },
 
-  fix: (content) => {
-    const matches = extractClassValues(content)
+  fix: (content, ctx) => {
+    const matches = extractClassValues(content, ctx.config?.tailwind?.attributes, ctx.config?.tailwind?.callees)
     if (matches.length === 0)
       return content
 

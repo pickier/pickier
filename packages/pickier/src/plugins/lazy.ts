@@ -22,6 +22,7 @@ type LazyName = keyof typeof LAZY_PLUGIN_RULES
 const loaders: Record<LazyName, () => PickierPlugin> = {
   markdown: () => require('./markdown').markdownPlugin,
   shell: () => require('./shell').shellPlugin,
+  stx: () => require('./stx').stxPlugin,
   spell: () => require('./spell').spellPlugin,
   lockfile: () => require('./lockfile').lockfilePlugin,
   publint: () => require('./publint').publintPlugin,
@@ -82,6 +83,7 @@ export function getLazyPlugins(): PickierPlugin[] {
     tsPlugin,
     lazyPlugin('markdown'),
     lazyPlugin('shell'),
+    lazyPlugin('stx'),
     lazyPlugin('spell'),
     nodePlugin,
     lazyPlugin('lockfile'),

@@ -26,7 +26,7 @@ describe('runLint', () => {
   it('fix removes debugger when --fix', async () => {
     const dir = tmp()
     const file = join(dir, 'a.ts')
-    writeFileSync(file, 'debugger\nlet x=1\n', 'utf8')
+    writeFileSync(file, 'debugger\nexport let x=1\n', 'utf8')
     const code = await runLint([dir], { fix: true })
     expect(code).toBe(0)
     const out = readFileSync(file, 'utf8')
@@ -87,7 +87,7 @@ describe('runLint', () => {
   it('dry-run simulates fix without writing', async () => {
     const dir = tmp()
     const file = join(dir, 'a.ts')
-    const src = 'debugger\nlet x=1\n'
+    const src = 'debugger\nexport let x=1\n'
     writeFileSync(file, src, 'utf8')
     const code = await runLint([dir], { fix: true, dryRun: true })
     expect(code).toBe(0)

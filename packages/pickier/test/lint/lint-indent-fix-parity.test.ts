@@ -26,8 +26,8 @@ async function reportedRuleIds(dir: string, ext?: string): Promise<string[]> {
 }
 
 describe('indent check/--fix parity (#1372)', () => {
-  it('templates (stx/html/htm/vue): not reported and not rewritten', async () => {
-    for (const ext of ['stx', 'html', 'htm', 'vue']) {
+  it('templates (html/htm/vue): not reported and not rewritten', async () => {
+    for (const ext of ['html', 'htm', 'vue']) {
       const dir = tmp()
       const file = join(dir, `a.${ext}`)
       writeFileSync(file, TEMPLATE_SRC, 'utf8')
@@ -37,6 +37,23 @@ describe('indent check/--fix parity (#1372)', () => {
       await runLint([dir], { fix: true, ext })
       expect(readFileSync(file, 'utf8')).toBe(TEMPLATE_SRC)
     }
+  })
+
+  it('stx: built-in indent stays out of the way of stx/html-indent', async () => {
+    const dir = tmp()
+    const file = join(dir, 'a.stx')
+    writeFileSync(file, TEMPLATE_SRC, 'utf8')
+
+    // The stx plugin owns STX template indentation — the built-in rule must not
+    // double-report the same line.
+    const ids = await reportedRuleIds(dir, 'stx')
+    expect(ids).not.toContain('indent')
+    expect(ids).toContain('stx/html-indent')
+
+    // --fix still normalizes, via the stx plugin's own fixer — so the rewrite
+    // is announced by the stx/html-indent diagnostic above.
+    await runLint([dir], { fix: true, ext: 'stx' })
+    expect(readFileSync(file, 'utf8')).toBe('<div>\n  <span>hi</span>\n</div>\n')
   })
 
   it('yaml/yml: not reported and not rewritten (indentation is semantic)', async () => {

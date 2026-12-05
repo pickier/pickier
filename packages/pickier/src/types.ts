@@ -24,7 +24,7 @@ export interface LintIssue {
   help?: string
 }
 
-export type Extension = 'ts' | 'js' | 'html' | 'css' | 'json' | 'jsonc' | 'md' | 'yaml' | 'yml' | 'stx' | 'lock' | 'sh' | 'bash' | 'zsh'
+export type Extension = 'ts' | 'js' | 'mts' | 'mjs' | 'cts' | 'cjs' | 'html' | 'css' | 'json' | 'jsonc' | 'md' | 'yaml' | 'yml' | 'stx' | 'lock' | 'sh' | 'bash' | 'zsh'
 
 export interface PickierLintConfig {
   extensions: Extension[]
@@ -54,6 +54,8 @@ export interface PickierFormatConfig {
   quotes: 'single' | 'double'
   // when true, remove stylistic semicolons at end of statements (for/for-in headers unaffected)
   semi: boolean
+  // maximum number of attributes per line on STX/HTML elements & components (default: 1)
+  maxAttributesPerLine?: number
 }
 
 export interface PickierTailwindConfig {

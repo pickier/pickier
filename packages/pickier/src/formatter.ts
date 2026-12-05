@@ -5,7 +5,7 @@ import type { LazyLogger } from './logger'
 import { formatCode } from './format'
 import { createLazyLogger } from './logger'
 import { getLazyPlugins } from './plugins/lazy'
-import { colors, createIgnoreMatcher, ENV, expandPatterns, glob, isRuleOff, loadConfigFromPath, MAX_FIXER_PASSES, UNIVERSAL_IGNORES, withAlwaysIgnores } from './utils'
+import { colors, createIgnoreMatcher, ENV, expandPatterns, getRuleSetting, glob, isRuleOff, loadConfigFromPath, MAX_FIXER_PASSES, UNIVERSAL_IGNORES, withAlwaysIgnores } from './utils'
 
 // Loads @stacksjs/clarity on first use; see logger.ts
 const _logger = createLazyLogger('pickier')
@@ -58,7 +58,8 @@ export function applyPluginFixes(filePath: string, content: string, cfg: Pickier
         const rule = plugin.rules[ruleName]!
         if (!rule.fix)
           continue
-        const fixed = rule.fix(current, { filePath, config: cfg })
+        const setting = getRuleSetting(cfg.pluginRules || {}, `${plugin.name}/${ruleName}`)
+        const fixed = rule.fix(current, { filePath, config: cfg, options: setting.options })
         if (fixed !== current) {
           current = fixed
           changed = true
