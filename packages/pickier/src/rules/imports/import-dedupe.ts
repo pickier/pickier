@@ -28,4 +28,37 @@ export const importDedupeRule: RuleModule = {
 
     return issues
   },
+
+  fix: (text) => {
+    const lines = text.split('\n')
+    let changed = false
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!
+      if (!line.includes('import'))
+        continue
+      const m = line.match(/^([ \t]*import(?:\s+type)?\s*\{)([^}]*)(\}\s*from\s*['"][^'"]+['"].*)$/)
+      if (!m)
+        continue
+      const items = m[2]!.split(',').map(s => s.trim()).filter(Boolean)
+      if (items.length <= 1)
+        continue
+      const seen = new Set<string>()
+      const deduped: string[] = []
+      for (const item of items) {
+        const key = item.replace(/^type\s+/, '').split(/\s+as\s+/i)[0]!.trim()
+        if (seen.has(key)) {
+          changed = true
+          continue
+        }
+        seen.add(key)
+        deduped.push(item)
+      }
+      if (deduped.length < items.length) {
+        lines[i] = `${m[1]} ${deduped.join(', ')} ${m[3]}`
+      }
+    }
+
+    return changed ? lines.join('\n') : text
+  },
 }
