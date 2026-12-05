@@ -1,4 +1,5 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { transformCodeRegions } from '../../lexer'
 
 // Match arrow functions with single unparenthesized parameter: x => or x=>
 // But not (x) => or (x, y) => or ({x}) => etc.
@@ -20,6 +21,8 @@ export const arrowParensRule: RuleModule = {
     recommended: true,
   },
   check(content: string, context: RuleContext): LintIssue[] {
+    if (!content.includes('=>'))
+      return []
     const issues: LintIssue[] = []
     const lines = content.split(/\r?\n/)
 
@@ -64,14 +67,20 @@ export const arrowParensRule: RuleModule = {
     return issues
   },
   fix(content: string): string {
-    // Wrap single param in parens: `x =>` -> `(x) =>`
-    return content.replace(
-      /(?<![(\[{,=:?&|+\-*/])\b([a-zA-Z_$][a-zA-Z0-9_$]*)\s*=>/g,
-      (match, param) => {
-        if (param === 'async')
-          return match
-        return match.replace(param, `(${param})`)
-      },
-    )
+    if (!content.includes('=>'))
+      return content
+    // Wrap single param in parens in code regions only: `x =>` -> `(x) =>`
+    return transformCodeRegions(content, (slice) => {
+      if (!slice.includes('=>'))
+        return slice
+      return slice.replace(
+        /(?<![(\[{,=:?&|+\-*/])\b([a-zA-Z_$][a-zA-Z0-9_$]*)\s*=>/g,
+        (match, param) => {
+          if (param === 'async')
+            return match
+          return match.replace(param, `(${param})`)
+        },
+      )
+    })
   },
 }

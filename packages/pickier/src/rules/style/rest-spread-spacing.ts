@@ -1,4 +1,5 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { transformCodeRegions } from '../../lexer'
 
 function isInStringOrComment(line: string, index: number): boolean {
   const before = line.slice(0, index)
@@ -19,6 +20,8 @@ export const restSpreadSpacingRule: RuleModule = {
     recommended: true,
   },
   check(content: string, context: RuleContext): LintIssue[] {
+    if (!content.includes('...'))
+      return []
     const issues: LintIssue[] = []
     const lines = content.split(/\r?\n/)
 
@@ -50,6 +53,12 @@ export const restSpreadSpacingRule: RuleModule = {
     return issues
   },
   fix(content: string): string {
-    return content.replace(/\.\.\.\s+([a-zA-Z_$\[{])/g, '...$1')
+    if (!content.includes('...'))
+      return content
+    return transformCodeRegions(content, (slice) => {
+      if (!slice.includes('...'))
+        return slice
+      return slice.replace(/\.\.\.\s+([a-zA-Z_$\[{])/g, '...$1')
+    })
   },
 }

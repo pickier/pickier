@@ -1,4 +1,5 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { lexSource } from '../../lexer'
 
 function isInStringOrComment(line: string, index: number): boolean {
   const before = line.slice(0, index)
@@ -16,6 +17,8 @@ export const computedPropertySpacingRule: RuleModule = {
     recommended: true,
   },
   check(content: string, context: RuleContext): LintIssue[] {
+    if (!content.includes('['))
+      return []
     const issues: LintIssue[] = []
     const lines = content.split(/\r?\n/)
 
@@ -82,11 +85,82 @@ export const computedPropertySpacingRule: RuleModule = {
     return issues
   },
   fix(content: string): string {
-    // Remove spaces inside computed property brackets
-    // Match identifier[ space...content space...] patterns
-    return content.replace(
-      /([a-zA-Z0-9_$)\]])\[\s+([\s\S]*?)\s+\]/g,
-      '$1[$2]',
-    )
+    if (!content.includes('['))
+      return content
+
+    const { regions } = lexSource(content)
+    const isNonCode = (pos: number): boolean => {
+      // Binary search sorted non-code regions
+      let lo = 0
+      let hi = regions.length - 1
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1
+        const r = regions[mid]!
+        if (pos < r.start)
+          hi = mid - 1
+        else if (pos >= r.end)
+          lo = mid + 1
+        else
+          return true
+      }
+      return false
+    }
+
+    const removals: Array<[number, number]> = []
+    for (let i = 1; i < content.length; i++) {
+      if (content[i] !== '[' || isNonCode(i))
+        continue
+      const prev = content[i - 1]!
+      if (!/[a-zA-Z0-9_$)\]]/.test(prev))
+        continue
+
+      // Find matching `]` on the same line, skipping non-code regions
+      let depth = 1
+      let closeIdx = i + 1
+      while (closeIdx < content.length && depth > 0) {
+        const ch = content[closeIdx]!
+        if (ch === '\n' || ch === '\r')
+          break
+        if (!isNonCode(closeIdx)) {
+          if (ch === '[')
+            depth++
+          else if (ch === ']')
+            depth--
+        }
+        if (depth > 0)
+          closeIdx++
+      }
+      if (depth !== 0)
+        continue
+
+      // Trim horizontal spaces right after `[`
+      let afterOpen = i + 1
+      while (afterOpen < closeIdx && (content[afterOpen] === ' ' || content[afterOpen] === '\t'))
+        afterOpen++
+      if (afterOpen > i + 1 && afterOpen < closeIdx)
+        removals.push([i + 1, afterOpen])
+
+      // Trim horizontal spaces right before `]`
+      let beforeClose = closeIdx
+      while (beforeClose > afterOpen && (content[beforeClose - 1] === ' ' || content[beforeClose - 1] === '\t'))
+        beforeClose--
+      if (beforeClose < closeIdx)
+        removals.push([beforeClose, closeIdx])
+    }
+
+    if (removals.length === 0)
+      return content
+
+    removals.sort((a, b) => a[0] - b[0])
+    let out = ''
+    let cursor = 0
+    for (const [start, end] of removals) {
+      if (start < cursor)
+        continue
+      out += content.slice(cursor, start)
+      cursor = end
+    }
+    out += content.slice(cursor)
+    return out
   },
 }

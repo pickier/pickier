@@ -1,4 +1,5 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { lexSource } from '../../lexer'
 
 const DOLLAR_BRACE = '$' + '{'
 
@@ -8,6 +9,8 @@ export const templateCurlySpacingRule: RuleModule = {
     recommended: true,
   },
   check(content: string, context: RuleContext): LintIssue[] {
+    if (!content.includes(DOLLAR_BRACE))
+      return []
     const issues: LintIssue[] = []
     const lines = content.split(/\r?\n/)
 
@@ -70,8 +73,50 @@ export const templateCurlySpacingRule: RuleModule = {
     return issues
   },
   fix(content: string): string {
-    // Remove spaces inside ${ ... } in template literals
-    // Only target ${ expr } patterns to avoid breaking other constructs
-    return content.replace(/\$\{\s+([^}]*?)\s+\}/g, '$' + '{$1}')
+    if (!content.includes(DOLLAR_BRACE))
+      return content
+
+    const { regions } = lexSource(content)
+    const removals: Array<[number, number]> = []
+
+    for (const region of regions) {
+      if (region.kind !== 'template')
+        continue
+
+      // Leading horizontal spaces right after `${` opening a real template interpolation
+      if (content[region.end] === '$' && content[region.end + 1] === '{') {
+        const wsStart = region.end + 2
+        let wsEnd = wsStart
+        while (wsEnd < content.length && (content[wsEnd] === ' ' || content[wsEnd] === '\t'))
+          wsEnd++
+        if (wsEnd > wsStart && wsEnd < content.length && content[wsEnd] !== '\n' && content[wsEnd] !== '\r' && content[wsEnd] !== '}')
+          removals.push([wsStart, wsEnd])
+      }
+
+      // Trailing horizontal spaces right before `}` closing a real template interpolation
+      if (region.start > 0 && content[region.start - 1] === '}') {
+        const wsEnd = region.start - 1
+        let wsStart = wsEnd
+        while (wsStart > 0 && (content[wsStart - 1] === ' ' || content[wsStart - 1] === '\t'))
+          wsStart--
+        if (wsStart < wsEnd && wsStart > 0 && content[wsStart - 1] !== '\n' && content[wsStart - 1] !== '\r')
+          removals.push([wsStart, wsEnd])
+      }
+    }
+
+    if (removals.length === 0)
+      return content
+
+    removals.sort((a, b) => a[0] - b[0])
+    let out = ''
+    let cursor = 0
+    for (const [start, end] of removals) {
+      if (start < cursor)
+        continue
+      out += content.slice(cursor, start)
+      cursor = end
+    }
+    out += content.slice(cursor)
+    return out
   },
 }

@@ -1,8 +1,8 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { maskNonCode, transformCodeRegions } from '../../lexer'
 
-// Match IIFEs without wrapping parens: function(){ ... }() or function(){ ... }.call()
-const _IIFE_RE = /(?<!\()function\s*\([^)]*\)\s*\{/g
-const _ARROW_IIFE_RE = /(?<!\()\([^)]*\)\s*=>\s*\{/g
+const FN_CALL_RE = /[^a-zA-Z_$](function\s*\([^)]*\)\s*\{[^}]*\})\s*\(/g
+const FN_CALL_FIX_RE = /([^a-zA-Z_$(\n])(function\s*\([^)]*\)\s*\{[^}]*\})\s*\(/g
 
 export const wrapIifeRule: RuleModule = {
   meta: {
@@ -10,20 +10,23 @@ export const wrapIifeRule: RuleModule = {
     recommended: true,
   },
   check(content: string, context: RuleContext): LintIssue[] {
+    if (!content.includes('function'))
+      return []
+
     const issues: LintIssue[] = []
+    const masked = maskNonCode(content)
 
-    // Simple heuristic: find `function(...){...}(` patterns
-    // Look for function expressions immediately invoked
-    const fnCallRe = /[^a-zA-Z_$](function\s*\([^)]*\)\s*\{[^}]*\})\s*\(/g
-    let match
+    // Simple heuristic: find `function(...){...}(` patterns in code only
+    FN_CALL_RE.lastIndex = 0
+    let match: RegExpExecArray | null
 
-    for (match = fnCallRe.exec(content); match !== null; match = fnCallRe.exec(content)) {
+    for (match = FN_CALL_RE.exec(masked); match !== null; match = FN_CALL_RE.exec(masked)) {
       // Check if already wrapped: (function(){})()
-      if (match.index > 0 && content[match.index] === '(')
+      if (match.index > 0 && masked[match.index] === '(')
         continue
 
-      const lineNum = content.slice(0, match.index).split('\n').length
-      const lastNewline = content.lastIndexOf('\n', match.index)
+      const lineNum = masked.slice(0, match.index).split('\n').length
+      const lastNewline = masked.lastIndexOf('\n', match.index)
       const column = match.index - lastNewline
 
       issues.push({
@@ -39,10 +42,13 @@ export const wrapIifeRule: RuleModule = {
     return issues
   },
   fix(content: string): string {
-    // Wrap unparenthesized IIFEs: function(){...}() -> (function(){...})()
-    return content.replace(
-      /([^a-zA-Z_$(\n])(function\s*\([^)]*\)\s*\{[^}]*\})\s*\(/g,
-      '$1($2)(',
-    )
+    if (!content.includes('function'))
+      return content
+    // Wrap unparenthesized IIFEs in code regions only: function(){...}() -> (function(){...})()
+    return transformCodeRegions(content, (slice) => {
+      if (!slice.includes('function'))
+        return slice
+      return slice.replace(FN_CALL_FIX_RE, '$1($2)(')
+    })
   },
 }
