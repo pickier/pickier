@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'bun:test'
 import { defaultConfig } from '../../src/config'
 import { noRegexSpaces } from '../../src/rules/general/no-regex-spaces'
+import { noReversedLinksRule } from '../../src/rules/markdown/no-reversed-links'
+import { noSpaceInLinksRule } from '../../src/rules/markdown/no-space-in-links'
 import { braceStyle } from '../../src/rules/style/brace-style'
 import { noMixedSpacesAndTabsRule } from '../../src/rules/style/no-mixed-spaces-and-tabs'
 
@@ -61,5 +63,27 @@ describe('general/no-regex-spaces fixer', () => {
   it('preserves spaces inside character classes and ordinary strings', () => {
     const src = 'const s = \'/not   a   regex/\'\nconst r = /[   ]/\n'
     expect(noRegexSpaces.fix!(src, ctx)).toBe(src)
+  })
+})
+
+const mdCtx = { filePath: 'README.md', config: defaultConfig }
+
+describe('markdown/no-reversed-links fixer', () => {
+  it('swaps reversed links while leaving fenced and inline code untouched', () => {
+    const src = 'See (Docs)[https://example.com] and `(code)[keep]`.\n```ts\nconst x = fn(a)[b]\n```\n'
+    const fixed = noReversedLinksRule.fix!(src, mdCtx)
+    expect(fixed).toBe('See [Docs](https://example.com) and `(code)[keep]`.\n```ts\nconst x = fn(a)[b]\n```\n')
+    expect(noReversedLinksRule.check(fixed, mdCtx)).toEqual([])
+    expect(noReversedLinksRule.fix!(fixed, mdCtx)).toBe(fixed)
+  })
+})
+
+describe('markdown/no-space-in-links fixer', () => {
+  it('trims leading and trailing spaces in link text while preserving code spans', () => {
+    const src = 'Check [ docs ](https://example.com), [ `code` ](url), [`ok`](url), and `[ keep ](url)`.\n'
+    const fixed = noSpaceInLinksRule.fix!(src, mdCtx)
+    expect(fixed).toBe('Check [docs](https://example.com), [`code`](url), [`ok`](url), and `[ keep ](url)`.\n')
+    expect(noSpaceInLinksRule.check(fixed, mdCtx)).toEqual([])
+    expect(noSpaceInLinksRule.fix!(fixed, mdCtx)).toBe(fixed)
   })
 })

@@ -213,11 +213,11 @@ export function replaceOutsideInlineCode(line: string, transform: (segment: stri
  * by detectors that want to scan prose for markers without matching anything
  * inside a code span.
  */
-export function maskInlineCode(line: string): string {
+export function maskInlineCode(line: string, fill = ' '): string {
   if (!line.includes('`'))
     return line
   let out = ''
-  eachInlineSegment(line, (seg) => { out += seg }, (seg) => { out += ' '.repeat(seg.length) })
+  eachInlineSegment(line, (seg) => { out += seg }, (seg) => { out += fill.repeat(seg.length) })
   return out
 }
 

@@ -1,5 +1,5 @@
 import type { LintIssue, RuleModule } from '../../types'
-import { getCodeBlockLines, maskInlineCodeAcrossLines } from './_fence-tracking'
+import { getCodeBlockLines, maskInlineCodeAcrossLines, replaceOutsideInlineCode } from './_fence-tracking'
 
 /**
  * MD011 - Reversed link syntax
@@ -44,5 +44,28 @@ export const noReversedLinksRule: RuleModule = {
     }
 
     return issues
+  },
+  fix: (text) => {
+    if (!text.includes(')['))
+      return text
+    const eol = text.includes('\r\n') ? '\r\n' : '\n'
+    const lines = text.split(/\r?\n/)
+    const inCode = getCodeBlockLines(lines)
+    let changed = false
+
+    for (let i = 0; i < lines.length; i++) {
+      if (inCode.has(i))
+        continue
+      const line = lines[i]!
+      if (!line.includes(')['))
+        continue
+      const fixed = replaceOutsideInlineCode(line, seg => seg.replace(/\(([^)]+)\)\[([^\]]+)\]/g, '[$1]($2)'))
+      if (fixed !== line) {
+        lines[i] = fixed
+        changed = true
+      }
+    }
+
+    return changed ? lines.join(eol) : text
   },
 }

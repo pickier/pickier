@@ -1,5 +1,5 @@
 import type { LintIssue, RuleModule } from '../../types'
-import { getCodeBlockLines } from './_fence-tracking'
+import { getCodeBlockLines, maskInlineCode } from './_fence-tracking'
 
 /**
  * MD039 - Spaces inside link text
@@ -10,13 +10,20 @@ export const noSpaceInLinksRule: RuleModule = {
   },
   check: (text, ctx) => {
     const issues: LintIssue[] = []
+    if (!text.includes(']('))
+      return issues
     const lines = text.split(/\r?\n/)
     const inCode = getCodeBlockLines(lines)
 
     for (let i = 0; i < lines.length; i++) {
       if (inCode.has(i))
         continue
-      const line = lines[i]
+      // Mask inline code spans with a non-whitespace placeholder so links
+      // inside backticks (`[ x ](url)`) are ignored while code-labeled links
+      // ([`foo`](url)) are not mistaken for whitespace-only link text.
+      const line = maskInlineCode(lines[i]!, 'x')
+      if (!line.includes(']('))
+        continue
 
       /*
        * Link text is everything between the brackets that is not a bracket.
@@ -51,5 +58,46 @@ export const noSpaceInLinksRule: RuleModule = {
     }
 
     return issues
+  },
+  fix: (text) => {
+    if (!text.includes(']('))
+      return text
+    const eol = text.includes('\r\n') ? '\r\n' : '\n'
+    const lines = text.split(/\r?\n/)
+    const inCode = getCodeBlockLines(lines)
+    let changed = false
+
+    for (let i = 0; i < lines.length; i++) {
+      if (inCode.has(i))
+        continue
+      const raw = lines[i]!
+      const masked = maskInlineCode(raw, 'x')
+      if (!masked.includes(']('))
+        continue
+      const edits: Array<{ start: number, end: number, replacement: string }> = []
+      for (const match of masked.matchAll(/\[([^\][]*)\]\([^)]*\)/g)) {
+        const maskedLabel = match[1]!
+        if (!/^\s|\s$/.test(maskedLabel))
+          continue
+        const labelStart = match.index! + 1
+        const labelEnd = labelStart + maskedLabel.length
+        const rawLabel = raw.slice(labelStart, labelEnd)
+        const trimmed = rawLabel.trim()
+        if (trimmed.length === 0 || trimmed === rawLabel)
+          continue
+        edits.push({ start: labelStart, end: labelEnd, replacement: trimmed })
+      }
+      if (edits.length > 0) {
+        let fixed = raw
+        for (let k = edits.length - 1; k >= 0; k--) {
+          const e = edits[k]!
+          fixed = fixed.slice(0, e.start) + e.replacement + fixed.slice(e.end)
+        }
+        lines[i] = fixed
+        changed = true
+      }
+    }
+
+    return changed ? lines.join(eol) : text
   },
 }
