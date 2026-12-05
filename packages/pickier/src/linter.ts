@@ -223,16 +223,29 @@ async function discoverAndFilterLintTargets(
           dirCount++
           if (enableDiagnostics && dirCount % 100 === 0)
             getLogger().info(`[pickier:diagnostics] Scanned ${dirCount} directories, ${discovered.length} files found so far...`)
-          const items = readdirSync(dir)
+          const items = readdirSync(dir, { withFileTypes: true })
           for (const it of items) {
-            const full = join(dir, it)
-            const st = statSync(full)
+            const full = join(dir, it.name)
             if (ignoreMatcher(full))
               continue
-            if (st.isDirectory())
+            if (it.isDirectory()) {
               stack.push(full)
-            else
+            }
+            else if (it.isFile()) {
               discovered.push(full)
+            }
+            else if (it.isSymbolicLink()) {
+              try {
+                const st = statSync(full)
+                if (st.isDirectory())
+                  stack.push(full)
+                else if (st.isFile())
+                  discovered.push(full)
+              }
+              catch {
+                // Skip broken symlinks
+              }
+            }
           }
         }
         if (enableDiagnostics)
@@ -494,6 +507,12 @@ function parseDisableDirectives(content: string): DisableDirectives {
   const fileLevel = new Set<string>()
   const rangeDisable = new Map<number, Set<string>>()
   const rangeEnable = new Map<number, Set<string>>()
+
+  // Fast path: 99% of files contain no disable/enable directives.
+  if (!content.includes('-disable') && !content.includes('-enable')) {
+    return { nextLine, nextLineEntries, usedNextLineRules, fileLevel, rangeDisable, rangeEnable, sortedDisableLines: [], sortedEnableLines: [] }
+  }
+
   const lines = content.split(/\r?\n/)
 
   // Track which rules are currently disabled (for range-based disable/enable)
@@ -2866,12 +2885,21 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
     const lintAll = async (list: string[]): Promise<LintIssue[][]> => {
       const results = new Array<LintIssue[] | undefined>(list.length)
       if (native) {
-        const nativeIndexes = list.flatMap((f, i) => isNativeFile(f) ? [i] : [])
+        const nativeIndexes: number[] = []
+        const nonNativeIndexes: number[] = []
+        for (let i = 0; i < list.length; i++) {
+          if (isNativeFile(list[i]!))
+            nativeIndexes.push(i)
+          else
+            nonNativeIndexes.push(i)
+        }
         const nativeFiles = nativeIndexes.map(i => list[i]!)
+        const nonNativeFiles = nonNativeIndexes.map(i => list[i]!)
         if (nativeFiles.length > 0 && native.hybrid) {
-          const [out, remaining] = await Promise.all([
+          const [out, remaining, nonNativeOut] = await Promise.all([
             lintNativeAsync(nativeFiles, native.request, native.binary, native.positions),
             lintOnTypeScript(nativeFiles, { ...options, _nativeRules: native.nativeRules }),
+            nonNativeFiles.length > 0 ? lintOnTypeScript(nonNativeFiles) : Promise.resolve<LintIssue[][]>([]),
           ])
           if (out) {
             nativeIndexes.forEach((fileIndex, k) => {
@@ -2879,7 +2907,27 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
                 results[fileIndex] = mergeIssues(out[k]!, remaining[k]!)
             })
           }
+          nonNativeIndexes.forEach((fileIndex, k) => {
+            results[fileIndex] = nonNativeOut[k]!
+          })
           trace('native', { files: nativeFiles.length, linted: out ? out.filter(Boolean).length : 0, hybrid: true })
+        }
+        else if (nativeFiles.length > 0 && nonNativeFiles.length > 0) {
+          // Overlap Zig native linting on TS/JS files with TS linting on non-TS files (.stx, .md, .json, .yaml, .css)
+          const [out, nonNativeOut] = await Promise.all([
+            lintNativeAsync(nativeFiles, native.request, native.binary),
+            lintOnTypeScript(nonNativeFiles),
+          ])
+          if (out) {
+            nativeIndexes.forEach((fileIndex, k) => {
+              if (out[k])
+                results[fileIndex] = out[k]!
+            })
+          }
+          nonNativeIndexes.forEach((fileIndex, k) => {
+            results[fileIndex] = nonNativeOut[k]!
+          })
+          trace('native', { files: nativeFiles.length, linted: out ? out.filter(Boolean).length : 0, overlapped: nonNativeFiles.length })
         }
         else if (nativeFiles.length > 0) {
           const out = lintNative(nativeFiles, native.request, native.binary)

@@ -756,9 +756,13 @@ export function createIgnoreMatcher(
     inner: `/${pattern.value}/`,
     path: pattern.kind === 'path' ? toPosixPath(resolve(absoluteCwd, pattern.value)).replace(/\/$/, '') : '',
   }))
+  const outsideTests = tests.filter(t => t.universal)
 
   return (absPath: string): boolean => {
-    const normalizedAbs = toPosixPath(resolve(absoluteCwd, toPosixPath(absPath)))
+    // Fast path for already-normalized absolute POSIX paths produced by directory walks
+    const normalizedAbs = (absPath.charCodeAt(0) === 47 && !absPath.includes('\\') && !absPath.includes('//') && !absPath.includes('/.'))
+      ? (absPath.length > 1 && absPath.charCodeAt(absPath.length - 1) === 47 ? absPath.slice(0, -1) : absPath)
+      : toPosixPath(resolve(absoluteCwd, toPosixPath(absPath)))
     // Require a separator after the root so siblings sharing a name prefix
     // (/project vs /project-data) don't count as inside the project.
     const isOutsideProject = normalizedAbs !== normalizedCwd
@@ -766,12 +770,10 @@ export function createIgnoreMatcher(
     const rel = isOutsideProject
       ? normalizedAbs
       : normalizedAbs.slice(normalizedCwd.length)
+    const activeTests = isOutsideProject ? outsideTests : tests
 
-    for (const { pattern, universal, suffix, inner, path } of tests) {
-      // Outside-project scans must not apply project-specific ignore rules such
-      // as docs/** or custom test globs to arbitrary external paths.
-      if (isOutsideProject && !universal)
-        continue
+    for (let i = 0; i < activeTests.length; i++) {
+      const { pattern, suffix, inner, path } = activeTests[i]!
 
       if (pattern.kind === 'path') {
         if (normalizedAbs === path || normalizedAbs.startsWith(`${path}/`))
