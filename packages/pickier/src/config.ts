@@ -345,6 +345,7 @@ const RUNTIME_ENV = new Set([
   'PICKIER_CONCURRENCY',
   'PICKIER_DIAGNOSTICS',
   'PICKIER_FAIL_ON_WARNINGS',
+  'PICKIER_NO_NATIVE',
   'PICKIER_TIMING',
   'PICKIER_NO_AUTO_CONFIG',
   'PICKIER_RULE_TIMEOUT_MS',
@@ -360,27 +361,76 @@ const RUNTIME_ENV = new Set([
 // ignores case for case-insensitive file systems. `eslint.config.js` and
 // `.markdownlint.jsonc` are not among them.
 const RE_CONFIG_FILE = /^\.?(?:pickier|code-style|lint|config)(?:\.(?:pickier|code-style|lint|config))*\.(?:ts|js|mjs|cjs|mts|cts|json|jsonc)$/i
+// Exact basenames (without extension) that bunfig searches for `name: 'pickier'` + `CONFIG_ALIASES`.
+const BUNFIG_EXACT_BASENAMES = new Set([
+  'config',
+  '.config',
+  'pickier',
+  '.pickier',
+  'pickier.config',
+  '.pickier.config',
+  ...CONFIG_ALIASES.flatMap(a => [a, `.${a}`, `${a}.config`, `.${a}.config`, `pickier.${a}.config`, `.pickier.${a}.config`]),
+])
+const DIRECT_LOAD_EXTS = new Set(['.ts', '.js', '.mjs', '.cjs', '.mts', '.cts', '.json'])
 // The package.json keys bunfig reads the config from.
 const PACKAGE_KEYS = new Set(['pickier', ...CONFIG_ALIASES])
 
+type FastConfigDiscovery =
+  | { kind: 'none' }
+  | { kind: 'file', path: string, isJson: boolean }
+  | { kind: 'bunfig' }
+
+function deepMergeConfig(base: any, over: any): any {
+  if (over === undefined)
+    return base
+  if (over === null || typeof over !== 'object' || Array.isArray(over))
+    return over
+  if (base === null || typeof base !== 'object' || Array.isArray(base))
+    return over
+  const out: Record<string, any> = { ...base }
+  for (const k of Object.keys(over)) {
+    out[k] = deepMergeConfig(base[k], over[k])
+  }
+  return out
+}
+
 /**
- * Whether bunfig could find any configuration at all.
+ * Inspect whether bunfig could find any configuration at all, and when there is
+ * a single unambiguous local config file (no env overrides, no package.json
+ * config block, no competing config files), return it for direct loading.
  *
- * bunfig pulls in `node:crypto` and Node streams and probes ~200 paths, which
- * is most of a single-file CLI run when the project has no config. This
- * checks a superset of what it searches - the directories it walks, the
- * `package.json` keys it reads and the env vars it maps - so it only ever
- * says "no" when bunfig would have returned the defaults unchanged.
+ * bunfig pulls in `node:crypto` and Node streams and probes ~200 paths (~20ms
+ * per CLI run). Fast-pathing the common single-file case preserves identical
+ * merge semantics while avoiding bunfig startup overhead.
  */
-function mayHaveConfig(cwd: string): boolean {
+function discoverConfigFast(cwd: string): FastConfigDiscovery {
   for (const key of Object.keys(process.env)) {
     if (key.startsWith('PICKIER_') && !RUNTIME_ENV.has(key))
-      return true
+      return { kind: 'bunfig' }
   }
 
+  let pkgHasConfig = false
+  try {
+    const raw = readFileSync(join(cwd, 'package.json'), 'utf8')
+    const pkg = JSON.parse(raw)
+    if (pkg !== null && typeof pkg === 'object' && Object.keys(pkg).some(k => PACKAGE_KEYS.has(k)))
+      pkgHasConfig = true
+  }
+  catch (err: any) {
+    if (err?.code !== 'ENOENT')
+      return { kind: 'bunfig' }
+  }
+  if (pkgHasConfig)
+    return { kind: 'bunfig' }
+
   const home = homedir()
-  const dirs = [cwd, join(cwd, 'config'), join(cwd, '.config'), join(home, '.config', 'pickier'), join(home, '.config'), home]
-  for (const dir of dirs) {
+  const localDirs = [cwd, join(cwd, 'config'), join(cwd, '.config')]
+  const homeDirs = [join(home, '.config', 'pickier'), join(home, '.config'), home]
+  let singleMatch: { path: string, name: string, isLocal: boolean } | null = null
+
+  for (let d = 0; d < localDirs.length + homeDirs.length; d++) {
+    const isLocal = d < localDirs.length
+    const dir = isLocal ? localDirs[d] : homeDirs[d - localDirs.length]
     let entries
     try {
       entries = readdirSync(dir, { withFileTypes: true })
@@ -391,25 +441,29 @@ function mayHaveConfig(cwd: string): boolean {
     for (const e of entries) {
       if (e.isDirectory())
         continue
-      if (RE_CONFIG_FILE.test(e.name))
-        return true
+      if (RE_CONFIG_FILE.test(e.name)) {
+        if (singleMatch !== null)
+          return { kind: 'bunfig' }
+        singleMatch = { path: join(dir, e.name), name: e.name, isLocal }
+      }
     }
   }
 
-  let raw: string
-  try {
-    raw = readFileSync(join(cwd, 'package.json'), 'utf8')
-  }
-  catch {
-    return false
-  }
-  try {
-    const pkg = JSON.parse(raw)
-    return pkg !== null && typeof pkg === 'object' && Object.keys(pkg).some(k => PACKAGE_KEYS.has(k))
-  }
-  catch {
-    return true
-  }
+  if (singleMatch === null)
+    return { kind: 'none' }
+
+  if (!singleMatch.isLocal)
+    return { kind: 'bunfig' }
+
+  const dotIdx = singleMatch.name.lastIndexOf('.')
+  if (dotIdx <= 0)
+    return { kind: 'bunfig' }
+  const stem = singleMatch.name.slice(0, dotIdx)
+  const ext = singleMatch.name.slice(dotIdx).toLowerCase()
+  if (!BUNFIG_EXACT_BASENAMES.has(stem) || !DIRECT_LOAD_EXTS.has(ext))
+    return { kind: 'bunfig' }
+
+  return { kind: 'file', path: singleMatch.path, isJson: ext === '.json' }
 }
 
 // Lazy-loaded config to avoid top-level await (enables bun --compile)
@@ -417,10 +471,29 @@ let _config: PickierConfig | null = null
 
 export async function getConfig(): Promise<PickierConfig> {
   if (!_config) {
-    if (!mayHaveConfig(process.cwd())) {
+    const found = discoverConfigFast(process.cwd())
+    if (found.kind === 'none') {
       _config = defaultConfig
     }
-    else {
+    else if (found.kind === 'file') {
+      try {
+        let raw: unknown
+        if (found.isJson) {
+          raw = JSON.parse(readFileSync(found.path, 'utf8'))
+        }
+        else {
+          const mod = await import(found.path)
+          raw = mod?.default ?? mod
+        }
+        if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
+          _config = deepMergeConfig(defaultConfig, raw) as PickierConfig
+        }
+      }
+      catch {
+        // Fall through to bunfig on any unexpected direct-load issue
+      }
+    }
+    if (!_config) {
       const { loadConfig } = await import('bunfig')
       _config = await loadConfig({
         name: 'pickier',
