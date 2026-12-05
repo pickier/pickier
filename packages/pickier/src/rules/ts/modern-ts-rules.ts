@@ -26,7 +26,7 @@ export const noNonNullAssertionRule: RuleModule = {
   },
 
   check: (content, ctx) => {
-    if (!TS_EXT_RE.test(ctx.filePath))
+    if (!TS_EXT_RE.test(ctx.filePath) || !content.includes('!'))
       return []
     const masked = maskNonCode(content)
     const issues: LintIssue[] = []
@@ -98,7 +98,7 @@ export const noEmptyInterfaceRule: RuleModule = {
   },
 
   check: (content, ctx) => {
-    if (!TS_EXT_RE.test(ctx.filePath))
+    if (!TS_EXT_RE.test(ctx.filePath) || !content.includes('interface'))
       return []
     const masked = maskNonCode(content)
     const issues: LintIssue[] = []

@@ -29,4 +29,8 @@ test {
     _ = @import("rules/no_tabs.zig");
     _ = @import("rules/no_ts_export_equal.zig");
     _ = @import("rules/no_require_imports.zig");
+    _ = @import("rules/no_var.zig");
+    _ = @import("rules/no_irregular_whitespace.zig");
+    _ = @import("rules/no_empty_interface.zig");
+    _ = @import("rules/no_non_null_assertion.zig");
 }
