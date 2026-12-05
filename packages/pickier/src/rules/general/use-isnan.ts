@@ -1,4 +1,7 @@
 import type { RuleModule } from '../../types'
+import { maskNonCode, transformCodeRegions } from '../../lexer'
+
+const NAN_COMPARE_RE = /\b([\w.[\]]+)\s*(===|!==|==|!=)\s*NaN\b|\bNaN\s*(===|!==|==|!=)\s*([\w.[\]]+)/g
 
 export const useIsNaNRule: RuleModule = {
   meta: {
@@ -6,22 +9,24 @@ export const useIsNaNRule: RuleModule = {
     recommended: true,
   },
   check: (text, ctx) => {
+    if (!text.includes('NaN'))
+      return []
+
     const issues: ReturnType<RuleModule['check']> = []
-    const lines = text.split(/\r?\n/)
+    const lines = maskNonCode(text).split(/\r?\n/)
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
+      if (!line.includes('NaN'))
+        continue
 
-      // Match comparisons with NaN
-      const nanPattern = /\b([\w.\[\]]+)\s*(===|!==|==|!=)\s*NaN\b|\bNaN\s*(===|!==|==|!=)\s*([\w.\[\]]+)/g
-      let match
-
-      for (match = nanPattern.exec(line); match !== null; match = nanPattern.exec(line)) {
-        const _variable = match[1] || match[4]
+      NAN_COMPARE_RE.lastIndex = 0
+      let match: RegExpExecArray | null
+      for (match = NAN_COMPARE_RE.exec(line); match !== null; match = NAN_COMPARE_RE.exec(line)) {
         issues.push({
           filePath: ctx.filePath,
           line: i + 1,
-          column: Math.max(1, match.index + 1),
+          column: match.index + 1,
           ruleId: 'eslint/use-isnan',
           message: 'Use isNaN() to compare with NaN',
           severity: 'error',
@@ -31,56 +36,18 @@ export const useIsNaNRule: RuleModule = {
 
     return issues
   },
-  fix: (text, ctx) => {
-    const lines = text.split(/\r?\n/)
-    let modified = false
+  fix: (text) => {
+    if (!text.includes('NaN'))
+      return text
 
-    const fixed = lines.map((line) => {
-      let newLine = line
-
-      // Replace x === NaN or NaN === x with isNaN(x)
-      newLine = newLine.replace(/\b([\w.\[\]]+)\s*===\s*NaN\b/g, (_, varName) => {
-        modified = true
-        return `isNaN(${varName})`
+    return transformCodeRegions(text, (slice) => {
+      if (!slice.includes('NaN'))
+        return slice
+      return slice.replace(NAN_COMPARE_RE, (_m, lhs: string | undefined, op1: string | undefined, op2: string | undefined, rhs: string | undefined) => {
+        const expr = lhs ?? rhs ?? ''
+        const op = op1 ?? op2 ?? ''
+        return op.startsWith('!') ? `!isNaN(${expr})` : `isNaN(${expr})`
       })
-      newLine = newLine.replace(/\bNaN\s*===\s*([\w.\[\]]+)\b/g, (_, varName) => {
-        modified = true
-        return `isNaN(${varName})`
-      })
-
-      // Replace x !== NaN or NaN !== x with !isNaN(x)
-      newLine = newLine.replace(/\b([\w.\[\]]+)\s*!==\s*NaN\b/g, (_, varName) => {
-        modified = true
-        return `!isNaN(${varName})`
-      })
-      newLine = newLine.replace(/\bNaN\s*!==\s*([\w.\[\]]+)\b/g, (_, varName) => {
-        modified = true
-        return `!isNaN(${varName})`
-      })
-
-      // Replace x == NaN or NaN == x with isNaN(x)
-      newLine = newLine.replace(/\b([\w.\[\]]+)\s*==\s*NaN\b/g, (_, varName) => {
-        modified = true
-        return `isNaN(${varName})`
-      })
-      newLine = newLine.replace(/\bNaN\s*==\s*([\w.\[\]]+)\b/g, (_, varName) => {
-        modified = true
-        return `isNaN(${varName})`
-      })
-
-      // Replace x != NaN or NaN != x with !isNaN(x)
-      newLine = newLine.replace(/\b([\w.\[\]]+)\s*!=\s*NaN\b/g, (_, varName) => {
-        modified = true
-        return `!isNaN(${varName})`
-      })
-      newLine = newLine.replace(/\bNaN\s*!=\s*([\w.\[\]]+)\b/g, (_, varName) => {
-        modified = true
-        return `!isNaN(${varName})`
-      })
-
-      return newLine
     })
-
-    return modified ? fixed.join('\n') : text
   },
 }

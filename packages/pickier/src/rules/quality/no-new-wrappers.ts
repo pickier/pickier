@@ -1,4 +1,7 @@
 import type { RuleModule } from '../../types'
+import { maskNonCode, transformCodeRegions } from '../../lexer'
+
+const WRAPPER_RE = /\bnew\s+(String|Number|Boolean)\s*\(/g
 
 export const noNewWrappersRule: RuleModule = {
   meta: {
@@ -6,26 +9,24 @@ export const noNewWrappersRule: RuleModule = {
     recommended: true,
   },
   check: (text, ctx) => {
+    if (!text.includes('new'))
+      return []
+
     const issues: ReturnType<RuleModule['check']> = []
-    const lines = text.split(/\r?\n/)
+    const lines = maskNonCode(text).split(/\r?\n/)
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
+      if (!line.includes('new'))
+        continue
 
-      // Match new String/Number/Boolean
-      const wrapperPattern = /\bnew\s+(String|Number|Boolean)\s*\(/g
-      let match
-
-      for (match = wrapperPattern.exec(line); match !== null; match = wrapperPattern.exec(line)) {
-        // Skip if in comment
-        const beforeMatch = line.substring(0, match.index)
-        if (beforeMatch.includes('//'))
-          continue
-
+      WRAPPER_RE.lastIndex = 0
+      let match: RegExpExecArray | null
+      for (match = WRAPPER_RE.exec(line); match !== null; match = WRAPPER_RE.exec(line)) {
         issues.push({
           filePath: ctx.filePath,
           line: i + 1,
-          column: Math.max(1, match.index + 1),
+          column: match.index + 1,
           ruleId: 'eslint/no-new-wrappers',
           message: `Do not use ${match[1]} as a constructor`,
           severity: 'error',
@@ -36,23 +37,13 @@ export const noNewWrappersRule: RuleModule = {
     return issues
   },
   fix: (text) => {
-    const lines = text.split(/\r?\n/)
-    let modified = false
+    if (!text.includes('new'))
+      return text
 
-    const fixed = lines.map((line) => {
-      // Skip comments
-      if (line.trim().startsWith('//') || line.trim().startsWith('/*'))
-        return line
-
-      // Replace new String() with String()
-      const replaced = line.replace(/\bnew\s+(String|Number|Boolean)\s*\(/g, (_, wrapper) => {
-        modified = true
-        return `${wrapper}(`
-      })
-
-      return replaced
+    return transformCodeRegions(text, (slice) => {
+      if (!slice.includes('new'))
+        return slice
+      return slice.replace(WRAPPER_RE, '$1(')
     })
-
-    return modified ? fixed.join('\n') : text
   },
 }

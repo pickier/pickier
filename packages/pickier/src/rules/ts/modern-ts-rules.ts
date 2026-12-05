@@ -134,7 +134,7 @@ export const preferAsConstRule: RuleModule = {
   },
 
   check: (content, ctx) => {
-    if (!TS_EXT_RE.test(ctx.filePath))
+    if (!TS_EXT_RE.test(ctx.filePath) || !content.includes(' as '))
       return []
     const issues: LintIssue[] = []
     const lines = content.split('\n')
@@ -168,7 +168,7 @@ export const preferAsConstRule: RuleModule = {
   },
 
   fix: (content, ctx) => {
-    if (!TS_EXT_RE.test(ctx.filePath))
+    if (!TS_EXT_RE.test(ctx.filePath) || !content.includes(' as '))
       return content
     const lines = content.split('\n')
     let changed = false
@@ -206,7 +206,7 @@ export const arrayTypeRule: RuleModule = {
   },
 
   check: (content, ctx) => {
-    if (!TS_EXT_RE.test(ctx.filePath))
+    if (!TS_EXT_RE.test(ctx.filePath) || !content.includes('Array'))
       return []
     const masked = maskNonCode(content)
     const issues: LintIssue[] = []
@@ -233,7 +233,7 @@ export const arrayTypeRule: RuleModule = {
   },
 
   fix: (content, ctx) => {
-    if (!TS_EXT_RE.test(ctx.filePath))
+    if (!TS_EXT_RE.test(ctx.filePath) || !content.includes('Array'))
       return content
     const masked = maskNonCode(content)
     const edits: Array<{ start: number, end: number, replacement: string }> = []
@@ -303,7 +303,7 @@ export const consistentTypeImportsRule: RuleModule = {
   },
 
   check: (content, ctx) => {
-    if (!TS_EXT_RE.test(ctx.filePath))
+    if (!TS_EXT_RE.test(ctx.filePath) || !content.includes('import'))
       return []
     const lines = content.split('\n')
     const maskedLines = maskNonCode(content).split('\n')
@@ -348,7 +348,7 @@ export const consistentTypeImportsRule: RuleModule = {
   },
 
   fix: (content, ctx) => {
-    if (!TS_EXT_RE.test(ctx.filePath))
+    if (!TS_EXT_RE.test(ctx.filePath) || !content.includes('import'))
       return content
     const lines = content.split('\n')
     const maskedLines = maskNonCode(content).split('\n')
