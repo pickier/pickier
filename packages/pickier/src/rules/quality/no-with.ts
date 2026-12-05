@@ -1,4 +1,7 @@
 import type { RuleModule } from '../../types'
+import { maskNonCode } from '../../lexer'
+
+const WITH_RE = /\bwith\s*\(/g
 
 export const noWithRule: RuleModule = {
   meta: {
@@ -6,26 +9,24 @@ export const noWithRule: RuleModule = {
     recommended: true,
   },
   check: (text, ctx) => {
+    if (!text.includes('with'))
+      return []
+
     const issues: ReturnType<RuleModule['check']> = []
-    const lines = text.split(/\r?\n/)
+    const lines = maskNonCode(text).split(/\r?\n/)
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
+      if (!line.includes('with'))
+        continue
 
-      // Match with statements
-      const withPattern = /\bwith\s*\(/g
-      let match
-
-      for (match = withPattern.exec(line); match !== null; match = withPattern.exec(line)) {
-        // Skip if in comment
-        const beforeMatch = line.substring(0, match.index)
-        if (beforeMatch.includes('//'))
-          continue
-
+      WITH_RE.lastIndex = 0
+      let match: RegExpExecArray | null
+      for (match = WITH_RE.exec(line); match !== null; match = WITH_RE.exec(line)) {
         issues.push({
           filePath: ctx.filePath,
           line: i + 1,
-          column: Math.max(1, match.index + 1),
+          column: match.index + 1,
           ruleId: 'eslint/no-with',
           message: 'Unexpected use of \'with\' statement',
           severity: 'error',

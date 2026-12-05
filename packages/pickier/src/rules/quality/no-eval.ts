@@ -1,4 +1,7 @@
 import type { RuleModule } from '../../types'
+import { maskNonCode } from '../../lexer'
+
+const EVAL_RE = /\beval\s*\(/g
 
 export const noEvalRule: RuleModule = {
   meta: {
@@ -6,26 +9,24 @@ export const noEvalRule: RuleModule = {
     recommended: true,
   },
   check: (text, ctx) => {
+    if (!text.includes('eval'))
+      return []
+
     const issues: ReturnType<RuleModule['check']> = []
-    const lines = text.split(/\r?\n/)
+    const lines = maskNonCode(text).split(/\r?\n/)
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
+      if (!line.includes('eval'))
+        continue
 
-      // Match eval() calls
-      const evalPattern = /\beval\s*\(/g
-      let match
-
-      for (match = evalPattern.exec(line); match !== null; match = evalPattern.exec(line)) {
-        // Skip if in comment
-        const beforeMatch = line.substring(0, match.index)
-        if (beforeMatch.includes('//'))
-          continue
-
+      EVAL_RE.lastIndex = 0
+      let match: RegExpExecArray | null
+      for (match = EVAL_RE.exec(line); match !== null; match = EVAL_RE.exec(line)) {
         issues.push({
           filePath: ctx.filePath,
           line: i + 1,
-          column: Math.max(1, match.index + 1),
+          column: match.index + 1,
           ruleId: 'eslint/no-eval',
           message: 'eval can be harmful',
           severity: 'error',

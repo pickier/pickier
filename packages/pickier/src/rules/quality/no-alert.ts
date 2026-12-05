@@ -1,4 +1,7 @@
 import type { RuleModule } from '../../types'
+import { maskNonCode } from '../../lexer'
+
+const ALERT_RE = /\b(alert|confirm|prompt)\s*\(/g
 
 export const noAlertRule: RuleModule = {
   meta: {
@@ -6,26 +9,24 @@ export const noAlertRule: RuleModule = {
     recommended: false, // Often disabled in development
   },
   check: (text, ctx) => {
+    if (!text.includes('alert') && !text.includes('confirm') && !text.includes('prompt'))
+      return []
+
     const issues: ReturnType<RuleModule['check']> = []
-    const lines = text.split(/\r?\n/)
+    const lines = maskNonCode(text).split(/\r?\n/)
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
+      if (!line.includes('alert') && !line.includes('confirm') && !line.includes('prompt'))
+        continue
 
-      // Match alert, confirm, prompt calls
-      const alertPattern = /\b(alert|confirm|prompt)\s*\(/g
-      let match
-
-      for (match = alertPattern.exec(line); match !== null; match = alertPattern.exec(line)) {
-        // Skip if in comment
-        const beforeMatch = line.substring(0, match.index)
-        if (beforeMatch.includes('//'))
-          continue
-
+      ALERT_RE.lastIndex = 0
+      let match: RegExpExecArray | null
+      for (match = ALERT_RE.exec(line); match !== null; match = ALERT_RE.exec(line)) {
         issues.push({
           filePath: ctx.filePath,
           line: i + 1,
-          column: Math.max(1, match.index + 1),
+          column: match.index + 1,
           ruleId: 'eslint/no-alert',
           message: `Unexpected ${match[1]}`,
           severity: 'warning',

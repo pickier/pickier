@@ -1,4 +1,7 @@
 import type { RuleModule } from '../../types'
+import { maskNonCode } from '../../lexer'
+
+const CALLER_RE = /\barguments\s*\.\s*(caller|callee)\b/g
 
 export const noCallerRule: RuleModule = {
   meta: {
@@ -6,17 +9,20 @@ export const noCallerRule: RuleModule = {
     recommended: true,
   },
   check: (text, ctx) => {
+    if (!text.includes('arguments'))
+      return []
+
     const issues: ReturnType<RuleModule['check']> = []
-    const lines = text.split(/\r?\n/)
+    const lines = maskNonCode(text).split(/\r?\n/)
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
+      if (!line.includes('arguments'))
+        continue
 
-      // Match arguments.caller or arguments.callee
-      const callerPattern = /\barguments\s*\.\s*(caller|callee)\b/g
-
-      let match
-      for (match = callerPattern.exec(line); match !== null; match = callerPattern.exec(line)) {
+      CALLER_RE.lastIndex = 0
+      let match: RegExpExecArray | null
+      for (match = CALLER_RE.exec(line); match !== null; match = CALLER_RE.exec(line)) {
         issues.push({
           filePath: ctx.filePath,
           line: i + 1,
