@@ -281,6 +281,7 @@ pub fn matchesRule(rule_id: []const u8, rules: RuleList) bool {
 
 /// `isSuppressed`
 pub fn isSuppressed(rule_id: []const u8, line: u32, d: *const DisableDirectives) bool {
+    if (d.file_level.len == 0 and d.next_line.len == 0 and d.ranges.len == 0) return false;
     if (d.file_level.len > 0 and matchesRule(rule_id, d.file_level)) return true;
 
     if (d.next_line.len > 0) {
@@ -424,6 +425,24 @@ pub fn getCommentLines(content: []const u8, allocator: Allocator) !std.AutoHashM
                     line_has_code = true;
                 } else if (ch < 0x80) {
                     if (!text.isAsciiSpace(ch)) line_has_code = true;
+                    // SIMD-skip plain code runs once this line already has code and we're outside `${}`
+                    if (line_has_code and interp.items.len == 0) {
+                        const V = @Vector(32, u8);
+                        var j = i + 1;
+                        while (j + 32 <= len) : (j += 32) {
+                            const v: V = content[j..][0..32].*;
+                            const hit: u32 = @as(u32, @bitCast(v == @as(V, @splat('\n')))) |
+                                @as(u32, @bitCast(v == @as(V, @splat('/')))) |
+                                @as(u32, @bitCast(v == @as(V, @splat('\'')))) |
+                                @as(u32, @bitCast(v == @as(V, @splat('"')))) |
+                                @as(u32, @bitCast(v == @as(V, @splat('`'))));
+                            if (hit != 0) {
+                                j += @ctz(hit);
+                                break;
+                            }
+                        }
+                        if (j > i + 1) i = j - 1;
+                    }
                 } else {
                     // Not whitespace as `/\s/` has it, a whole character at a time
                     if (text.whitespaceLenAt(content, i) == 0) line_has_code = true;
@@ -435,6 +454,10 @@ pub fn getCommentLines(content: []const u8, allocator: Allocator) !std.AutoHashM
                     i += 1;
                 } else if (ch == '\'') {
                     state = .code;
+                } else if (std.mem.indexOfAnyPos(u8, content, i + 1, "'\\\n")) |pos| {
+                    i = pos - 1;
+                } else {
+                    i = len - 1;
                 }
             },
             .string_double => {
@@ -442,6 +465,10 @@ pub fn getCommentLines(content: []const u8, allocator: Allocator) !std.AutoHashM
                     i += 1;
                 } else if (ch == '"') {
                     state = .code;
+                } else if (std.mem.indexOfAnyPos(u8, content, i + 1, "\"\\\n")) |pos| {
+                    i = pos - 1;
+                } else {
+                    i = len - 1;
                 }
             },
             .string_template => {
@@ -454,6 +481,10 @@ pub fn getCommentLines(content: []const u8, allocator: Allocator) !std.AutoHashM
                     i += 1;
                 } else if (ch == '`') {
                     state = .code;
+                } else if (std.mem.indexOfAnyPos(u8, content, i + 1, "`$\\\n")) |pos| {
+                    i = pos - 1;
+                } else {
+                    i = len - 1;
                 }
             },
             .line_comment => {
@@ -467,6 +498,10 @@ pub fn getCommentLines(content: []const u8, allocator: Allocator) !std.AutoHashM
                 if (ch == '*' and next == '/') {
                     state = .code;
                     i += 1;
+                } else if (std.mem.indexOfAnyPos(u8, content, i + 1, "*\n")) |pos| {
+                    i = pos - 1;
+                } else {
+                    i = len - 1;
                 }
             },
         }

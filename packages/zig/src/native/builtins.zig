@@ -202,17 +202,25 @@ pub fn scan(
     const ext = fileExt(path, &ext_buf);
     const is_md = std.mem.eql(u8, ext, "md");
     const is_shell = isOneOf(ext, &.{ "sh", "bash", "zsh", "ksh", "dash" }) or text.hasShellShebang(content);
-    const quotes_sev: ?Severity = if (b.quotes == null or
+    const bad_quote: u8 = if (settings.quotes == .single) '"' else '\'';
+    var quotes_sev: ?Severity = if (b.quotes == null or
         isOneOf(ext, &.{ "json", "jsonc", "lock", "md", "yaml", "yml", "stx", "html", "htm", "vue" }) or
         is_shell or std.mem.endsWith(u8, path, "bun.lock")) null else b.quotes;
     // Code-level rules are off for non-code files
     const skip_code = is_md or isOneOf(ext, &.{ "yaml", "yml", "json", "jsonc" }) or is_shell;
     // `indentRuleSeverity`
     const indent_sev: ?Severity = if (is_md or isOneOf(ext, &.{ "stx", "html", "htm", "vue", "yaml", "yml" }) or is_shell) null else b.indent;
-    const debugger_sev = if (skip_code) null else b.no_debugger;
-    const console_sev = if (skip_code) null else b.no_console;
-    const curly_sev = b.no_template_curly_in_string;
-    const cond_sev = if (skip_code) null else b.no_cond_assign;
+    var debugger_sev = if (skip_code) null else b.no_debugger;
+    var console_sev = if (skip_code) null else b.no_console;
+    var curly_sev = b.no_template_curly_in_string;
+    var cond_sev = if (skip_code) null else b.no_cond_assign;
+
+    // Whole-file SIMD pre-filters: each check provably finds nothing if its required token is absent.
+    if (quotes_sev != null and std.mem.indexOfScalar(u8, content, bad_quote) == null) quotes_sev = null;
+    if (debugger_sev != null and std.mem.indexOf(u8, content, "debugger") == null) debugger_sev = null;
+    if (console_sev != null and std.mem.indexOf(u8, content, "console.log") == null) console_sev = null;
+    if (curly_sev != null and std.mem.indexOf(u8, content, "${") == null) curly_sev = null;
+    if (cond_sev != null and std.mem.indexOfScalar(u8, content, '=') == null) cond_sev = null;
     if (quotes_sev == null and indent_sev == null and debugger_sev == null and console_sev == null and curly_sev == null and cond_sev == null) return;
 
     // Lines inside fenced code blocks, for markdown
@@ -231,20 +239,21 @@ pub fn scan(
         }
     }
     var in_fenced: LineCursor = .{ .lines = fenced.items };
-    var in_template: LineCursor = .{ .lines = try lex.templateLiteralLines(allocator, content) };
+    const has_backtick = std.mem.indexOfScalar(u8, content, '`') != null;
+    var in_template: LineCursor = .{ .lines = if (has_backtick) try lex.templateLiteralLines(allocator, content) else &.{} };
 
-    const bad_quote: u8 = if (settings.quotes == .single) '"' else '\'';
     var quotes_reported = false;
     var regex_buf: std.ArrayList(u8) = .empty;
     var comment_buf: std.ArrayList(u8) = .empty;
     var blank_buf: std.ArrayList(u8) = .empty;
     var indent_help: ?[]const u8 = null;
+    const has_comments = comment_lines.count() > 0;
 
     var it = lex.lines(content);
     var line_no: u32 = 0;
     while (it.next()) |line| {
         line_no += 1;
-        if (comment_lines.contains(line_no)) continue;
+        if (has_comments and comment_lines.contains(line_no)) continue;
         const templ = in_template.has(line_no);
         // `stripComments(stripRegexLiterals(line))`, once per line
         var stripped: ?[]const u8 = null;
@@ -331,26 +340,28 @@ pub fn scan(
         }
 
         if (cond_sev) |sev| {
-            // Only a line naming one of the keywords can have a condition
-            const if_while = std.mem.indexOf(u8, line, "if") != null or std.mem.indexOf(u8, line, "while") != null;
-            const for_kw = std.mem.indexOf(u8, line, "for") != null;
-            if (if_while or for_kw) {
-                if (stripped == null) stripped = try lex.stripComments(allocator, try lex.stripRegexLiterals(allocator, line, &regex_buf), &comment_buf);
-                const cond_line = try cond.blankStrings(allocator, stripped.?, &blank_buf);
-                const kws = [_]cond.Keyword{ .if_while, .@"for" };
-                for (kws) |kw| {
-                    if (kw == .if_while and !if_while) continue;
-                    if (kw == .@"for" and !for_kw) continue;
-                    if (!cond.conditionAssigns(cond_line, kw)) continue;
-                    if (directives.isSuppressed("no-cond-assign", line_no, suppress)) continue;
-                    try out.append(allocator, .{
-                        .line = line_no,
-                        .column = cond.parenColumn(line, kw),
-                        .rule_id = "no-cond-assign",
-                        .message = "Unexpected assignment within a conditional expression",
-                        .severity = sev,
-                        .help = cond_help,
-                    });
+            // An assignment requires `=`, and only a line naming a control keyword can have a condition
+            if (std.mem.indexOfScalar(u8, line, '=') != null) {
+                const if_while = std.mem.indexOf(u8, line, "if") != null or std.mem.indexOf(u8, line, "while") != null;
+                const for_kw = std.mem.indexOf(u8, line, "for") != null;
+                if (if_while or for_kw) {
+                    if (stripped == null) stripped = try lex.stripComments(allocator, try lex.stripRegexLiterals(allocator, line, &regex_buf), &comment_buf);
+                    const cond_line = try cond.blankStrings(allocator, stripped.?, &blank_buf);
+                    const kws = [_]cond.Keyword{ .if_while, .@"for" };
+                    for (kws) |kw| {
+                        if (kw == .if_while and !if_while) continue;
+                        if (kw == .@"for" and !for_kw) continue;
+                        if (!cond.conditionAssigns(cond_line, kw)) continue;
+                        if (directives.isSuppressed("no-cond-assign", line_no, suppress)) continue;
+                        try out.append(allocator, .{
+                            .line = line_no,
+                            .column = cond.parenColumn(line, kw),
+                            .rule_id = "no-cond-assign",
+                            .message = "Unexpected assignment within a conditional expression",
+                            .severity = sev,
+                            .help = cond_help,
+                        });
+                    }
                 }
             }
         }

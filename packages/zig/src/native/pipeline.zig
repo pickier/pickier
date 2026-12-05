@@ -107,6 +107,7 @@ pub fn lintFile(allocator: Allocator, path: []const u8, content: []const u8, set
     var issues: std.ArrayList(Issue) = .empty;
     try builtins.scan(allocator, path, content, settings, &suppress, &comment_lines, &issues);
 
+    const has_comment_lines = comment_lines.count() > 0;
     var raw: std.ArrayList(Issue) = .empty;
     for (settings.rules, 0..) |rule, rule_index| {
         if (!ruleApplies(rule.id, path)) continue;
@@ -127,10 +128,12 @@ pub fn lintFile(allocator: Allocator, path: []const u8, content: []const u8, set
                 issue.help = try defaultHelp(allocator, rule.id);
             if (rule.severity) |sev| issue.severity = sev;
             if (directives.isSuppressed(issue.rule_id, issue.line, &suppress)) continue;
-            if (comment_lines.get(issue.line) != null and skipOnCommentLine(issue.rule_id)) continue;
+            if (has_comment_lines and comment_lines.get(issue.line) != null and skipOnCommentLine(issue.rule_id)) continue;
             try issues.append(allocator, issue);
         }
     }
+
+    if (issues.items.len <= 1) return issues.items;
 
     // Dedupe by line:column:ruleId, keeping the first
     var seen = std.HashMap(DedupeKey, void, DedupeContext, std.hash_map.default_max_load_percentage).init(allocator);

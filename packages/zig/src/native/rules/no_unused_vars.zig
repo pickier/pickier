@@ -1392,7 +1392,19 @@ const Checker = struct {
         return null;
     }
 
-    fn checkLines(self: *Checker, starts_in_template: []const bool) !void {
+    fn checkLines(self: *Checker, starts_in_template: []const bool, has_fn: bool, has_arrow: bool) !void {
+        if (!has_fn and !has_arrow) return;
+        if (!has_arrow) {
+            // Only `function` declarations can trigger; skip regex/quote/template cleanups used only for arrows.
+            for (self.lines, 0..) |line, i| {
+                if (js.startsWith(js.trimStart(line), "//")) continue;
+                if (starts_in_template[i]) continue;
+                if (findFunctionKeyword(self.executable_lines[i])) |func_idx| {
+                    try self.functionParams(i, line, self.executable_lines[i], func_idx);
+                }
+            }
+            return;
+        }
         var st: MainState = .{};
         for (self.lines, 0..) |line, i| {
             // Comment-only lines
@@ -1414,7 +1426,7 @@ const Checker = struct {
                 !has.backtick and !has.single and !has.double;
             if (!plain_line) code_clean = try self.maskTemplates(&st, code_clean);
 
-            if (has.f) {
+            if (has_fn and has.f) {
                 if (findFunctionKeyword(self.executable_lines[i])) |func_idx| {
                     try self.functionParams(i, line, self.executable_lines[i], func_idx);
                     continue;
@@ -1747,11 +1759,18 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
     const var_ignore = Pattern.compile(a, vars_pattern) catch return error.Declined;
     const arg_ignore = Pattern.compile(a, args_pattern) catch return error.Declined;
 
+    // Whole-file SIMD pre-filter: if a file has no variable declarations,
+    // functions, or arrows, this rule provably reports nothing.
+    const has_decl = js.containsBytes(ctx.content, "const") or js.containsBytes(ctx.content, "let") or js.containsBytes(ctx.content, "var");
+    const has_fn = js.containsBytes(ctx.content, "function");
+    const has_arrow = js.containsBytes(ctx.content, "=>");
+    if (!has_decl and !has_fn and !has_arrow) return;
+
     const text = try js.toUtf16(a, ctx.content);
     const lexed = try lexer.lexSource(a, @as([]const u16, text));
-    const code = try lexer.maskSource(a, @as([]const u16, text), .{ .comments = true }, lexed);
+    const code = try lexer.maskComments(a, @as([]const u16, text));
     const lines = try js.splitLines(a, code);
-    const executable = try lexer.maskSource(a, @as([]const u16, text), .{ .comments = true, .strings = true, .templates = true, .regex = true }, lexed);
+    const executable = try lexer.maskNonCode(a, @as([]const u16, text));
     const executable_lines = try js.splitLines(a, executable);
     // The lines start where the text's do: masking keeps every offset
     const line_starts = try a.alloc(usize, lines.len);
@@ -1769,6 +1788,6 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
         .vars_pattern = vars_pattern,
         .args_pattern = args_pattern,
     };
-    try checker.checkDeclarations(starts_in_template);
-    try checker.checkLines(starts_in_template);
+    if (has_decl) try checker.checkDeclarations(starts_in_template);
+    try checker.checkLines(starts_in_template, has_fn, has_arrow);
 }

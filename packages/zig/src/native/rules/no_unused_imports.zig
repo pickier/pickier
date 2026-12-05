@@ -14,68 +14,102 @@ const Allocator = std.mem.Allocator;
 
 const Binding = struct {
     name: Str,
-    /// 1-based
-    line: u32,
-    /// 0-based
-    column: usize,
+    /// UTF-16 offset of the binding token start (line/column computed lazily only if unused)
+    start: usize,
     type_only: bool,
 };
+
+fn lineAndCol(text: Str, offset: usize) struct { line: u32, column: usize } {
+    var line: u32 = 1;
+    var column: usize = 0;
+    for (text[0..offset]) |unit| {
+        if (unit == '\n') {
+            line += 1;
+            column = 0;
+        } else column += 1;
+    }
+    return .{ .line = line, .column = column };
+}
 
 pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) anyerror!void {
     // Every statement this rule reads starts with `import`
     if (!js.containsBytes(ctx.content, "import")) return;
     const allocator = ctx.allocator;
     const text = try js.toUtf16(allocator, ctx.content);
-    const tokens = try importTokens(allocator, text);
-    const declarations = try importSpans(allocator, text, tokens);
+    const lexed = try lexer.lexSource(allocator, text);
+    const declarations = try parseImportDeclarations(allocator, text, lexed);
     const bindings = declarations.bindings;
     if (bindings.items.len == 0) return;
 
-    // Exclude declaration spans, preserving every other same-line use and
-    // every UTF-16 offset used by the report. Reuse the cached lexed comment
-    // regions directly instead of re-lexing the entire file a second time.
-    const lexed = try lexer.lexSource(allocator, text);
-    const body = try allocator.dupe(u16, text);
-    for (lexed.regions) |region| {
-        if (region.kind != .comment) continue;
-        for (body[region.start..region.end]) |*unit| {
-            if (unit.* != '\n' and unit.* != '\r' and unit.* != 0x2028 and unit.* != 0x2029) unit.* = ' ';
-        }
-    }
-    for (declarations.spans.items) |span| {
-        for (body[span.start..span.end]) |*unit| {
-            if (unit.* != '\n' and unit.* != '\r' and unit.* != 0x2028 and unit.* != 0x2029) unit.* = ' ';
-        }
-    }
-    const searchable: Str = body;
-
     // `(?<![\w$])name(?![\w$])` matches exactly where a maximal `[\w$]` run
-    // equals the name: one pass over the runs marks the bound names seen.
+    // equals the name: one zero-copy pass over `text` skipping comments and
+    // import declaration spans, stopping as soon as every binding is seen.
     var seen: std.HashMapUnmanaged(Str, bool, js.StrContext, 80) = .empty;
     var lengths: u64 = 0;
+    var remaining: usize = 0;
     for (bindings.items) |b| {
-        try seen.put(allocator, b.name, false);
-        lengths |= @as(u64, 1) << @intCast(@min(b.name.len, 63));
-    }
-    const Scan = struct {
-        text: Str,
-        lengths: u64,
-        seen: *std.HashMapUnmanaged(Str, bool, js.StrContext, 80),
-
-        fn run(sc: *@This(), start: usize, end: usize) anyerror!void {
-            if (sc.lengths & (@as(u64, 1) << @intCast(@min(end - start, 63))) == 0) return;
-            if (sc.seen.getPtr(sc.text[start..end])) |v| v.* = true;
+        const gop = try seen.getOrPut(allocator, b.name);
+        if (!gop.found_existing) {
+            gop.value_ptr.* = false;
+            remaining += 1;
+            lengths |= @as(u64, 1) << @intCast(@min(b.name.len, 63));
         }
-    };
-    var scan: Scan = .{ .text = searchable, .lengths = lengths, .seen = &seen };
-    try js.forEachIdentRun(searchable, &scan, Scan.run);
+    }
+
+    const regions = lexed.regions;
+    const spans = declarations.spans.items;
+    var r_idx: usize = 0;
+    var s_idx: usize = 0;
+    var i: usize = 0;
+    while (i < text.len and remaining > 0) {
+        // Advance cursors past already-passed regions/spans
+        while (r_idx < regions.len and (regions[r_idx].kind != .comment or regions[r_idx].end <= i)) r_idx += 1;
+        while (s_idx < spans.len and spans[s_idx].end <= i) s_idx += 1;
+
+        if (r_idx < regions.len and regions[r_idx].start <= i) {
+            i = regions[r_idx].end;
+            continue;
+        }
+        if (s_idx < spans.len and spans[s_idx].start <= i) {
+            i = spans[s_idx].end;
+            continue;
+        }
+
+        // Next stop: either next comment start, next span start, or EOF
+        var limit = text.len;
+        if (r_idx < regions.len and regions[r_idx].start < limit) limit = regions[r_idx].start;
+        if (s_idx < spans.len and spans[s_idx].start < limit) limit = spans[s_idx].start;
+
+        while (i < limit) {
+            if (!js.isIdent(text[i])) {
+                i += 1;
+                continue;
+            }
+            const start = i;
+            i += 1;
+            while (i < limit and js.isIdent(text[i])) i += 1;
+            const len = i - start;
+            if (lengths & (@as(u64, 1) << @intCast(@min(len, 63))) != 0) {
+                if (seen.getPtr(text[start..i])) |v| {
+                    if (!v.*) {
+                        v.* = true;
+                        remaining -= 1;
+                        if (remaining == 0) break;
+                    }
+                }
+            }
+        }
+    }
+
+    if (remaining == 0) return;
 
     for (bindings.items) |b| {
         if (seen.get(b.name).?) continue;
+        const pos = lineAndCol(text, b.start);
         const name = try js.asciiToUtf8(allocator, b.name);
         try out.append(allocator, .{
-            .line = b.line,
-            .column = @intCast(b.column + 1),
+            .line = pos.line,
+            .column = @intCast(pos.column + 1),
             .rule_id = "pickier/no-unused-imports",
             .message = if (b.type_only)
                 try std.fmt.allocPrint(allocator, "'{s}' is imported as a type but never used", .{name})
@@ -98,53 +132,66 @@ const Declarations = struct {
     spans: std.ArrayList(Span) = .empty,
 };
 
-/// The shared lexer owns comments, quoted strings, templates and regexes.
-/// Only declaration grammar needs tokens; opaque regions cannot introduce an
-/// `import` keyword. All positions remain UTF-16, as in the TypeScript rule.
-fn importTokens(allocator: Allocator, text: Str) ![]Token {
-    const lexed = try lexer.lexSource(allocator, text);
-    var tokens: std.ArrayList(Token) = .empty;
-    var at: usize = 0;
-    var region_index: usize = 0;
-    var template_index: usize = 0;
-    while (at < text.len) {
-        while (template_index < lexed.templates.len and lexed.templates[template_index][1] < at) template_index += 1;
-        if (template_index < lexed.templates.len and lexed.templates[template_index][0] == at) {
-            at = @min(text.len, lexed.templates[template_index][1] + 1);
-            template_index += 1;
-            continue;
-        }
-        while (region_index < lexed.regions.len and lexed.regions[region_index].end <= at) region_index += 1;
-        if (region_index < lexed.regions.len) {
-            const region = lexed.regions[region_index];
-            const opening = region.start -| (if (region.kind == .comment) @as(usize, 2) else 1);
-            if (opening == at and region.kind != .template) {
-                const start = at;
-                at = @min(text.len, region.end + @as(usize, if (region.kind == .comment and text[start + 1] == '*') 2 else if (region.kind == .comment) 0 else 1));
-                if (region.kind == .string and region.end < text.len and text[region.end] == text[start]) {
-                    try tokens.append(allocator, .{ .kind = .string, .start = start, .end = at });
-                }
-                if (region.kind == .regex) while (at < text.len and js.isWord(text[at])) : (at += 1) {};
-                region_index += 1;
+/// On-demand token cursor over `text` using the shared `lexed` opaque regions.
+/// Lets us parse only candidate `import` statements without allocating a token
+/// array for the entire file.
+const TokenCursor = struct {
+    text: Str,
+    lexed: lexer.LexResult,
+    at: usize,
+    region_index: usize,
+    template_index: usize,
+
+    fn init(text: Str, lexed: lexer.LexResult, start_at: usize, region_index: usize, template_index: usize) TokenCursor {
+        return .{
+            .text = text,
+            .lexed = lexed,
+            .at = start_at,
+            .region_index = region_index,
+            .template_index = template_index,
+        };
+    }
+
+    fn next(self: *TokenCursor) ?Token {
+        while (self.at < self.text.len) {
+            while (self.template_index < self.lexed.templates.len and self.lexed.templates[self.template_index][1] < self.at) self.template_index += 1;
+            if (self.template_index < self.lexed.templates.len and self.lexed.templates[self.template_index][0] == self.at) {
+                self.at = @min(self.text.len, self.lexed.templates[self.template_index][1] + 1);
+                self.template_index += 1;
                 continue;
             }
+            while (self.region_index < self.lexed.regions.len and self.lexed.regions[self.region_index].end <= self.at) self.region_index += 1;
+            if (self.region_index < self.lexed.regions.len) {
+                const region = self.lexed.regions[self.region_index];
+                const opening = region.start -| (if (region.kind == .comment) @as(usize, 2) else 1);
+                if (opening == self.at and region.kind != .template) {
+                    const start = self.at;
+                    self.at = @min(self.text.len, region.end + @as(usize, if (region.kind == .comment and self.text[start + 1] == '*') 2 else if (region.kind == .comment) 0 else 1));
+                    self.region_index += 1;
+                    if (region.kind == .string and region.end < self.text.len and self.text[region.end] == self.text[start]) {
+                        return .{ .kind = .string, .start = start, .end = self.at };
+                    }
+                    if (region.kind == .regex) while (self.at < self.text.len and js.isWord(self.text[self.at])) : (self.at += 1) {};
+                    continue;
+                }
+            }
+            if (self.text[self.at] <= 0x20 or js.isWs(self.text[self.at])) {
+                self.at += 1;
+                continue;
+            }
+            const start = self.at;
+            if (importWordPart(self.text[self.at])) {
+                self.at += 1;
+                while (self.at < self.text.len and importWordPart(self.text[self.at])) self.at += 1;
+                return .{ .kind = .word, .start = start, .end = self.at };
+            } else {
+                self.at += 1;
+                return .{ .kind = .punct, .start = start, .end = self.at };
+            }
         }
-        if (text[at] <= 0x20 or js.isWs(text[at])) {
-            at += 1;
-            continue;
-        }
-        const start = at;
-        if (importWordPart(text[at])) {
-            at += 1;
-            while (at < text.len and importWordPart(text[at])) at += 1;
-            try tokens.append(allocator, .{ .kind = .word, .start = start, .end = at });
-        } else {
-            at += 1;
-            try tokens.append(allocator, .{ .kind = .punct, .start = start, .end = at });
-        }
+        return null;
     }
-    return tokens.items;
-}
+};
 
 fn importWordPart(unit: u16) bool {
     if (unit <= 0x20 or js.isWs(unit)) return false;
@@ -154,113 +201,194 @@ fn importWordPart(unit: u16) bool {
     };
 }
 
-fn tokenIs(tokens: []const Token, text: Str, index: usize, comptime value: []const u8) bool {
-    return index < tokens.len and js.eql(text[tokens[index].start..tokens[index].end], value);
+fn tokIs(text: Str, tok: ?Token, comptime value: []const u8) bool {
+    const t = tok orelse return false;
+    return js.eql(text[t.start..t.end], value);
 }
 
-fn tokenKind(tokens: []const Token, index: usize, kind: @FieldType(Token, "kind")) bool {
-    return index < tokens.len and tokens[index].kind == kind;
+fn tokKind(tok: ?Token, kind: @FieldType(Token, "kind")) bool {
+    const t = tok orelse return false;
+    return t.kind == kind;
 }
 
-fn recordToken(allocator: Allocator, text: Str, tokens: []const Token, index: usize, type_only: bool, bindings: *std.ArrayList(Binding)) !void {
-    if (!tokenKind(tokens, index, .word)) return;
-    const token = tokens[index];
-    const name = text[token.start..token.end];
+fn recordBinding(allocator: Allocator, text: Str, tok: ?Token, type_only: bool, bindings: *std.ArrayList(Binding)) !void {
+    const t = tok orelse return;
+    if (t.kind != .word) return;
+    const name = text[t.start..t.end];
     if (name.len == 0 or !js.isIdentStart(name[0])) return;
     for (name[1..]) |unit| if (!js.isIdent(unit)) return;
-    var line: u32 = 1;
-    var column: usize = 0;
-    for (text[0..token.start]) |unit| {
-        if (unit == '\n') {
-            line += 1;
-            column = 0;
-        } else column += 1;
-    }
-    try bindings.append(allocator, .{ .name = name, .line = line, .column = column, .type_only = type_only });
+    try bindings.append(allocator, .{ .name = name, .start = t.start, .type_only = type_only });
 }
 
-fn importSpans(allocator: Allocator, text: Str, tokens: []const Token) !Declarations {
-    var declarations: Declarations = .{};
-    var i: usize = 0;
-    while (i < tokens.len) : (i += 1) {
-        if (!tokenKind(tokens, i, .word) or !tokenIs(tokens, text, i, "import") or
-            (i > 0 and tokenIs(tokens, text, i - 1, "."))) continue;
-        const start = i;
-        var cursor = i + 1;
-        var type_only = false;
-        var bindings: std.ArrayList(Binding) = .empty;
-        if (tokenIs(tokens, text, cursor, "type") and
-            (tokenIs(tokens, text, cursor + 1, "{") or tokenIs(tokens, text, cursor + 1, "*") or
-                (tokenKind(tokens, cursor + 1, .word) and !tokenIs(tokens, text, cursor + 1, "from"))))
-        {
-            type_only = true;
-            cursor += 1;
-        }
-        if (!tokenKind(tokens, cursor, .string)) {
-            if (tokenKind(tokens, cursor, .word)) {
-                try recordToken(allocator, text, tokens, cursor, type_only, &bindings);
-                cursor += 1;
-                if (tokenIs(tokens, text, cursor, ",")) cursor += 1;
+/// True when the token immediately preceding `pos` (ignoring whitespace and comments) is `.`.
+fn precededByDot(text: Str, lexed: lexer.LexResult, pos: usize, region_hint: usize) bool {
+    var k = pos;
+    var r = region_hint;
+    while (k > 0) {
+        while (k > 0 and (text[k - 1] <= 0x20 or js.isWs(text[k - 1]))) k -= 1;
+        if (k == 0) return false;
+        // Skip over a comment ending right at `k`
+        while (r > 0 and lexed.regions[r - 1].start >= k) r -= 1;
+        if (r > 0) {
+            const reg = lexed.regions[r - 1];
+            if (reg.kind == .comment) {
+                const opening = reg.start -| 2;
+                const closing = @min(text.len, reg.end + @as(usize, if (opening + 1 < text.len and text[opening + 1] == '*') 2 else 0));
+                if (closing == k) {
+                    k = opening;
+                    r -= 1;
+                    continue;
+                }
             }
-            if (tokenIs(tokens, text, cursor, "*")) {
-                cursor += 1;
-                if (!tokenIs(tokens, text, cursor, "as")) continue;
-                cursor += 1;
-                if (!tokenKind(tokens, cursor, .word)) continue;
-                try recordToken(allocator, text, tokens, cursor, type_only, &bindings);
-                cursor += 1;
-            } else if (tokenIs(tokens, text, cursor, "{")) {
-                cursor += 1;
+        }
+        return text[k - 1] == '.';
+    }
+    return false;
+}
+
+fn parseImportDeclarations(allocator: Allocator, text: Str, lexed: lexer.LexResult) !Declarations {
+    var declarations: Declarations = .{};
+    var bindings: std.ArrayList(Binding) = .empty;
+    var at: usize = 0;
+    var r_idx: usize = 0;
+    var t_idx: usize = 0;
+
+    while (js.indexOfLit(text, at, "import")) |found| {
+        // Advance template/region cursors up to `found`
+        while (t_idx < lexed.templates.len and lexed.templates[t_idx][1] < found) t_idx += 1;
+        if (t_idx < lexed.templates.len and lexed.templates[t_idx][0] <= found) {
+            at = @min(text.len, lexed.templates[t_idx][1] + 1);
+            t_idx += 1;
+            continue;
+        }
+        while (r_idx < lexed.regions.len and lexed.regions[r_idx].end <= found) r_idx += 1;
+        if (r_idx < lexed.regions.len) {
+            const reg = lexed.regions[r_idx];
+            const opening = reg.start -| (if (reg.kind == .comment) @as(usize, 2) else 1);
+            if (reg.kind != .template and opening <= found) {
+                const closing = @min(text.len, reg.end + @as(usize, if (reg.kind == .comment and opening + 1 < text.len and text[opening + 1] == '*') 2 else if (reg.kind == .comment) 0 else 1));
+                at = @max(found + 1, closing);
+                r_idx += 1;
+                continue;
+            }
+        }
+
+        // Must be a whole `import` word token, not preceded by `.`
+        if ((found > 0 and importWordPart(text[found - 1])) or (found + 6 < text.len and importWordPart(text[found + 6]))) {
+            at = found + 6;
+            continue;
+        }
+        if (precededByDot(text, lexed, found, r_idx)) {
+            at = found + 6;
+            continue;
+        }
+
+        // Parse the import statement starting right after `import`
+        var cur = TokenCursor.init(text, lexed, found + 6, r_idx, t_idx);
+        var tok = cur.next();
+        var type_only = false;
+        bindings.clearRetainingCapacity();
+
+        if (tokIs(text, tok, "type")) {
+            var peek_cur = cur;
+            const nxt = peek_cur.next();
+            if (tokIs(text, nxt, "{") or tokIs(text, nxt, "*") or (tokKind(nxt, .word) and !tokIs(text, nxt, "from"))) {
+                type_only = true;
+                tok = nxt;
+                cur = peek_cur;
+            }
+        }
+        if (!tokKind(tok, .string)) {
+            if (tokKind(tok, .word)) {
+                try recordBinding(allocator, text, tok, type_only, &bindings);
+                tok = cur.next();
+                if (tokIs(text, tok, ",")) tok = cur.next();
+            }
+            if (tokIs(text, tok, "*")) {
+                tok = cur.next();
+                if (!tokIs(text, tok, "as")) {
+                    at = found + 6;
+                    continue;
+                }
+                tok = cur.next();
+                if (!tokKind(tok, .word)) {
+                    at = found + 6;
+                    continue;
+                }
+                try recordBinding(allocator, text, tok, type_only, &bindings);
+                tok = cur.next();
+            } else if (tokIs(text, tok, "{")) {
+                tok = cur.next();
                 var valid = true;
-                while (cursor < tokens.len and !tokenIs(tokens, text, cursor, "}")) {
+                while (tok != null and !tokIs(text, tok, "}")) {
                     var specifier_type = type_only;
-                    if (tokenIs(tokens, text, cursor, "type") and
-                        !tokenIs(tokens, text, cursor + 1, ",") and !tokenIs(tokens, text, cursor + 1, "}") and !tokenIs(tokens, text, cursor + 1, "as"))
-                    {
-                        specifier_type = true;
-                        cursor += 1;
+                    if (tokIs(text, tok, "type")) {
+                        var peek_cur = cur;
+                        const nxt = peek_cur.next();
+                        if (!tokIs(text, nxt, ",") and !tokIs(text, nxt, "}") and !tokIs(text, nxt, "as")) {
+                            specifier_type = true;
+                            tok = nxt;
+                            cur = peek_cur;
+                        }
                     }
-                    var local = cursor;
-                    cursor += 1;
-                    if (!tokenKind(tokens, local, .word) and !tokenKind(tokens, local, .string)) {
+                    var local = tok;
+                    tok = cur.next();
+                    if (!tokKind(local, .word) and !tokKind(local, .string)) {
                         valid = false;
                         break;
                     }
-                    if (tokenIs(tokens, text, cursor, "as")) {
-                        cursor += 1;
-                        local = cursor;
-                        cursor += 1;
+                    if (tokIs(text, tok, "as")) {
+                        local = cur.next();
+                        tok = cur.next();
                     }
-                    try recordToken(allocator, text, tokens, local, specifier_type, &bindings);
-                    if (!tokenIs(tokens, text, cursor, ",")) break;
-                    cursor += 1;
+                    try recordBinding(allocator, text, local, specifier_type, &bindings);
+                    if (!tokIs(text, tok, ",")) break;
+                    tok = cur.next();
                 }
-                if (!valid or !tokenIs(tokens, text, cursor, "}")) continue;
-                cursor += 1;
+                if (!valid or !tokIs(text, tok, "}")) {
+                    at = found + 6;
+                    continue;
+                }
+                tok = cur.next();
             }
-            if (!tokenIs(tokens, text, cursor, "from")) continue;
-            cursor += 1;
-        }
-        if (!tokenKind(tokens, cursor, .string)) continue;
-        var end = tokens[cursor].end;
-        cursor += 1;
-        if ((tokenIs(tokens, text, cursor, "with") or tokenIs(tokens, text, cursor, "assert")) and tokenIs(tokens, text, cursor + 1, "{")) {
-            cursor += 2;
-            var depth: usize = 1;
-            while (cursor < tokens.len and depth > 0) : (cursor += 1) {
-                if (tokenIs(tokens, text, cursor, "{")) depth += 1;
-                if (tokenIs(tokens, text, cursor, "}")) depth -= 1;
-                end = tokens[cursor].end;
+            if (!tokIs(text, tok, "from")) {
+                at = found + 6;
+                continue;
             }
-            if (depth != 0) continue;
+            tok = cur.next();
         }
-        if (tokenIs(tokens, text, cursor, ";")) {
-            end = tokens[cursor].end;
-            cursor += 1;
+        if (!tokKind(tok, .string)) {
+            at = found + 6;
+            continue;
+        }
+        var end = tok.?.end;
+        var next_cur = cur;
+        var after = next_cur.next();
+        if (tokIs(text, after, "with") or tokIs(text, after, "assert")) {
+            var attr_cur = next_cur;
+            const brace = attr_cur.next();
+            if (tokIs(text, brace, "{")) {
+                var depth: usize = 1;
+                var attr_tok = attr_cur.next();
+                while (attr_tok != null and depth > 0) : (attr_tok = attr_cur.next()) {
+                    if (tokIs(text, attr_tok, "{")) depth += 1;
+                    if (tokIs(text, attr_tok, "}")) depth -= 1;
+                    end = attr_tok.?.end;
+                }
+                if (depth != 0) {
+                    at = found + 6;
+                    continue;
+                }
+                next_cur = attr_cur;
+                after = attr_tok;
+            }
+        }
+        if (tokIs(text, after, ";")) {
+            end = after.?.end;
         }
         try declarations.bindings.appendSlice(allocator, bindings.items);
-        try declarations.spans.append(allocator, .{ .start = tokens[start].start, .end = end });
-        i = cursor - 1;
+        try declarations.spans.append(allocator, .{ .start = found, .end = end });
+        at = end;
     }
     return declarations;
 }
