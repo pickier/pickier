@@ -1,4 +1,5 @@
 import type { PickierPlugin } from '../types'
+import { cssPlugin } from './css'
 import { eslintPlugin } from './eslint'
 import { generalPlugin } from './general'
 import { jsonPlugin } from './json'
@@ -30,6 +31,7 @@ export function getAllPlugins(): PickierPlugin[] {
     markdownPlugin, // markdown/ prefix for markdown rules
     shellPlugin, // shell/ prefix for shell script rules
     stxPlugin, // stx/ prefix for STX template & component rules
+    cssPlugin, // css/ prefix for CSS stylesheet rules
     jsonPlugin, // json/ prefix for JSON & JSONC validation rules
     yamlPlugin, // yaml/ prefix for YAML validation rules
     spellPlugin, // spell/ prefix for spell-check rules (requires ts-spell-check)

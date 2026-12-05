@@ -1015,7 +1015,7 @@ function getPluginPlan(cfg: PickierConfig): PluginPlan {
       // bare rule names within the code-plugin group, while keeping file-type
       // plugins (markdown, shell, stx, publint, lockfile) independent so e.g.
       // `stx/no-multi-spaces` is never shadowed by `style/no-multi-spaces`.
-      const isFileScopedPlugin = plugin.name === 'markdown' || plugin.name === 'shell' || plugin.name === 'stx' || plugin.name === 'json' || plugin.name === 'yaml' || plugin.name === 'publint' || plugin.name === 'lockfile'
+      const isFileScopedPlugin = plugin.name === 'markdown' || plugin.name === 'shell' || plugin.name === 'stx' || plugin.name === 'css' || plugin.name === 'json' || plugin.name === 'yaml' || plugin.name === 'publint' || plugin.name === 'lockfile'
       const dedupKey = isFileScopedPlugin ? `${plugin.name}/${ruleName}` : ruleName
       if (executedRules.has(dedupKey))
         continue
@@ -1075,6 +1075,8 @@ function shouldRunPlannedRule(rule: PlannedRule, filePath: string, content: stri
       return isShellPath(filePath, content)
     case 'stx':
       return /\.stx$/i.test(filePath)
+    case 'css':
+      return /\.css$/i.test(filePath)
     case 'json':
       return /\.jsonc?$/i.test(filePath)
     case 'yaml':
@@ -1410,7 +1412,7 @@ function removeDebuggerLines(filePath: string, content: string, cfg: PickierConf
   const ext = filePath.split('.').pop()?.toLowerCase() ?? ''
   const isShellFile = ext === 'sh' || ext === 'bash' || ext === 'zsh' || ext === 'ksh' || ext === 'dash'
     || /^#!\s*(?:\/usr\/bin\/env\s+)?(?:ba|z|k|da)?sh\b/.test(content)
-  if (ext === 'md' || ext === 'yaml' || ext === 'yml' || ext === 'json' || ext === 'jsonc' || isShellFile)
+  if (ext === 'md' || ext === 'yaml' || ext === 'yml' || ext === 'json' || ext === 'jsonc' || ext === 'css' || isShellFile)
     return content
   const dbgLine = /^\s*debugger\b/
   const linesInTemplate = templateLiteralLines(content)
@@ -2266,7 +2268,7 @@ export function scanContentOptimized(
     || /^#!\s*(?:\/usr\/bin\/env\s+)?(?:ba|z|k|da)?sh\b/.test(content)
   const quotesSeverity = resolveRuleSeverity(cfg, 'quotes', ['style/quotes'], 'warn')
   const skipQuotesCheck = !quotesSeverity
-    || fileExt === 'json' || fileExt === 'jsonc' || fileExt === 'lock'
+    || fileExt === 'json' || fileExt === 'jsonc' || fileExt === 'lock' || fileExt === 'css'
     || isMd || fileExt === 'yaml' || fileExt === 'yml'
     // .stx templates legitimately mix HTML attribute quotes (double) with JS
     // expression quotes (single), so the rule produces noise here.
@@ -2274,7 +2276,7 @@ export function scanContentOptimized(
     || isShell
     || filePath.endsWith('bun.lock')
   // Skip code-level rules for non-code files (markdown, yaml, etc.)
-  const skipCodeRules = isMd || fileExt === 'yaml' || fileExt === 'yml' || fileExt === 'json' || fileExt === 'jsonc' || isShell
+  const skipCodeRules = isMd || fileExt === 'yaml' || fileExt === 'yml' || fileExt === 'json' || fileExt === 'jsonc' || fileExt === 'css' || isShell
   const indentSeverity = indentRuleSeverity(filePath, content, cfg)
   let quotesReported = false
   // Every built-in rule resolves its severity the same way plugin rules do:

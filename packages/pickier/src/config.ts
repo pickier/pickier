@@ -293,6 +293,15 @@ export const defaultConfig: PickierConfig = {
     'stx/script-imports': 'error',
     'stx/no-unused-script-imports': 'warn',
     'stx/no-inline-dom-access': 'off',
+    // CSS stylesheet rules
+    'css/no-trailing-spaces': 'warn',
+    'css/color-hex-case': 'warn',
+    'css/zero-unit': 'warn',
+    'css/no-invalid-hex': 'error',
+    'css/no-empty-blocks': 'warn',
+    'css/no-duplicate-properties': 'warn',
+    'css/no-duplicate-selectors': 'warn',
+    'css/no-important': 'off',
     // JSON / JSONC validation rules
     'json/no-trailing-comma': 'error',
     'json/no-comments': 'error',
@@ -318,6 +327,7 @@ const RUNTIME_ENV = new Set([
   'PICKIER_CONCURRENCY',
   'PICKIER_DIAGNOSTICS',
   'PICKIER_FAIL_ON_WARNINGS',
+  'PICKIER_TIMING',
   'PICKIER_NO_AUTO_CONFIG',
   'PICKIER_RULE_TIMEOUT_MS',
   'PICKIER_TIMEOUT_MS',

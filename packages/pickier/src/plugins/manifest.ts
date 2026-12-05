@@ -7,7 +7,7 @@
  * Markdown, shell or package.json rules. Kept in step with the plugins by
  * test/plugin/lazy-plugins.test.ts.
  */
-export const LAZY_PLUGIN_RULES: Record<'markdown' | 'shell' | 'stx' | 'json' | 'yaml' | 'spell' | 'lockfile' | 'publint', Record<string, boolean>> = {
+export const LAZY_PLUGIN_RULES: Record<'markdown' | 'shell' | 'stx' | 'css' | 'json' | 'yaml' | 'spell' | 'lockfile' | 'publint', Record<string, boolean>> = {
   markdown: {
     'heading-increment': true,
     'heading-style': true,
@@ -134,6 +134,16 @@ export const LAZY_PLUGIN_RULES: Record<'markdown' | 'shell' | 'stx' | 'json' | '
     'script-imports': false,
     'no-unused-script-imports': true,
     'no-inline-dom-access': false,
+  },
+  css: {
+    'no-trailing-spaces': true,
+    'color-hex-case': true,
+    'zero-unit': true,
+    'no-invalid-hex': false,
+    'no-empty-blocks': false,
+    'no-duplicate-properties': false,
+    'no-duplicate-selectors': false,
+    'no-important': false,
   },
   json: {
     'no-trailing-comma': true,
