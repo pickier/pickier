@@ -38,6 +38,15 @@ import {
   noPositiveTabindexRule,
   validElseRule,
 } from '../rules/stx/directives-and-a11y'
+import {
+  noDeprecatedHtmlTagsRule,
+  noEmptyHeadingRule,
+  noRedundantRolesRule,
+  noScriptUrlRule,
+  noVoidElementChildrenRule,
+  preferShorthandBooleanAttributeRule,
+  requireIframeTitleRule,
+} from '../rules/stx/html-hygiene'
 import { maxAttributesPerLineRule } from '../rules/stx/max-attributes-per-line'
 import {
   noInlineDomAccessRule,
@@ -88,6 +97,7 @@ export const stxPlugin: PickierPlugin = {
     'no-useless-mustaches': stxOnly(noUselessMustachesRule),
     'no-duplicate-class': stxOnly(noDuplicateClassRule),
     'no-empty-attribute': stxOnly(noEmptyAttributeRule),
+    'prefer-shorthand-boolean-attribute': stxOnly(preferShorthandBooleanAttributeRule),
     'consistent-directive-style': stxOnly(consistentDirectiveStyleRule),
     'html-comment-content-spacing': stxOnly(htmlCommentContentSpacingRule),
     'no-trailing-spaces': stxOnly(stxNoTrailingSpacesRule),
@@ -110,6 +120,12 @@ export const stxPlugin: PickierPlugin = {
     'no-aria-hidden-on-focusable': stxOnly(noAriaHiddenOnFocusableRule),
     'no-nested-interactive': stxOnly(noNestedInteractiveRule),
     'no-positive-tabindex': stxOnly(noPositiveTabindexRule),
+    'no-script-url': stxOnly(noScriptUrlRule),
+    'no-deprecated-html-tags': stxOnly(noDeprecatedHtmlTagsRule),
+    'require-iframe-title': stxOnly(requireIframeTitleRule),
+    'no-redundant-roles': stxOnly(noRedundantRolesRule),
+    'no-void-element-children': stxOnly(noVoidElementChildrenRule),
+    'no-empty-heading': stxOnly(noEmptyHeadingRule),
     'valid-else': stxOnly(validElseRule),
     'no-dupe-else-if': stxOnly(noDupeElseIfRule),
     'no-autofocus': stxOnly(noAutofocusRule),
