@@ -1,3 +1,55 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.2.0...v0.2.1)
+
+## ✨ Features
+
+- **native**: port no-alert, no-eval, no-with, and no-caller to Zig (56 native rule IDs) ([aa4a1fa](https://github.com/pickier/pickier/commit/aa4a1fa)) _(by Chris)_
+- **native**: port ts/array-type, no-new-wrappers, no-proto, and use-isnan to Zig ([cbf50b7](https://github.com/pickier/pickier/commit/cbf50b7)) _(by Chris)_
+- **native**: port eslint/no-var, general/no-irregular-whitespace, ts/no-empty-interface, and ts/no-non-null-assertion to Zig ([7e940f8](https://github.com/pickier/pickier/commit/7e940f8)) _(by Chris)_
+- **native**: port style/no-tabs, ts/no-ts-export-equal, and ts/no-require-imports to Zig ([8157254](https://github.com/pickier/pickier/commit/8157254)) _(by Chris)_
+- **cli**: handle --fix, --dry-run, --fix-dry-run, --max-warnings, and --flag=value in fast path ([ba1329a](https://github.com/pickier/pickier/commit/ba1329a)) _(by Chris)_
+- **native**: port style/padded-blocks, style/no-mixed-spaces-and-tabs, and style/spaced-comment to Zig ([42e6659](https://github.com/pickier/pickier/commit/42e6659)) _(by Chris)_
+- **rules**: add safe auto-fixers for regexp/no-useless-lazy and style/top-level-function ([f999704](https://github.com/pickier/pickier/commit/f999704)) _(by Chris)_
+- **cli**: respect NO_COLOR / --no-color and add --output-file (-o) report output ([c40839b](https://github.com/pickier/pickier/commit/c40839b)) _(by Chris)_
+- **markdown**: add safe auto-fixers for no-reversed-links and no-space-in-links ([6c9dd34](https://github.com/pickier/pickier/commit/6c9dd34)) _(by Chris)_
+- **rules**: add safe auto-fixers for style/no-mixed-spaces-and-tabs, style/brace-style, and general/no-regex-spaces ([2a4f64d](https://github.com/pickier/pickier/commit/2a4f64d)) _(by Chris)_
+
+## 🐛 Bug Fixes
+
+- **no-unused-vars**: read defaults inside destructured parameters as values ([d958479](https://github.com/pickier/pickier/commit/d958479)) _(by Chris)_
+- **quality**: make eslint/no-alert, eslint/no-eval, eslint/no-with, and eslint/no-caller lexer-aware ([86fde47](https://github.com/pickier/pickier/commit/86fde47)) _(by Chris)_
+- **quality**: make no-new-wrappers, no-proto, and use-isnan lexer-aware and add TS rule pre-filters ([0702aca](https://github.com/pickier/pickier/commit/0702aca)) _(by Chris)_
+- **style**: make object-curly, block, keyword, space-before-blocks, function-paren, and space-unary-ops fixers lexer-aware ([8ca0dde](https://github.com/pickier/pickier/commit/8ca0dde)) _(by Chris)_
+- **style**: make comma, semi, parens, array-bracket, and space-infix-ops fixers lexer-aware ([99661ab](https://github.com/pickier/pickier/commit/99661ab)) _(by Chris)_
+- **style**: make rest-spread, arrow-parens, computed-property, template-curly, and wrap-iife fixers lexer-aware ([a003547](https://github.com/pickier/pickier/commit/a003547)) _(by Chris)_
+- **quality**: make eslint/eqeqeq, eslint/no-var, and eslint/no-sparse-arrays lexer-aware ([6f86416](https://github.com/pickier/pickier/commit/6f86416)) _(by Chris)_
+- **rules**: add transformCodeRegions and make no-floating-decimal, new-parens, and no-ts-export-equal lexer-aware ([5a90e5b](https://github.com/pickier/pickier/commit/5a90e5b)) _(by Chris)_
+- **style**: use lexer in style/spaced-comment fixer so URLs, globs, and strings are never corrupted ([4efe64d](https://github.com/pickier/pickier/commit/4efe64d)) _(by Chris)_
+- **parallel**: re-queue dropped worker batch once to surviving sibling workers ([e8b79a2](https://github.com/pickier/pickier/commit/e8b79a2)) _(by Chris)_
+
+## ⚡ Performance Improvements
+
+- **rules**: add whole-file pre-filters to TS prefer-const, prefer-template, no-unused-vars, and STX script rules ([83fea31](https://github.com/pickier/pickier/commit/83fea31)) _(by Chris)_
+- **cache**: add stat mtime+size fast-path, dirty-skip saving, and prefix-stripped keys ([f7e4c45](https://github.com/pickier/pickier/commit/f7e4c45)) _(by Chris)_
+- **zig**: replace comment_lines HashMap with sorted slice + LineCursor and fast-path no-unused-vars ([5c4538a](https://github.com/pickier/pickier/commit/5c4538a)) _(by Chris)_
+- **markdown**: fast-path fence/inline-code tracking and pre-filter top markdown rules ([b684dcf](https://github.com/pickier/pickier/commit/b684dcf)) _(by Chris)_
+- **rules**: whole-file builtin scan fast-paths, O(N) json/no-duplicate-keys, and tailwind pre-filters ([041d346](https://github.com/pickier/pickier/commit/041d346)) _(by Chris)_
+- **core**: fix fast directory scan regex and eliminate redundant statSync/ignore passes ([2eb5671](https://github.com/pickier/pickier/commit/2eb5671)) _(by Chris)_
+- **zig**: pre-resolve batch rule dispatch/help and SIMD-accelerate rule scans ([6fa5980](https://github.com/pickier/pickier/commit/6fa5980)) _(by Chris)_
+- **zig**: SIMD-skip comment lines, whole-file builtin pre-filters, and zero-copy unused-imports ([bd92cb5](https://github.com/pickier/pickier/commit/bd92cb5)) _(by Chris)_
+- **format**: lazy format-only workers, skip redundant unmasking, and single-pass import usage scan ([26f2688](https://github.com/pickier/pickier/commit/26f2688)) _(by Chris)_
+- **config**: fast-path single local config file loading without bunfig startup ([259df82](https://github.com/pickier/pickier/commit/259df82)) _(by Chris)_
+- **core**: use dirent walking, fast-path ignore matcher and disable directives, and overlap native + TS linting ([2ac473d](https://github.com/pickier/pickier/commit/2ac473d)) _(by Chris)_
+- **zig**: cache per-file UTF-16 and lexer passes across native rules and add SIMD pre-filters ([b14c1e3](https://github.com/pickier/pickier/commit/b14c1e3)) _(by Chris)_
+- **zig**: reuse worker arenas, chunk job queue, zero-alloc empty results, and SIMD-skip comments ([599bfb6](https://github.com/pickier/pickier/commit/599bfb6)) _(by Chris)_
+
+## 📝 Documentation
+
+- **benchmarks**: showcase latest benchmark scores across docs, nav, homepage, CLI reference, and README ([ac15ae7](https://github.com/pickier/pickier/commit/ac15ae7)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.1.102...v0.2.0)
 
 ## ✨ Features
