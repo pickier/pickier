@@ -1,3 +1,13 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.2.1...v0.2.2)
+
+## 🐛 Bug Fixes
+
+- **no-unused-vars**: read a regex literal in a declaration as one value ([57edb30](https://github.com/pickier/pickier/commit/57edb30)) _(by glennmichael123)_
+
+## Contributors
+
+- _glennmichael123_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.2.0...v0.2.1)
 
 ## ✨ Features
