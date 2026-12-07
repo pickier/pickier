@@ -1,3 +1,17 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.1.102...v0.1.103)
+
+## 🐛 Bug Fixes
+
+- **no-unused-vars**: read a regex literal in a declaration as one value ([111ed9c](https://github.com/pickier/pickier/commit/111ed9c)) _(by glennmichael123)_
+
+## 💚 Continuous Integration
+
+- **release**: publish 0.1 patches under latest-0.1 ([8102a63](https://github.com/pickier/pickier/commit/8102a63)) _(by glennmichael123)_
+
+## Contributors
+
+- _glennmichael123_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.1.101...v0.1.102)
 
 ## 🐛 Bug Fixes
