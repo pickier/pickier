@@ -68,9 +68,12 @@ jobs:
           path: ${{ runner.temp }}/pickier-package-sdk
           if-no-files-found: error
 
+      # This branch carries patches to the 0.1 line, which main has moved past.
+      # Published under its own dist-tag, so `latest` stays the newest release
+      # and `^0.1` ranges still pick these up.
       - name: Publish
         working-directory: packages/pickier
-        run: pantry publish --npm --access public --ignore-scripts
+        run: pantry publish --npm --access public --ignore-scripts --tag latest-0.1
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
 
@@ -89,3 +92,12 @@ jobs:
             packages/pickier/bin/pickier-darwin-arm64.zip
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # GitHub marks a new release "Latest"; for a 0.1 patch that would point
+      # downloads at the older line.
+      - name: Keep the GitHub release off Latest
+        run: gh release edit "$RELEASE_TAG" --latest=false
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
