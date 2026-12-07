@@ -93,11 +93,14 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # GitHub marks a new release "Latest"; for a 0.1 patch that would point
-      # downloads at the older line.
-      - name: Keep the GitHub release off Latest
-        run: gh release edit "$RELEASE_TAG" --latest=false
+      # GitHub marks a new release "Latest", so a 0.1 patch would point
+      # downloads at the older line. The badge moves only by giving it to
+      # another release: `--latest=false` on the one holding it changes
+      # nothing (v0.1.103 kept it).
+      - name: Keep Latest on the newest release
+        run: |
+          newest=$(gh release list --exclude-drafts --exclude-pre-releases --limit 200 --json tagName -q '.[].tagName' | sort -V | tail -1)
+          gh release edit "$newest" --latest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
