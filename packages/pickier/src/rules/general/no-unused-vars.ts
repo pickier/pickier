@@ -399,56 +399,61 @@ export const noUnusedVarsRule: RuleModule = {
 
     // Function parameters: function foo(a,b) { ... } | const f = (a,b)=>{...} | const f=(x)=>x
     const getParamNames = (raw: string): string[] => {
-      // First, strip default values (everything after = including strings, objects, etc.)
-      // Need to find the = and strip everything after it while being aware of strings
+      // First, strip default values, wherever they are: after a parameter
+      // (`a = 1`) and inside a destructuring pattern (`{ terms = true } = {}`,
+      // `[c = false]`). A default is an expression, not a name: reading its
+      // words as parameters reported `true`, `'x'` or `2` as unused. Each
+      // default runs to the next comma or closing bracket at its own depth,
+      // so the parameters after it are still checked.
+      const QUOTES: Record<string, 'single' | 'double' | 'template'> = { '\'': 'single', '"': 'double', '`': 'template' }
+      const CLOSE: Record<string, string> = { single: '\'', double: '"', template: '`' }
+      const isAssignment = (s: string, i: number): boolean =>
+        s[i] === '=' && s[i + 1] !== '=' && s[i + 1] !== '>' && !'=!<>'.includes(s[i - 1] ?? '')
+      // The index just past a default value that starts at `start`.
+      const skipDefault = (s: string, start: number): number => {
+        let depth = 0
+        let angle = 0
+        let inStr: 'single' | 'double' | 'template' | null = null
+        let escaped = false
+        for (let i = start; i < s.length; i++) {
+          const ch = s[i]
+          if (inStr) {
+            if (escaped) escaped = false
+            else if (ch === '\\') escaped = true
+            else if (ch === CLOSE[inStr]) inStr = null
+            continue
+          }
+          if (QUOTES[ch]) inStr = QUOTES[ch]
+          else if (ch === '(' || ch === '{' || ch === '[') depth++
+          else if (ch === ')' || ch === '}' || ch === ']') {
+            if (depth === 0) return i
+            depth--
+          }
+          // Type arguments (`new Map<string, number>()`) hold commas too.
+          else if (ch === '<' && /[\w$]/.test(s[i - 1] ?? '')) angle++
+          else if (ch === '>' && angle > 0 && s[i - 1] !== '=') angle--
+          else if (ch === ',' && depth === 0 && angle === 0) return i
+        }
+        return s.length
+      }
       const stripDefaults = (s: string): string => {
         let result = ''
         let inStr: 'single' | 'double' | 'template' | null = null
         let escaped = false
-        let depth = 0 // for (), {}, []
-
         for (let i = 0; i < s.length; i++) {
           const ch = s[i]
-
-          if (escaped) {
-            escaped = false
+          if (inStr) {
+            if (escaped) escaped = false
+            else if (ch === '\\') escaped = true
+            else if (ch === CLOSE[inStr]) inStr = null
+            result += ch
             continue
           }
-
-          if (ch === '\\' && inStr) {
-            escaped = true
+          if (QUOTES[ch]) inStr = QUOTES[ch]
+          else if (isAssignment(s, i)) {
+            i = skipDefault(s, i + 1) - 1
             continue
           }
-
-          if (!inStr) {
-            if (ch === '\'') {
-              inStr = 'single'
-            }
-            else if (ch === '"') {
-              inStr = 'double'
-            }
-            else if (ch === '`') {
-              inStr = 'template'
-            }
-            else if (ch === '(' || ch === '{' || ch === '[') {
-              depth++
-            }
-            else if (ch === ')' || ch === '}' || ch === ']') {
-              depth--
-            }
-            else if (ch === '=' && depth === 0) {
-              // Found assignment, strip everything from here
-              return result
-            }
-          }
-          else {
-            if ((inStr === 'single' && ch === '\'')
-              || (inStr === 'double' && ch === '"')
-              || (inStr === 'template' && ch === '`')) {
-              inStr = null
-            }
-          }
-
           result += ch
         }
         return result
@@ -504,7 +509,8 @@ export const noUnusedVarsRule: RuleModule = {
                 else if (c === '<') {
                   angleDepth++
                 }
-                else if (c === '>') {
+                // The `>` of a function type's `=>` closes no type argument.
+                else if (c === '>' && s[i - 1] !== '=') {
                   angleDepth--
                 }
                 else if (c === '(' || c === '{' || c === '[') {

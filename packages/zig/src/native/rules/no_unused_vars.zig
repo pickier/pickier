@@ -41,6 +41,52 @@ fn isCloseBracket(c: u16) bool {
     return c == ')' or c == ']' or c == '}';
 }
 
+/// A default's `=`: not `==`, `=>`, `<=`, `>=` or `!=`.
+fn isDefaultAssignment(s: Str, i: usize) bool {
+    if (s[i] != '=') return false;
+    if (i + 1 < s.len and (s[i + 1] == '=' or s[i + 1] == '>')) return false;
+    if (i > 0) switch (s[i - 1]) {
+        '=', '!', '<', '>' => return false,
+        else => {},
+    };
+    return true;
+}
+
+/// Where a default value that starts at `start` ends: the next comma or
+/// closing bracket at its own depth. Type arguments (`new Map<K, V>()`)
+/// hold commas too.
+fn skipDefault(s: Str, start: usize) usize {
+    var depth: i32 = 0;
+    var angle: i32 = 0;
+    var in_str: Quote = .none;
+    var escaped = false;
+    var i = start;
+    while (i < s.len) : (i += 1) {
+        const ch = s[i];
+        if (in_str != .none) {
+            if (escaped) {
+                escaped = false;
+            } else if (ch == '\\') {
+                escaped = true;
+            } else if (closes(in_str, ch)) in_str = .none;
+            continue;
+        }
+        if (quoteOf(ch) != .none) {
+            in_str = quoteOf(ch);
+        } else if (isOpenBracket(ch)) {
+            depth += 1;
+        } else if (isCloseBracket(ch)) {
+            if (depth == 0) return i;
+            depth -= 1;
+        } else if (ch == '<' and i > 0 and js.isIdent(s[i - 1])) {
+            angle += 1;
+        } else if (ch == '>' and angle > 0 and s[i - 1] != '=') {
+            angle -= 1;
+        } else if (ch == ',' and depth == 0 and angle == 0) return i;
+    }
+    return s.len;
+}
+
 /// `/[gimsuvy]/`
 fn isRegexFlag(c: u16) bool {
     return switch (c) {
@@ -466,32 +512,31 @@ const Checker = struct {
     /// `getParamNames`: defaults and type annotations stripped, then the
     /// `[$\w]` runs other than `undefined`.
     fn paramNames(self: *Checker, raw: Str) ![]const Str {
-        // stripDefaults: everything before a top-level `=`, string escapes dropped
+        // stripDefaults: every default value dropped, after a parameter and
+        // inside a destructuring pattern, each up to the next comma or
+        // closing bracket at its own depth (see `getParamNames`).
         self.defaults_buf.clearRetainingCapacity();
         {
             var in_str: Quote = .none;
             var escaped = false;
-            var depth: i32 = 0;
-            for (raw) |ch| {
-                if (escaped) {
-                    escaped = false;
+            var k: usize = 0;
+            while (k < raw.len) : (k += 1) {
+                const ch = raw[k];
+                if (in_str != .none) {
+                    if (escaped) {
+                        escaped = false;
+                    } else if (ch == '\\') {
+                        escaped = true;
+                    } else if (closes(in_str, ch)) in_str = .none;
+                    try self.defaults_buf.append(self.a, ch);
                     continue;
                 }
-                if (ch == '\\' and in_str != .none) {
-                    escaped = true;
+                if (quoteOf(ch) != .none) {
+                    in_str = quoteOf(ch);
+                } else if (isDefaultAssignment(raw, k)) {
+                    k = skipDefault(raw, k + 1) - 1;
                     continue;
                 }
-                if (in_str == .none) {
-                    if (ch == '\'' or ch == '"' or ch == '`') {
-                        in_str = quoteOf(ch);
-                    } else if (isOpenBracket(ch)) {
-                        depth += 1;
-                    } else if (isCloseBracket(ch)) {
-                        depth -= 1;
-                    } else if (ch == '=' and depth == 0) {
-                        break;
-                    }
-                } else if (closes(in_str, ch)) in_str = .none;
                 try self.defaults_buf.append(self.a, ch);
             }
         }
@@ -525,7 +570,8 @@ const Checker = struct {
                             in_str = quoteOf(c);
                         } else if (c == '<') {
                             angle += 1;
-                        } else if (c == '>') {
+                        } else if (c == '>' and s[i - 1] != '=') {
+                            // The `>` of a function type's `=>` closes no type argument.
                             angle -= 1;
                         } else if (isOpenBracket(c)) {
                             depth += 1;
