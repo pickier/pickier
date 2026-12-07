@@ -341,6 +341,14 @@ const Checker = struct {
                         k += 1;
                         continue;
                     }
+                    // A regex literal is one value: the commas and brackets
+                    // in its pattern are not code.
+                    if (ch == '/' and scannerStartsRegex(after, k)) {
+                        const end = @min(skipRegex(after, k + 1), after.len);
+                        self.part_buf.appendSliceAssumeCapacity(after[k..end]);
+                        k = end - 1;
+                        continue;
+                    }
                     switch (ch) {
                         '\'', '"', '`' => in_string = quoteOf(ch),
                         '<' => angle += 1,

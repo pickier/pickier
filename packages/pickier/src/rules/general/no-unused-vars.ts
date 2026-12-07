@@ -72,6 +72,35 @@ function scannerStartsRegex(text: string, at: number): boolean {
     || before.endsWith('return')
 }
 
+/**
+ * Past the regex literal whose opening `/` is at `start`, and its flags.
+ *
+ * A `/` inside a character class does not close the pattern, and an escaped
+ * one never does. Unterminated, it runs to the end of the text.
+ */
+function regexLiteralEnd(text: string, start: number): number {
+  let i = start + 1
+  let inClass = false
+  while (i < text.length) {
+    if (text[i] === '\\') {
+      i += 2
+      continue
+    }
+    if (text[i] === '[')
+      inClass = true
+    else if (text[i] === ']')
+      inClass = false
+    else if (text[i] === '/' && !inClass) {
+      i++
+      while (i < text.length && /[gimsuvy]/.test(text[i]))
+        i++
+      return i
+    }
+    i++
+  }
+  return text.length
+}
+
 export const noUnusedVarsRule: RuleModule = {
   meta: { docs: 'Report variables and parameters that are declared/assigned but never used' },
   check: (text, ctx) => {
@@ -189,6 +218,16 @@ export const noUnusedVarsRule: RuleModule = {
             while (k < after.length && !(after[k] === '*' && after[k + 1] === '/'))
               k++
             k++ // skip the closing '/'
+            continue
+          }
+          // A regex literal is one value: the commas and brackets in its
+          // pattern are not code. `/^m=(\d+),t=(\d+)$/` was split into a
+          // declarator `t`, and `/\(/` left the depth at 1, so every
+          // declarator after it went unchecked.
+          if (ch === '/' && scannerStartsRegex(after, k)) {
+            const end = regexLiteralEnd(after, k)
+            current += after.slice(k, end)
+            k = end - 1
             continue
           }
           if (ch === '\'') {
