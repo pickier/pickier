@@ -1,3 +1,13 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.2.2...v0.2.3)
+
+## 🐛 Bug Fixes
+
+- **no-unused-vars**: read a slash after a non-null assertion as division ([4047fc7](https://github.com/pickier/pickier/commit/4047fc7)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.2.1...v0.2.2)
 
 ## 🐛 Bug Fixes
