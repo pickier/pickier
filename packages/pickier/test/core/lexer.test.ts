@@ -94,6 +94,19 @@ describe('lexSource', () => {
     expect(regions('const q = (a) / (b) + "\'"')).toEqual(['string:\''])
   })
 
+  it('reads a slash after a non-null assertion as division, and after a prefix ! as a pattern', () => {
+    const regions = (source: string): string[] => lexSource(source).regions.map(region => `${region.kind}:${source.slice(region.start, region.end)}`)
+
+    // `times[k]! / n` divides; read as a pattern it took the line's brackets with it.
+    expect(regions('const mean = sum[k]! / Math.max(1, times[k]!.length) + "\'"')).toEqual(['string:\''])
+    expect(regions('const half = total! / 2 / count!')).toEqual([])
+    expect(regions('const r = (a as number)! / b')).toEqual([])
+    // A prefix `!` is an operator: the slash after it opens a pattern.
+    expect(regions('if (!/x"/.test(s)) go()')).toEqual(['regex:x"'])
+    expect(regions('if (ok) return !/x"/.test(s)')).toEqual(['regex:x"'])
+    expect(regions('const no = a !== /x"/.source')).toEqual(['regex:x"'])
+  })
+
   it('takes a slash that finds no closing slash on its line as division', () => {
     // `x = a\n/ b` - a pattern cannot span lines.
     const source = 'const ratio = (\n  1\n) + 2 / 3 // it\'s a ratio\nconst next = \'n\''

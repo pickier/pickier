@@ -63,6 +63,34 @@ describe('maskCommentText and regex literals', () => {
 })
 
 describe('no-unused-vars with regex literals', () => {
+  it('reads a slash after a non-null assertion as division', () => {
+    // `features[k]! / …` read as a pattern swallowed the rest of the line, the
+    // body's braces stopped balancing, and the callback's parameter was reported.
+    const source = [
+      'export default defineCommand((cli) => {',
+      '  cli',
+      '    .command(\'bench\')',
+      '    .action(async () => {',
+      '      try {',
+      '        const rows = kinds.map((kind, k) => ({ label: kind[0], mean: features[k]! / Math.max(1, times[k]!.length) }))',
+      '      }',
+      '    })',
+      '})',
+    ].join('\n')
+
+    expect(lint(source).filter(f => f.message.includes('\'cli\''))).toHaveLength(0)
+  })
+
+  it('still reads a regex after a prefix ! as a pattern', () => {
+    const source = [
+      'export function bare(line: string): boolean {',
+      '  return !/["\']/.test(line)',
+      '}',
+    ].join('\n')
+
+    expect(lint(source).filter(f => f.message.includes('\'line\''))).toHaveLength(0)
+  })
+
   it('sees a parameter used only after a regex on the same line', () => {
     const source = [
       'export function createUpdateManifestUrl(baseUrl: string): string {',

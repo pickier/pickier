@@ -61,7 +61,12 @@ export interface LexResult {
 }
 
 /** Keywords after which a `/` opens a pattern rather than dividing. */
-const REGEX_AFTER_WORD = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'case', 'do', 'else', 'yield', 'await', 'throw'])
+/** Whether the character before a `!` rules out a non-null assertion: the start of the text, or whitespace between the value and the `!`. */
+function isNonNullBlocker(ch: string | undefined): boolean {
+  return ch === undefined || ch === ' ' || (ch >= '\t' && ch <= '\r')
+}
+
+export const REGEX_AFTER_WORD: ReadonlySet<string> = new Set(['return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'case', 'do', 'else', 'yield', 'await', 'throw'])
 
 /**
  * A word character: ASCII letters, digits, `_` and `$`, or any
@@ -311,6 +316,13 @@ function lexUncached(text: string): LexResult {
 
     if (ch === ')' || ch === ']') {
       last = 'value'
+    }
+    // TypeScript's non-null assertion: a `!` written directly after a value
+    // (`times[k]!`) leaves a value, so a `/` after it divides (`a! / b`).
+    // Read as an operator, the division opened a pattern that ran to the end
+    // of the line and took its brackets with it.
+    else if (ch === '!' && last === 'value' && index > 0 && !isNonNullBlocker(text[index - 1]) && text[index + 1] !== '=') {
+      // `last` stays 'value'
     }
     // Whitespace as `/\s/` has it; every code from U+00A0 up was a word above
     else if (!(ch === ' ' || (ch >= '\t' && ch <= '\r'))) {

@@ -1,6 +1,6 @@
 /* eslint-disable regexp/no-super-linear-backtracking */
 import type { RuleModule } from '../../types'
-import { lexSource, lineStartsInTemplate as lineStartsInTemplateBody, maskComments, maskSource } from '../../lexer'
+import { lexSource, lineStartsInTemplate as lineStartsInTemplateBody, maskComments, maskSource, REGEX_AFTER_WORD } from '../../lexer'
 
 /**
  * Characters that mean a `{` continues a type annotation rather than opening a
@@ -65,6 +65,13 @@ function scannerStartsRegex(text: string, at: number): boolean {
     return false
 
   const before = text.slice(0, at).trimEnd()
+
+  // `value! / 2`: TypeScript's non-null assertion leaves a value, so the
+  // slash divides. Prefix `!` (`(!/x/.test(s))`, `return !/x/`) still opens
+  // a pattern: it follows an operator, a keyword or whitespace.
+  const bang = /([\w$)\]])!$/.exec(before)
+  if (bang && !(/[\w$]$/.test(bang[1]!) && REGEX_AFTER_WORD.has(/[\w$]+$/.exec(before.slice(0, -1))![0])))
+    return false
 
   return !before
     || /[=([{,:;!&|?]$/.test(before)
