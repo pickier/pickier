@@ -101,6 +101,17 @@ describe('stx/max-attributes-per-line', () => {
     expect(maxAttributesPerLineRule.check(src, ctx)).toHaveLength(0)
     expect(maxAttributesPerLineRule.fix!(src, ctx)).toBe(src)
   })
+
+  test('detects an attribute sharing the closing line of a multiline attribute value', () => {
+    const src = '<Card\n  title="Hello\n    World" id="hero"\n/>\n'
+    const issues = maxAttributesPerLineRule.check(src, ctx)
+    expect(issues).toHaveLength(1)
+    expect(issues[0]!.message).toContain('id')
+
+    const fixed = maxAttributesPerLineRule.fix!(src, ctx)
+    expect(fixed).toBe('<Card\n  title="Hello\n    World"\n  id="hero"\n/>\n')
+    expect(maxAttributesPerLineRule.check(fixed, ctx)).toHaveLength(0)
+  })
 })
 
 describe('stx attribute formatting rules', () => {
@@ -353,18 +364,78 @@ const hcAccountId = useReactiveProp('instance', 'account')
     expect(after).toHaveLength(0)
   })
 
-  test('custom maxAttributesPerLine config option is respected by both lint and format', async () => {
+  test('custom maxAttributesPerLine config option is respected by both lint and format without duplicating pluginRules', async () => {
     const cfg: PickierConfig = {
       ...defaultConfig,
       format: { ...defaultConfig.format, maxAttributesPerLine: 2 },
-      pluginRules: {
-        ...defaultConfig.pluginRules,
-        'stx/max-attributes-per-line': ['warn', { singleline: 2, multiline: 1 }],
-      },
     }
     const twoAttrs = '<HQCoachingStatus :if="show" :portal="portal" />\n'
-    const issues = await lintText(twoAttrs, cfg, '/app/A.stx')
-    expect(issues).toHaveLength(0)
+    const threeAttrs = '<HQCoachingStatus :if="show" :portal="portal" :variant="variant" />\n'
+
+    expect(await lintText(twoAttrs, cfg, '/app/A.stx')).toHaveLength(0)
     expect(formatCode(twoAttrs, cfg, '/app/A.stx')).toBe(twoAttrs)
+
+    const issues = await lintText(threeAttrs, cfg, '/app/A.stx')
+    expect(issues.some(i => i.ruleId === 'stx/max-attributes-per-line')).toBe(true)
+
+    const formatted = formatCode(threeAttrs, cfg, '/app/A.stx')
+    expect(formatted).toBe(
+      '<HQCoachingStatus\n  :if="show" :portal="portal"\n  :variant="variant"\n/>\n',
+    )
+    expect(await lintText(formatted, cfg, '/app/A.stx')).toHaveLength(0)
+    expect(formatCode(formatted, cfg, '/app/A.stx')).toBe(formatted)
+  })
+
+  test('format.maxAttributesPerLine supports object { singleline, multiline } and wraps massive one-line components', async () => {
+    const cfg: PickierConfig = {
+      ...defaultConfig,
+      format: { ...defaultConfig.format, maxAttributesPerLine: { singleline: 3, multiline: 1 } },
+    }
+    const threeAttrs = '<DataTable :rows="rows" :columns="cols" sortable />\n'
+    expect(await lintText(threeAttrs, cfg, '/app/Table.stx')).toHaveLength(0)
+    expect(formatCode(threeAttrs, cfg, '/app/Table.stx')).toBe(threeAttrs)
+
+    const massiveOneLiner = '<DataTable :rows="rows" :columns="cols" :page="page" :page-size="25" :loading="isLoading" :empty-label="emptyText" sortable searchable @sort="onSort" @select="onSelect" />\n'
+    const before = await lintText(massiveOneLiner, cfg, '/app/Table.stx')
+    expect(before.filter(i => i.ruleId === 'stx/max-attributes-per-line')).toHaveLength(7)
+
+    const formatted = formatCode(massiveOneLiner, cfg, '/app/Table.stx')
+    expect(formatted).toBe(
+      '<DataTable\n'
+      + '  :rows="rows"\n'
+      + '  :columns="cols"\n'
+      + '  :page="page"\n'
+      + '  :page-size="25"\n'
+      + '  :loading="isLoading"\n'
+      + '  :empty-label="emptyText"\n'
+      + '  sortable\n'
+      + '  searchable\n'
+      + '  @sort="onSort"\n'
+      + '  @select="onSelect"\n'
+      + '/>\n',
+    )
+    expect(await lintText(formatted, cfg, '/app/Table.stx')).toHaveLength(0)
+    expect(formatCode(formatted, cfg, '/app/Table.stx')).toBe(formatted)
+  })
+
+  test('formatCode upgrades client DOM selectors/listeners to STX reactivity and wraps stamped ref attributes idempotently', async () => {
+    const src = `<script client>
+document.addEventListener("DOMContentLoaded", () => {
+  const input = document.getElementById("searchBox");
+  input?.focus();
+});
+document.addEventListener("keydown", onKeyDown, { passive: true });
+</script>
+<section><SearchBar id="searchBox" placeholder="Search" :value="query" @input="onInput" /></section>
+`
+    const formatted = formatCode(src, defaultConfig, '/app/SearchPage.stx')
+    expect(formatted).toContain('onMount(() => {')
+    expect(formatted).toContain('const input = useRef(\'searchBox\').current')
+    expect(formatted).toContain('useEventListener(\'keydown\', onKeyDown, { target: document, passive: true })')
+    expect(formatted).toContain('<SearchBar\n    id="searchBox"\n    ref="searchBox"\n    placeholder="Search"\n    :value="query"\n    @input="onInput"\n  />')
+    expect(formatCode(formatted, defaultConfig, '/app/SearchPage.stx')).toBe(formatted)
+
+    const after = await lintText(formatted, defaultConfig, '/app/SearchPage.stx')
+    expect(after).toHaveLength(0)
   })
 })

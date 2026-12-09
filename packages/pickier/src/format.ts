@@ -12,6 +12,7 @@ import {
   noSpacesAroundEqualSignsInAttributeRule,
 } from './rules/stx/attribute-formatting'
 import { maxAttributesPerLineRule } from './rules/stx/max-attributes-per-line'
+import { noInlineDomAccessRule } from './rules/stx/reactivity'
 import { extractJsScriptBlocks } from './rules/stx/script-blocks'
 import {
   elementNewlineRule,
@@ -359,9 +360,10 @@ function isStxRuleDisabled(cfg: PickierConfig, ruleId: string): boolean {
 }
 
 function getStxRuleOptions(cfg: PickierConfig, ruleId: string): unknown {
+  const bare = ruleId.includes('/') ? ruleId.slice(ruleId.indexOf('/') + 1) : ruleId
   const pr = cfg.pluginRules as unknown as Record<string, unknown> | undefined
   const r = cfg.rules as unknown as Record<string, unknown> | undefined
-  const val = r?.[ruleId] ?? pr?.[ruleId]
+  const val = r?.[ruleId] ?? r?.[bare] ?? pr?.[ruleId] ?? pr?.[bare]
   return Array.isArray(val) ? val[1] : undefined
 }
 
@@ -382,14 +384,26 @@ function sortStxScriptNamedImports(lines: string[]): string[] {
 
 /**
  * Format an `.stx` single-file component:
- * 1. Format inline JS/TS `<script>` blocks (sort named imports without
+ * 1. Upgrade safe imperative DOM access/listeners in client `<script>` blocks
+ *    to STX reactive primitives (`onMount`, `useEventListener`, `useRef`,
+ *    `navigate`, `goBack`, `goForward`) unless `stx/no-inline-dom-access` is off.
+ * 2. Format inline JS/TS `<script>` blocks (sort named imports without
  *    dropping template-referenced symbols, normalize quotes/semicolons/spacing).
- * 2. Format STX template markup (block spacing, element newlines, attribute
+ * 3. Format STX template markup (block spacing, element newlines, attribute
  *    normalization, max-attributes-per-line, closing bracket alignment,
  *    self-closing components, mustache/comment spacing, and HTML indentation).
  */
 function formatStx(content: string, cfg: PickierConfig, filePath: string): string {
   let out = content
+  const baseCtx: RuleContext = { filePath, config: cfg }
+
+  // 0) Rewrite safe imperative DOM selectors/listeners in client scripts to STX reactivity
+  //    before script formatting and template attribute wrapping so rewritten calls and
+  //    newly stamped `ref="..."` attributes are formatted cleanly in one pass.
+  if (!isStxRuleDisabled(cfg, 'stx/no-inline-dom-access')) {
+    const options = getStxRuleOptions(cfg, 'stx/no-inline-dom-access')
+    out = noInlineDomAccessRule.fix!(out, { ...baseCtx, options })
+  }
 
   // 1) Format inline JS/TS <script> blocks (never drop template-used imports!)
   const parsed = parseStx(out)
@@ -416,7 +430,6 @@ function formatStx(content: string, cfg: PickierConfig, filePath: string): strin
   }
 
   // 2) Apply STX template formatting passes in canonical order
-  const baseCtx: RuleContext = { filePath, config: cfg }
   // eslint-disable-next-line pickier/no-unused-vars
   const steps: Array<[string, (src: string, ctx: RuleContext) => string]> = [
     ['stx/padding-line-between-blocks', paddingLineBetweenBlocksRule.fix!],

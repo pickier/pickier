@@ -57,7 +57,11 @@ export interface PickierFormatConfig {
   // when true, remove stylistic semicolons at end of statements (for/for-in headers unaffected)
   semi: boolean
   // maximum number of attributes per line on STX/HTML elements & components (default: 1)
-  maxAttributesPerLine?: number
+  maxAttributesPerLine?: number | {
+    singleline?: number | { max?: number }
+    multiline?: number | { max?: number }
+    max?: number
+  }
 }
 
 export interface PickierTailwindConfig {

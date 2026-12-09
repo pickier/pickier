@@ -252,7 +252,7 @@ export const defaultConfig: PickierConfig = {
     'stx/no-multi-spaces': 'warn',
     'stx/attribute-quotes': 'warn',
     'stx/attributes-order': 'off',
-    'stx/max-attributes-per-line': ['warn', { singleline: 1, multiline: 1 }],
+    'stx/max-attributes-per-line': 'warn',
     'stx/first-attribute-linebreak': 'warn',
     'stx/html-closing-bracket-newline': 'warn',
     'stx/html-closing-bracket-spacing': 'warn',

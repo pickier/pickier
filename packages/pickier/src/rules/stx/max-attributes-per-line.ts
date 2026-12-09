@@ -11,33 +11,47 @@ export interface MaxAttributesPerLineOptions {
   max?: number
 }
 
+export type MaxAttributesPerLineConfig = number | MaxAttributesPerLineOptions
+
 const RULE_ID = 'stx/max-attributes-per-line'
 
-export function resolveMaxAttributesOptions(options: unknown, fallbackMax = 1): { singleline: number, multiline: number } {
-  const defaultVal = Math.max(1, Math.floor(fallbackMax))
-  if (typeof options === 'number' && Number.isFinite(options) && options >= 1)
-    return { singleline: Math.floor(options), multiline: Math.floor(options) }
+function resolveLimitObject(
+  val: unknown,
+  defaultLimits: { singleline: number, multiline: number },
+): { singleline: number, multiline: number } {
+  if (typeof val === 'number' && Number.isFinite(val) && val >= 1) {
+    const n = Math.floor(val)
+    return { singleline: n, multiline: n }
+  }
 
-  if (!options || typeof options !== 'object')
-    return { singleline: defaultVal, multiline: defaultVal }
+  if (!val || typeof val !== 'object')
+    return defaultLimits
 
-  const opts = options as MaxAttributesPerLineOptions
+  const opts = val as MaxAttributesPerLineOptions
   const base = typeof opts.max === 'number' && Number.isFinite(opts.max) && opts.max >= 1
     ? Math.floor(opts.max)
-    : defaultVal
+    : undefined
 
-  const parseLimit = (val: number | { max?: number } | undefined, fallback: number): number => {
-    if (typeof val === 'number' && Number.isFinite(val) && val >= 1)
-      return Math.floor(val)
-    if (val && typeof val === 'object' && typeof val.max === 'number' && Number.isFinite(val.max) && val.max >= 1)
-      return Math.floor(val.max)
+  const parseLimit = (limit: number | { max?: number } | undefined, fallback: number): number => {
+    if (typeof limit === 'number' && Number.isFinite(limit) && limit >= 1)
+      return Math.floor(limit)
+    if (limit && typeof limit === 'object' && typeof limit.max === 'number' && Number.isFinite(limit.max) && limit.max >= 1)
+      return Math.floor(limit.max)
     return fallback
   }
 
   return {
-    singleline: parseLimit(opts.singleline, base),
-    multiline: parseLimit(opts.multiline, base),
+    singleline: parseLimit(opts.singleline, base ?? defaultLimits.singleline),
+    multiline: parseLimit(opts.multiline, base ?? defaultLimits.multiline),
   }
+}
+
+export function resolveMaxAttributesOptions(
+  options: unknown,
+  fallback: MaxAttributesPerLineConfig = 1,
+): { singleline: number, multiline: number } {
+  const fallbackLimits = resolveLimitObject(fallback, { singleline: 1, multiline: 1 })
+  return resolveLimitObject(options, fallbackLimits)
 }
 
 function getIndentUnit(ctx: RuleContext): string {
@@ -75,20 +89,23 @@ function findViolatingAttributes(
     return attrs.slice(singlelineMax).map(attr => ({ attr, max: singlelineMax }))
   }
 
-  // Multiline tag: check how many attributes share each line
+  // Multiline tag: check how many attributes share each line (including the
+  // closing line of a preceding multiline attribute value).
   const violations: Array<{ attr: StxTagToken['attributes'][number], max: number }> = []
   let currentLine = -1
+  let prevEndLine = -1
   let countOnLine = 0
   for (const attr of attrs) {
-    if (attr.line !== currentLine) {
+    if (attr.line > currentLine) {
       currentLine = attr.line
-      countOnLine = 1
+      countOnLine = attr.line === prevEndLine ? 2 : 1
     }
     else {
       countOnLine++
-      if (countOnLine > multilineMax)
-        violations.push({ attr, max: multilineMax })
     }
+    if (countOnLine > multilineMax)
+      violations.push({ attr, max: multilineMax })
+    prevEndLine = attr.endLine
   }
   return violations
 }
