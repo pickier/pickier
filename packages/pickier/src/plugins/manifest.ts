@@ -145,7 +145,7 @@ export const LAZY_PLUGIN_RULES: Record<'markdown' | 'shell' | 'stx' | 'css' | 'j
     'script-sort-imports': true,
     'script-imports': false,
     'no-unused-script-imports': true,
-    'no-inline-dom-access': false,
+    'no-inline-dom-access': true,
   },
   css: {
     'no-trailing-spaces': true,

@@ -304,7 +304,7 @@ export const defaultConfig: PickierConfig = {
     'stx/script-sort-imports': 'warn',
     'stx/script-imports': 'error',
     'stx/no-unused-script-imports': 'warn',
-    'stx/no-inline-dom-access': 'off',
+    'stx/no-inline-dom-access': 'warn',
     // CSS stylesheet rules
     'css/no-trailing-spaces': 'warn',
     'css/color-hex-case': 'warn',
