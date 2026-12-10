@@ -73,6 +73,40 @@ function globToRegex(pattern: string): RegExp {
   return new RegExp(`^${src}$`)
 }
 
+/**
+ * A matcher for *positive* path globs — the mirror of `createIgnoreMatcher`,
+ * for config that opts files in rather than out.
+ *
+ * Patterns are relative to `cwd`, the way a project's config writes them, and
+ * are tested against each file's project-relative POSIX path as well as its
+ * absolute path, so an absolute pattern works too. An empty list matches
+ * nothing.
+ */
+export function createPathGlobMatcher(
+  globs: readonly string[],
+  cwd: string = process.cwd(),
+): (filePath: string) => boolean {
+  const patterns = globs
+    .map(g => toPosixPath(String(g ?? '').trim()))
+    .filter(g => g.length > 0 && !g.startsWith('!'))
+  if (patterns.length === 0)
+    return () => false
+
+  const regexes = patterns.map(globToRegex)
+  const absoluteCwd = toPosixPath(resolve(cwd)).replace(/\/$/, '')
+  const cwdPrefix = `${absoluteCwd}/`
+
+  return (filePath: string): boolean => {
+    const abs = toPosixPath(resolve(absoluteCwd, toPosixPath(filePath)))
+    const rel = abs.startsWith(cwdPrefix) ? abs.slice(cwdPrefix.length) : abs
+    for (let i = 0; i < regexes.length; i++) {
+      if (regexes[i]!.test(rel) || regexes[i]!.test(abs))
+        return true
+    }
+    return false
+  }
+}
+
 type IgnoreMatcher = (absPath: string) => boolean
 
 /**

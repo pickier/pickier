@@ -1,9 +1,74 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
 import type { ParsedStx, StxBlock, StxTagToken, TextEdit } from './_parser'
 import { maskNonCode } from '../../lexer'
-import { applyTextEdits, isInsidePreformatted, parseStx } from './_parser'
+import { createPathGlobMatcher } from '../../utils'
+import { applyTextEdits, createLineIndex, isInsidePreformatted, parseStx } from './_parser'
 
 const RULE_ID = 'stx/no-inline-dom-access'
+
+const STX_EXT_RE = /\.stx$/i
+const BROWSER_CODE_EXT_RE = /\.(?:ts|js|tsx|jsx|mts|mjs|cts|cjs)$/i
+
+export interface NoInlineDomAccessOptions {
+  /**
+   * Globs, relative to the project root, whose `.ts`/`.js` files are browser
+   * code: a store, a composable, anything that runs in the page but lives
+   * outside a `.stx` template. Matching files get the same checks a client
+   * `<script>` block gets, over the whole file.
+   *
+   * Lint only — these files are never auto-fixed. The fix for a DOM selector
+   * declares a ref signal and stamps `ref="..."` on the element, and a module
+   * has no template to stamp.
+   *
+   * Empty by default, so nothing outside `.stx` is checked unless a project
+   * opts in.
+   */
+  browserGlobs?: string[]
+}
+
+function resolveBrowserGlobs(options: unknown): string[] {
+  if (!options || typeof options !== 'object')
+    return []
+  const raw = (options as NoInlineDomAccessOptions).browserGlobs
+  if (!Array.isArray(raw))
+    return []
+  return raw.filter((g): g is string => typeof g === 'string' && g.trim().length > 0)
+}
+
+/**
+ * Whether this rule's options opt any browser-side module in at all.
+ *
+ * The native engine needs to know: it is handed only TS/JS files and assumes
+ * no `stx` rule can apply to one, so without this it would skip the
+ * TypeScript pass that runs this rule (`nativePlan` in native.ts).
+ */
+export function hasBrowserGlobs(options: unknown): boolean {
+  return resolveBrowserGlobs(options).length > 0
+}
+
+/**
+ * Compiling the globs is the expensive part, and a run asks the same question
+ * for every file, so keep the last matcher.
+ */
+let browserMatcher: { key: string, match: (filePath: string) => boolean } | null = null
+
+/**
+ * Whether this file is a browser-side module the rule's `browserGlobs` option
+ * opts in. Exported because the lint plan gates the whole `stx` plugin to
+ * `.stx` files (`shouldRunPlannedRule` in linter.ts), and this rule is the one
+ * exception to that.
+ */
+export function isBrowserSideModule(filePath: string, options: unknown): boolean {
+  if (!BROWSER_CODE_EXT_RE.test(filePath))
+    return false
+  const globs = resolveBrowserGlobs(options)
+  if (globs.length === 0)
+    return false
+  const key = globs.join('\n')
+  if (!browserMatcher || browserMatcher.key !== key)
+    browserMatcher = { key, match: createPathGlobMatcher(globs) }
+  return browserMatcher.match(filePath)
+}
 
 const NON_JS_SCRIPT_TYPES = new Set([
   'application/json',
@@ -557,7 +622,16 @@ function scanDomPatterns(masked: string): DomPatternMatch[] {
   return matches
 }
 
-function diagnosticForMatch(match: DomPatternMatch, raw: string, masked: string): { message: string, help: string } {
+/**
+ * `where` names the kind of code this is, for the message: a `.stx` client
+ * script, or a browser-side module opted in with `browserGlobs`.
+ */
+function diagnosticForMatch(
+  match: DomPatternMatch,
+  raw: string,
+  masked: string,
+  where: string,
+): { message: string, help: string } {
   switch (match.kind) {
     case 'addEventListener': {
       if ((match.target === 'document' || match.target === 'window') && match.openParen !== -1) {
@@ -566,20 +640,20 @@ function diagnosticForMatch(match: DomPatternMatch, raw: string, masked: string)
           const args = splitCallArgs(masked, raw, match.openParen, closeParen)
           if (args.length >= 2 && decodeStringLiteral(args[0]!) === 'DOMContentLoaded') {
             return {
-              message: `Avoid '${match.label}(\'DOMContentLoaded\', ...)' inside STX client scripts; use 'onMount()' instead`,
+              message: `Avoid '${match.label}(\'DOMContentLoaded\', ...)' inside ${where}; use 'onMount()' instead`,
               help: 'Run with --fix to rewrite DOMContentLoaded listeners to STX onMount(), which integrates with component hydration and SPA navigation.',
             }
           }
         }
       }
       return {
-        message: `Avoid '${match.label}()' inside STX client scripts; use STX 'useEventListener()' or template '@event' directives`,
+        message: `Avoid '${match.label}()' inside ${where}; use STX 'useEventListener()' or template '@event' directives`,
         help: 'STX useEventListener() automatically cleans up listeners on unmount. Run with --fix to convert automatically.',
       }
     }
     case 'removeEventListener':
       return {
-        message: `Avoid manual '${match.label}()' inside STX client scripts; 'useEventListener()' cleans up automatically on unmount`,
+        message: `Avoid manual '${match.label}()' inside ${where}; 'useEventListener()' cleans up automatically on unmount`,
         help: 'Use STX useEventListener() or template @event directives instead of manual addEventListener/removeEventListener pairs.',
       }
     case 'getElementById':
@@ -588,60 +662,95 @@ function diagnosticForMatch(match: DomPatternMatch, raw: string, masked: string)
         const closeParen = findMatchingParen(masked, match.openParen)
         if (closeParen !== -1 && SELECTOR_LISTENER_CHAIN_RE.test(masked.slice(closeParen + 1))) {
           return {
-            message: `Avoid '${match.label}()' + '.addEventListener()' inside STX client scripts; bind the handler in the template`,
+            message: `Avoid '${match.label}()' + '.addEventListener()' inside ${where}; bind the handler in the template`,
             help: 'Bind the handler on the element itself — @click="onSave" (or the matching @event) — instead of querying the element and attaching a listener. This is deliberately not auto-fixed: a ref read while the listener is registered is still empty, and STX would fall back to `window`.',
           }
         }
       }
       return {
-        message: `Avoid DOM selector '${match.label}()' inside STX client scripts; use an STX ref signal or reactive bindings`,
+        message: `Avoid DOM selector '${match.label}()' inside ${where}; use an STX ref signal or reactive bindings`,
         help: 'Declare the ref once at the top of the script block — const name = state<HTMLElement | null>(null) — add ref="name" to the element, and read it as name() at the call site. Or bind state directly with :text, :class, :style, or :show.',
       }
     }
     case 'querySelectorAll':
     case 'getElementsBy':
       return {
-        message: `Avoid DOM selector '${match.label}()' inside STX client scripts; use STX reactive state or 'useRef()'`,
+        message: `Avoid DOM selector '${match.label}()' inside ${where}; use STX reactive state or 'useRef()'`,
         help: 'Drive repeated elements with :for and reactive signals instead of imperatively querying DOM collections.',
       }
     case 'createElement':
       return {
-        message: `Avoid '${match.label}()' inside STX client scripts; use STX template directives or components`,
+        message: `Avoid '${match.label}()' inside ${where}; use STX template directives or components`,
         help: 'Render dynamic elements declaratively using :if, :for, and STX components instead of document.createElement().',
       }
     case 'activeElement':
       return {
-        message: `Avoid direct 'document.activeElement' access inside STX client scripts; use 'useFocus()' or 'useRef()'`,
+        message: `Avoid direct 'document.activeElement' access inside ${where}; use 'useFocus()' or 'useRef()'`,
         help: 'Track focus state reactively with useFocus() or template refs via useRef().',
       }
     case 'title':
       return {
-        message: `Avoid direct 'document.title' mutation inside STX client scripts; use 'useHead({ title })' or 'useTitle()'`,
+        message: `Avoid direct 'document.title' mutation inside ${where}; use 'useHead({ title })' or 'useTitle()'`,
         help: 'Update document metadata through STX useHead({ title }) or useTitle() composables.',
       }
     case 'cookie':
       return {
-        message: `Avoid direct 'document.cookie' access inside STX client scripts; use 'useCookie()'`,
+        message: `Avoid direct 'document.cookie' access inside ${where}; use 'useCookie()'`,
         help: 'Read and write cookies reactively with STX useCookie().',
       }
     case 'historyBack':
       return {
-        message: `Avoid '${match.label}()' inside STX client scripts; use STX 'goBack()'`,
+        message: `Avoid '${match.label}()' inside ${where}; use STX 'goBack()'`,
         help: 'Run with --fix to replace with STX goBack().',
       }
     case 'historyForward':
       return {
-        message: `Avoid '${match.label}()' inside STX client scripts; use STX 'goForward()'`,
+        message: `Avoid '${match.label}()' inside ${where}; use STX 'goForward()'`,
         help: 'Run with --fix to replace with STX goForward().',
       }
     case 'locationAssign':
     case 'locationReplace':
     case 'locationHref':
       return {
-        message: `Avoid '${match.label}' inside STX client scripts; use STX 'navigate()'`,
+        message: `Avoid '${match.label}' inside ${where}; use STX 'navigate()'`,
         help: 'Run with --fix to replace with STX navigate() for SPA-aware routing.',
       }
   }
+}
+
+/**
+ * The issues one stretch of client JS produces: a `.stx` script block's body,
+ * or the whole of an opted-in browser `.ts` file.
+ */
+function domIssuesIn(
+  body: string,
+  bodyStart: number,
+  lineCol: (offset: number) => { line: number, column: number },
+  ctx: RuleContext,
+  kind: 'script-block' | 'browser-module' = 'script-block',
+): LintIssue[] {
+  if (!QUICK_PREFILTER_RE.test(body))
+    return []
+
+  const where = kind === 'browser-module' ? 'browser-side code' : 'STX client scripts'
+  const masked = maskNonCode(body)
+  const issues: LintIssue[] = []
+  for (const match of scanDomPatterns(masked)) {
+    const pos = lineCol(bodyStart + match.start)
+    const { message, help } = diagnosticForMatch(match, body, masked, where)
+    issues.push({
+      filePath: ctx.filePath,
+      line: pos.line,
+      column: pos.column,
+      ruleId: RULE_ID,
+      message,
+      severity: 'warning',
+      help: kind === 'browser-module'
+        ? `${help} This file is linted as browser-side code (the rule's 'browserGlobs' option) and is never auto-fixed; move the DOM access into the component that owns the element.`
+        : help,
+    })
+  }
+  return issues
 }
 
 function tryRewriteSingleLineAssignment(
@@ -988,6 +1097,14 @@ export const noInlineDomAccessRule: RuleModule = {
   },
 
   check: (content, ctx) => {
+    if (!STX_EXT_RE.test(ctx.filePath)) {
+      // A browser-side module a project opted in: all of it is client code,
+      // so there are no script blocks to look for.
+      if (!isBrowserSideModule(ctx.filePath, ctx.options))
+        return []
+      return domIssuesIn(content, 0, createLineIndex(content).lineCol, ctx, 'browser-module')
+    }
+
     if (!QUICK_PREFILTER_RE.test(content))
       return []
     const parsed = parseStx(content)
@@ -996,33 +1113,19 @@ export const noInlineDomAccessRule: RuleModule = {
       return []
 
     const issues: LintIssue[] = []
-    for (const block of scripts) {
-      if (!QUICK_PREFILTER_RE.test(block.body))
-        continue
-
-      const raw = block.body
-      const masked = maskNonCode(raw)
-      const matches = scanDomPatterns(masked)
-
-      for (const match of matches) {
-        const pos = parsed.lines.lineCol(block.bodyStart + match.start)
-        const { message, help } = diagnosticForMatch(match, raw, masked)
-        issues.push({
-          filePath: ctx.filePath,
-          line: pos.line,
-          column: pos.column,
-          ruleId: RULE_ID,
-          message,
-          severity: 'warning',
-          help,
-        })
-      }
-    }
+    for (const block of scripts)
+      issues.push(...domIssuesIn(block.body, block.bodyStart, parsed.lines.lineCol, ctx))
 
     return issues
   },
 
   fix: (content, ctx) => {
+    // `.stx` only. The fix for a DOM selector declares a ref signal and stamps
+    // `ref="..."` on the matching element; a `.ts` module has no template, so
+    // there is nothing safe to write. Those files stay lint-only.
+    if (!STX_EXT_RE.test(ctx.filePath))
+      return content
+
     let current = content
     // Run up to 4 passes so nested patterns (e.g. getElementById inside a DOMContentLoaded callback)
     // converge cleanly in a single fix/format invocation.

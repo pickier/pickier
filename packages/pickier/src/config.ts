@@ -313,6 +313,10 @@ export const defaultConfig: PickierConfig = {
     'stx/script-sort-imports': 'warn',
     'stx/script-imports': 'error',
     'stx/no-unused-script-imports': 'warn',
+    // Checks the client `<script>` blocks of `.stx` files. To check
+    // browser-side `.ts` modules too — stores, composables — give it the
+    // globs, which are lint-only (never auto-fixed):
+    //   'stx/no-inline-dom-access': ['warn', { browserGlobs: ['resources/stores/**/*.ts'] }]
     'stx/no-inline-dom-access': 'warn',
     // CSS stylesheet rules
     'css/no-trailing-spaces': 'warn',

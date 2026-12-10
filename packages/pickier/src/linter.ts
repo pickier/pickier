@@ -11,6 +11,7 @@ import { createLazyLogger, flushLogs } from './logger'
 import { isNativeFile, lintNative, lintNativeAsync, mergeIssues, nativePlan } from './native'
 import { lintInWorkers, workerThreadsFor } from './parallel'
 import { computeLineStartsInTemplate } from './rules/general/_template-tracking'
+import { isBrowserSideModule } from './rules/stx/reactivity'
 import { ALWAYS_IGNORES, applyRuleOverrides, colors, createIgnoreMatcher, ENV, expandPatterns, glob, getRuleSetting, isCodeFile, loadConfigFromPath, loadIgnoreFilePatterns, MAX_FIXER_PASSES, resolveRuleSeverity, stripAnsi, UNIVERSAL_IGNORES, withAlwaysIgnores } from './utils'
 
 // Loads @stacksjs/clarity on first use; see logger.ts
@@ -1106,7 +1107,14 @@ function shouldRunPlannedRule(rule: PlannedRule, filePath: string, content: stri
     case 'shell':
       return isShellPath(filePath, content)
     case 'stx':
-      return /\.stx$/i.test(filePath)
+      if (/\.stx$/i.test(filePath))
+        return true
+      // One exception to "stx rules are for .stx files":
+      // `stx/no-inline-dom-access` also lints browser-side `.ts` modules — a
+      // store, a composable — that a project opts in with the rule's
+      // `browserGlobs` option. Lint only; it writes nothing there.
+      return rule.fullRuleId === 'stx/no-inline-dom-access'
+        && isBrowserSideModule(filePath, rule.options)
     case 'css':
       return /\.css$/i.test(filePath)
     case 'json':

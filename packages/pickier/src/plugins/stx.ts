@@ -149,6 +149,8 @@ export const stxPlugin: PickierPlugin = {
     'script-sort-imports': stxOnly(scriptSortImportsRule),
     'script-imports': stxOnly(scriptImportsRule),
     'no-unused-script-imports': stxOnly(noUnusedScriptImportsRule),
-    'no-inline-dom-access': stxOnly(noInlineDomAccessRule),
+    // Not `stxOnly`: this rule also lints browser-side `.ts` files a project
+    // opts in with its `browserGlobs` option, so it gates on file type itself.
+    'no-inline-dom-access': noInlineDomAccessRule,
   },
 }

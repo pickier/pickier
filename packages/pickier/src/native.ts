@@ -2,6 +2,7 @@ import type { LintIssue, LintOptions, PickierConfig } from './types'
 import { chmodSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { plannedCheckRules } from './linter'
+import { hasBrowserGlobs } from './rules/stx/reactivity'
 import { resolveRuleSeverity } from './utils'
 
 /**
@@ -186,6 +187,12 @@ export function nativePlan(cfg: PickierConfig, options: LintOptions): NativePlan
       positions.push(position)
     }
     else if (!NON_CODE_PLUGINS.has(r.plugin) && !NON_CODE_RULES.has(r.id)) {
+      hybrid = true
+    }
+    else if (r.id === 'stx/no-inline-dom-access' && hasBrowserGlobs(r.options)) {
+      // The one `stx` rule that can apply to a TS/JS file: with
+      // `browserGlobs` configured it lints browser-side modules too, so the
+      // TypeScript pass has to run alongside the engine.
       hybrid = true
     }
   })
