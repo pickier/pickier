@@ -378,3 +378,83 @@ document.getElementById('hero')?.focus()
         expect(noInlineDomAccessRule.check(fixed, ctx)).toHaveLength(0)
       })
     })
+
+/**
+ * The rule matched `document`, `window`, `history` and `location` by name, so
+ * a script that bound one of those names itself had its own variable
+ * reported, and rewritten, as if it were the DOM global. And a script that
+ * defined its own `useEventListener` (or `navigate`, `onMount`, …) had a call
+ * emitted that reached that function instead of STX's.
+ *
+ * A binding anywhere in the block counts, whatever its scope: missing a real
+ * global access costs a warning, a wrong rewrite breaks the page.
+ */
+describe('stx/no-inline-dom-access — names the script binds itself', () => {
+  const wrap = (body: string) => `<script client>\n${body}\n</script>\n\n<div id="box"></div>\n`
+
+  const shadowed: Record<string, string> = {
+    'a const': `const document = makeShim()\ndocument.addEventListener('x', f)`,
+    'a let among others': `let a, window = fake\nwindow.location.href = '/a'`,
+    'a destructuring pattern': `const { document } = shim\ndocument.title = t`,
+    'a multi-line destructuring pattern': `const {\n  document,\n} = shim\ndocument.title = t`,
+    'a named import': `import { document } from './shim'\ndocument.cookie = 'a=1'`,
+    'a default import': `import history from './history'\nhistory.back()`,
+    'a function parameter': `function scroll(window) {\n  window.location.assign('/a')\n}`,
+    'an arrow parameter': `const go = (location) => location.replace('/a')`,
+    'a catch binding': `try { run() }\ncatch (document) { document.title = 'x' }`,
+  }
+
+  for (const [label, body] of Object.entries(shadowed)) {
+    test(`leaves a DOM name bound by ${label} alone`, () => {
+      const src = wrap(body)
+      expect(noInlineDomAccessRule.check(src, ctx)).toHaveLength(0)
+      expect(noInlineDomAccessRule.fix!(src, ctx)).toBe(src)
+    })
+  }
+
+  test('reports, but does not rewrite, when the block binds the composable the fix would call', () => {
+    const cases: Array<[string, string]> = [
+      ['useEventListener', `function useEventListener() {}\ndocument.addEventListener('keydown', onKey)`],
+      ['onMount', `const onMount = run\ndocument.addEventListener('DOMContentLoaded', init)`],
+      ['navigate', `const navigate = go\nwindow.location.href = '/a'`],
+      ['goBack', `import { goBack } from './nav'\nhistory.back()`],
+      ['useHead', `function useHead() {}\ndocument.title = t`],
+    ]
+    for (const [name, body] of cases) {
+      const src = wrap(body)
+      // The DOM access is real, so it is still reported…
+      expect(noInlineDomAccessRule.check(src, ctx), name).toHaveLength(1)
+      // …but the fix would call the block's own function.
+      expect(noInlineDomAccessRule.fix!(src, ctx), name).toBe(src)
+    }
+  })
+
+  test('still reports and rewrites real globals next to unrelated declarations', () => {
+    // Semicolon-free declarations on earlier lines must not read as binding
+    // the name that starts the next line.
+    const src = wrap(`let a\nlet b\nconst el = document.getElementById('box')\ndocument.addEventListener('keydown', onKey)\ndocument.title = t`)
+    expect(noInlineDomAccessRule.check(src, ctx)).toHaveLength(3)
+    const fixed = noInlineDomAccessRule.fix!(src, ctx)
+    expect(fixed).toContain(`const el = box()`)
+    expect(fixed).toContain(`useEventListener('keydown', onKey, { target: document })`)
+    expect(fixed).toContain(`useHead({ title: t })`)
+  })
+
+  test('a name the script only reads or passes along is not a binding', () => {
+    // `documents`, `doc.document`, `{ document: … }` and `const el = document…`
+    // all mention the word without binding it.
+    const src = wrap(`const documents = []\nconst cfg = { document: 1 }\nuse(doc.document)\nconst el = document.getElementById('box')`)
+    expect(noInlineDomAccessRule.check(src, ctx)).toHaveLength(1)
+    expect(noInlineDomAccessRule.fix!(src, ctx)).toContain(`const el = box()`)
+  })
+
+  test('applies to browser-side modules too', () => {
+    const moduleCtx = {
+      filePath: `${process.cwd()}/resources/stores/auth.ts`,
+      config: defaultConfig,
+      options: { browserGlobs: ['resources/stores/**/*.ts'] },
+    }
+    expect(noInlineDomAccessRule.check(`import { document } from './shim'\ndocument.cookie = 'a=1'\n`, moduleCtx)).toHaveLength(0)
+    expect(noInlineDomAccessRule.check(`document.cookie = 'a=1'\n`, moduleCtx)).toHaveLength(1)
+  })
+})

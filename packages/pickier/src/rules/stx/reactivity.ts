@@ -181,6 +181,79 @@ function scriptDeclaresRefSignal(maskedBody: string, name: string): boolean {
 }
 
 /** The script's own indentation, taken from its first non-blank line. */
+/**
+ * Whether the script binds `name` itself — an import, a declaration, a
+ * function, a class, a parameter — rather than inheriting it from the page.
+ *
+ * Deliberately coarse: a binding anywhere in the block counts, whatever its
+ * real scope. The two mistakes are not equal. Missing a genuine global access
+ * costs one warning; rewriting someone's own `document` breaks their page, and
+ * emitting `useEventListener(...)` into a block that defines its own
+ * `useEventListener` calls the wrong function.
+ */
+function scriptBindsName(maskedBody: string, name: string): boolean {
+  const bound = `(?<![.\\w$])${escapeForRegExp(name)}(?![\\w$])`
+  const alternatives = [
+    // `const name`, `let a, name`, `for (const name of …)`. The span cannot
+    // cross `=`, so `const el = document.body` is a read, not a binding.
+    `(?:^|[\\s;{}(,])(?:const|let|var)[ \t]+[^=;\\n]*?${bound}`,
+    // A destructuring pattern, which may run over several lines:
+    // `const { name } = shim`. Still stops at `=`.
+    `(?:^|[\\s;{}(,])(?:const|let|var)[ \t]*[{[][^=;]{0,200}?${bound}`,
+    // `function name()`, `class name`
+    `(?:^|[\\s;{}])(?:function|class)[ \t*]+${bound}`,
+    // A parameter of a function, an arrow function, or a catch clause
+    `\\bfunction[ \t*]*[\\w$]*[ \t]*\\([^)\\n]*${bound}`,
+    `\\([^)\\n]*${bound}[^)\\n]*\\)[ \t]*=>`,
+    `(?:^|[\\s;{}(,=:])${bound}[ \t]*=>`,
+    `\\bcatch[ \t]*\\([^)\\n]*${bound}`,
+    // `import name from`, `import { name } from`, `import * as name from`
+    `(?:^|\\n)[ \t]*import[^;\\n]*${bound}[^;\\n]*\\bfrom\\b`,
+  ]
+  return new RegExp(alternatives.join('|'), 'm').test(maskedBody)
+}
+
+/**
+ * One binding lookup per script block: `scanDomPatterns` asks about the same
+ * handful of names for every match it finds.
+ */
+function createBindingLookup(maskedBody: string): (name: string) => boolean {
+  const known = new Map<string, boolean>()
+  return (name: string): boolean => {
+    let answer = known.get(name)
+    if (answer === undefined) {
+      answer = scriptBindsName(maskedBody, name)
+      known.set(name, answer)
+    }
+    return answer
+  }
+}
+
+/** The global a match hangs off: `document.body.title` is `document`. */
+function domBaseName(target: DomPatternMatch['target']): string {
+  const dot = target.indexOf('.')
+  return dot === -1 ? target : target.slice(0, dot)
+}
+
+/**
+ * The STX composables the fixer writes for each kind of match. A block that
+ * binds one of these names gets no rewrite: the emitted call would resolve to
+ * the block's own binding, not to the runtime's.
+ */
+const EMITTED_COMPOSABLES: Partial<Record<DomPatternMatch['kind'], readonly string[]>> = {
+  // `DOMContentLoaded` becomes `onMount(fn)`; every other event a
+  // `useEventListener(...)` call.
+  addEventListener: ['useEventListener', 'onMount'],
+  getElementById: ['state'],
+  querySelector: ['state'],
+  historyBack: ['goBack'],
+  historyForward: ['goForward'],
+  locationAssign: ['navigate'],
+  locationReplace: ['navigate'],
+  locationHref: ['navigate'],
+  title: ['useHead'],
+}
+
 function scriptBodyIndent(raw: string): string {
   for (const line of raw.split('\n')) {
     if (line.trim() === '')
@@ -734,8 +807,12 @@ function domIssuesIn(
 
   const where = kind === 'browser-module' ? 'browser-side code' : 'STX client scripts'
   const masked = maskNonCode(body)
+  const binds = createBindingLookup(masked)
   const issues: LintIssue[] = []
   for (const match of scanDomPatterns(masked)) {
+    // Someone's own `document` is not the DOM's.
+    if (binds(domBaseName(match.target)))
+      continue
     const pos = lineCol(bodyStart + match.start)
     const { message, help } = diagnosticForMatch(match, body, masked, where)
     issues.push({
@@ -947,7 +1024,17 @@ function fixOnce(content: string, ctx: RuleContext): { output: string, changed: 
       return true
     }
 
+    const binds = createBindingLookup(masked)
+
     for (const match of matches) {
+      // Not the DOM global, so not ours to rewrite.
+      if (binds(domBaseName(match.target)))
+        continue
+      // The block binds the name this rewrite would call, so the call would
+      // reach the block's own binding instead of the STX runtime's.
+      if (EMITTED_COMPOSABLES[match.kind]?.some(binds))
+        continue
+
       if (match.kind === 'addEventListener' && match.openParen !== -1) {
         const closeParen = findMatchingParen(masked, match.openParen)
         if (closeParen === -1)
