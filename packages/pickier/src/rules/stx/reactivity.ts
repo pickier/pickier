@@ -33,6 +33,8 @@ const QUICK_PREFILTER_RE = /\b(?:document|window|history|location)\./
 
 const SAFE_REF_NAME_RE = /^[A-Za-z_$][\w$-]*$/
 const SIMPLE_ID_SELECTOR_RE = /^#([A-Za-z_][\w:-]*)$/
+const SIMPLE_CLASS_SELECTOR_RE = /^\.([A-Za-z_-][\w-]*)$/
+const SIMPLE_DATA_ATTR_SELECTOR_RE = /^\[(data-[A-Za-z0-9_-]+)(?:=(?:"([^"\\]*)"|'([^'\\]*)'|([A-Za-z0-9_-]+)))?\]$/
 
 interface DomPatternMatch {
   start: number
@@ -53,14 +55,18 @@ interface DomPatternMatch {
   | 'locationAssign'
   | 'locationReplace'
   | 'locationHref'
-  target: 'document' | 'window' | 'history' | 'location'
+  target: 'document' | 'document.body' | 'document.documentElement' | 'window' | 'history' | 'location'
   label: string
   /** Index of the opening `(` for call-based patterns, or `-1`. */
   openParen: number
 }
 
-interface TemplateIdIndex {
+interface TemplateElementIndex {
   byId: Map<string, StxTagToken[]>
+  byClass: Map<string, StxTagToken[]>
+  byDataAttr: Map<string, StxTagToken[]>
+  byDataAttrValue: Map<string, StxTagToken[]>
+  hasDynamicClass: boolean
   usedRefs: Set<string>
 }
 
@@ -153,9 +159,23 @@ function splitCallArgs(masked: string, raw: string, openParenIdx: number, closeP
   return args
 }
 
-function collectTemplateIds(parsed: ParsedStx): TemplateIdIndex {
+function collectTemplateElements(parsed: ParsedStx): TemplateElementIndex {
   const byId = new Map<string, StxTagToken[]>()
+  const byClass = new Map<string, StxTagToken[]>()
+  const byDataAttr = new Map<string, StxTagToken[]>()
+  const byDataAttrValue = new Map<string, StxTagToken[]>()
   const usedRefs = new Set<string>()
+  let hasDynamicClass = false
+
+  const pushUnique = (map: Map<string, StxTagToken[]>, key: string, tok: StxTagToken) => {
+    let list = map.get(key)
+    if (!list) {
+      list = []
+      map.set(key, list)
+    }
+    if (!list.includes(tok))
+      list.push(tok)
+  }
 
   for (const tok of parsed.tokens) {
     if (tok.kind !== 'open')
@@ -164,21 +184,36 @@ function collectTemplateIds(parsed: ParsedStx): TemplateIdIndex {
       continue
 
     for (const attr of tok.attributes) {
+      if (attr.name === ':class' || attr.name === 'x-bind:class' || attr.name === '@class') {
+        hasDynamicClass = true
+      }
       if (attr.name === 'ref' && attr.value && !attr.value.includes('{{') && !attr.value.includes('{!!')) {
         usedRefs.add(attr.value)
       }
       else if (attr.name === 'id' && attr.value && !attr.value.includes('{{') && !attr.value.includes('{!!')) {
-        let list = byId.get(attr.value)
-        if (!list) {
-          list = []
-          byId.set(attr.value, list)
+        pushUnique(byId, attr.value, tok)
+      }
+      else if (attr.name === 'class' && attr.value) {
+        if (attr.value.includes('{{') || attr.value.includes('{!!')) {
+          hasDynamicClass = true
         }
-        list.push(tok)
+        else {
+          for (const cls of attr.value.split(/\s+/)) {
+            if (cls)
+              pushUnique(byClass, cls, tok)
+          }
+        }
+      }
+      else if (attr.name.startsWith('data-') && !attr.name.includes('{{')) {
+        pushUnique(byDataAttr, attr.name, tok)
+        if (attr.value !== null && !attr.value.includes('{{') && !attr.value.includes('{!!')) {
+          pushUnique(byDataAttrValue, `${attr.name}=${attr.value}`, tok)
+        }
       }
     }
   }
 
-  return { byId, usedRefs }
+  return { byId, byClass, byDataAttr, byDataAttrValue, hasDynamicClass, usedRefs }
 }
 
 function isObjectLiteral(expr: string): boolean {
@@ -187,7 +222,14 @@ function isObjectLiteral(expr: string): boolean {
 }
 
 function rewriteAddEventListener(
-  target: 'document' | 'window',
+  target: 'document' | 'document.body' | 'document.documentElement' | 'window',
+  args: string[],
+): string | null {
+  return rewriteAddEventListenerWithTarget(target, args)
+}
+
+function rewriteAddEventListenerWithTarget(
+  targetExpr: string,
   args: string[],
 ): string | null {
   if (args.length !== 2 && args.length !== 3)
@@ -198,8 +240,8 @@ function rewriteAddEventListener(
   const optsExpr = args[2]
   const eventName = decodeStringLiteral(eventExpr)
 
-  // `document.addEventListener('DOMContentLoaded', fn)` -> `onMount(fn)`
-  if (target === 'document' && eventName === 'DOMContentLoaded') {
+  // `document.addEventListener('DOMContentLoaded', fn)` or `window.addEventListener('DOMContentLoaded', fn)` -> `onMount(fn)`
+  if ((targetExpr === 'document' || targetExpr === 'window') && eventName === 'DOMContentLoaded') {
     if (!optsExpr || optsExpr === 'false')
       return `onMount(${handlerExpr})`
     if (isObjectLiteral(optsExpr)) {
@@ -210,7 +252,7 @@ function rewriteAddEventListener(
     return null
   }
 
-  if (target === 'window') {
+  if (targetExpr === 'window') {
     if (!optsExpr || optsExpr === 'false')
       return `useEventListener(${eventExpr}, ${handlerExpr})`
     if (optsExpr === 'true')
@@ -227,19 +269,19 @@ function rewriteAddEventListener(
     return null
   }
 
-  // target === 'document'
+  // Explicit target (`document`, `document.body`, `document.documentElement`, `useRef('...').current`, etc.)
   if (!optsExpr || optsExpr === 'false')
-    return `useEventListener(${eventExpr}, ${handlerExpr}, { target: document })`
+    return `useEventListener(${eventExpr}, ${handlerExpr}, { target: ${targetExpr} })`
   if (optsExpr === 'true')
-    return `useEventListener(${eventExpr}, ${handlerExpr}, { target: document, capture: true })`
+    return `useEventListener(${eventExpr}, ${handlerExpr}, { target: ${targetExpr}, capture: true })`
   if (isObjectLiteral(optsExpr)) {
     const innerRaw = optsExpr.slice(1, -1).trim()
     const innerMasked = maskNonCode(innerRaw)
     if (/\b(?:signal|target)\b/.test(innerMasked))
       return null
     if (!innerRaw)
-      return `useEventListener(${eventExpr}, ${handlerExpr}, { target: document })`
-    return `useEventListener(${eventExpr}, ${handlerExpr}, { target: document, ${innerRaw} })`
+      return `useEventListener(${eventExpr}, ${handlerExpr}, { target: ${targetExpr} })`
+    return `useEventListener(${eventExpr}, ${handlerExpr}, { target: ${targetExpr}, ${innerRaw} })`
   }
 
   return null
@@ -253,7 +295,7 @@ function rewriteAddEventListener(
 function scanDomPatterns(masked: string): DomPatternMatch[] {
   const matches: DomPatternMatch[] = []
   // Match property chains not preceded by `.` or identifier chars (so `foo.document.querySelector` is skipped).
-  const re = /(?<![.\w$])(document|window|history|location)\.(addEventListener|removeEventListener|getElementById|getElementsByClassName|getElementsByTagName|getElementsByName|querySelector|querySelectorAll|createElement|activeElement|title|cookie|history|location|back|forward|assign|replace|href)\b/g
+  const re = /(?<![.\w$])(document|window|history|location)\.(addEventListener|removeEventListener|getElementById|getElementsByClassName|getElementsByTagName|getElementsByName|querySelector|querySelectorAll|createElement|activeElement|body|documentElement|title|cookie|history|location|back|forward|assign|replace|href)\b/g
 
   let m: RegExpExecArray | null
   while ((m = re.exec(masked)) !== null) {
@@ -289,6 +331,25 @@ function scanDomPatterns(masked: string): DomPatternMatch[] {
       }
       else if (prop === 'cookie') {
         matches.push({ start, end, kind: 'cookie', target: 'document', label: 'document.cookie', openParen: -1 })
+      }
+      else if (prop === 'body' || prop === 'documentElement') {
+        const sub = /^\.(addEventListener|removeEventListener)\b/.exec(masked.slice(end))
+        if (sub) {
+          end += sub[0].length
+          const paren = findCallParen(end)
+          if (paren !== -1) {
+            const subTarget = prop === 'body' ? 'document.body' : 'document.documentElement'
+            matches.push({
+              start,
+              end,
+              kind: sub[1] as 'addEventListener' | 'removeEventListener',
+              target: subTarget,
+              label: `${subTarget}.${sub[1]}`,
+              openParen: paren,
+            })
+            re.lastIndex = end
+          }
+        }
       }
       else if (prop === 'title') {
         // Only flag assignment `document.title = ...` (not `==` or `===`).
@@ -400,7 +461,7 @@ function scanDomPatterns(masked: string): DomPatternMatch[] {
 function diagnosticForMatch(match: DomPatternMatch, raw: string, masked: string): { message: string, help: string } {
   switch (match.kind) {
     case 'addEventListener': {
-      if (match.target === 'document' && match.openParen !== -1) {
+      if ((match.target === 'document' || match.target === 'window') && match.openParen !== -1) {
         const closeParen = findMatchingParen(masked, match.openParen)
         if (closeParen !== -1) {
           const args = splitCallArgs(masked, raw, match.openParen, closeParen)
@@ -474,12 +535,13 @@ function diagnosticForMatch(match: DomPatternMatch, raw: string, masked: string)
   }
 }
 
-function tryRewriteLocationHrefStatement(
+function tryRewriteSingleLineAssignment(
   raw: string,
   masked: string,
   match: DomPatternMatch,
+  formatReplacement: (rhs: string) => string,
 ): { start: number, end: number, replacement: string } | null {
-  // Only auto-rewrite when `window.location.href = ...` is a standalone statement on its line.
+  // Only auto-rewrite standalone single-line assignment statements.
   const lineStart = raw.lastIndexOf('\n', match.start - 1) + 1
   if (masked.slice(lineStart, match.start).trim() !== '')
     return null
@@ -513,7 +575,7 @@ function tryRewriteLocationHrefStatement(
   if (depth !== 0)
     return null
 
-  const replacement = `navigate(${rhs})${hadSemi ? ';' : ''}`
+  const replacement = `${formatReplacement(rhs)}${hadSemi ? ';' : ''}`
   return { start: match.start, end: hadSemi ? rhsEnd + 1 : rhsEnd, replacement }
 }
 
@@ -544,37 +606,74 @@ function fixOnce(content: string, ctx: RuleContext): { output: string, changed: 
     return { output: content, changed: false }
 
   const quote = getPreferredQuote(ctx)
-  const templateIds = collectTemplateIds(parsed)
-  const stampedTagStarts = new Set<number>()
+  const templateEls = collectTemplateElements(parsed)
+  const stampedTagRefs = new Map<number, string>()
   const edits: TextEdit[] = []
 
-  const resolveOrStampRef = (id: string): string | null => {
-    const tags = templateIds.byId.get(id)
-    if (!tags || tags.length !== 1)
-      return null
-    const tag = tags[0]!
+  const resolveOrStampRefOnTag = (tag: StxTagToken, candidateRef: string, anchorAttrName: string): string | null => {
+    const alreadyStamped = stampedTagRefs.get(tag.start)
+    if (alreadyStamped)
+      return alreadyStamped
     const existingRef = tag.attributes.find(a => a.name === 'ref' || a.name === ':ref' || a.name === 'x-ref')
     if (existingRef) {
       if (existingRef.name === 'ref' && existingRef.value && !existingRef.value.includes('{{') && !existingRef.value.includes('{!!'))
         return existingRef.value
       return null
     }
-    if (!SAFE_REF_NAME_RE.test(id))
+    if (!SAFE_REF_NAME_RE.test(candidateRef))
       return null
-    if (!stampedTagStarts.has(tag.start)) {
-      if (templateIds.usedRefs.has(id))
+    if (templateEls.usedRefs.has(candidateRef))
+      return null
+    const anchorAttr = tag.attributes.find(a => a.name === anchorAttrName) ?? tag.attributes[tag.attributes.length - 1]
+    if (!anchorAttr)
+      return null
+    const insertText = tag.line === tag.endLine
+      ? ` ref="${candidateRef}"`
+      : `\n${parsed.lines.lineIndent(anchorAttr.start)}ref="${candidateRef}"`
+    edits.push({ start: anchorAttr.end, end: anchorAttr.end, replacement: insertText })
+    stampedTagRefs.set(tag.start, candidateRef)
+    templateEls.usedRefs.add(candidateRef)
+    return candidateRef
+  }
+
+  const resolveSelectorTarget = (kind: 'getElementById' | 'querySelector', literal: string): { tag: StxTagToken, candidateRef: string, anchorAttrName: string } | null => {
+    if (kind === 'getElementById') {
+      const targetId = literal.trim() === literal && literal.length > 0 && !/\s/.test(literal) ? literal : null
+      if (!targetId)
         return null
-      const idAttr = tag.attributes.find(a => a.name === 'id')
-      if (!idAttr)
-        return null
-      const insertText = tag.line === tag.endLine
-        ? ` ref="${id}"`
-        : `\n${parsed.lines.lineIndent(idAttr.start)}ref="${id}"`
-      edits.push({ start: idAttr.end, end: idAttr.end, replacement: insertText })
-      stampedTagStarts.add(tag.start)
-      templateIds.usedRefs.add(id)
+      const tags = templateEls.byId.get(targetId)
+      return tags && tags.length === 1 ? { tag: tags[0]!, candidateRef: targetId, anchorAttrName: 'id' } : null
     }
-    return id
+
+    const idMatch = SIMPLE_ID_SELECTOR_RE.exec(literal)
+    if (idMatch) {
+      const targetId = idMatch[1]!
+      const tags = templateEls.byId.get(targetId)
+      return tags && tags.length === 1 ? { tag: tags[0]!, candidateRef: targetId, anchorAttrName: 'id' } : null
+    }
+
+    const classMatch = SIMPLE_CLASS_SELECTOR_RE.exec(literal)
+    if (classMatch && !templateEls.hasDynamicClass) {
+      const cls = classMatch[1]!
+      const tags = templateEls.byClass.get(cls)
+      return tags && tags.length === 1 ? { tag: tags[0]!, candidateRef: cls, anchorAttrName: 'class' } : null
+    }
+
+    const dataMatch = SIMPLE_DATA_ATTR_SELECTOR_RE.exec(literal)
+    if (dataMatch) {
+      const attrName = dataMatch[1]!
+      const attrVal = dataMatch[2] ?? dataMatch[3] ?? dataMatch[4]
+      const tags = attrVal !== undefined
+        ? templateEls.byDataAttrValue.get(`${attrName}=${attrVal}`)
+        : templateEls.byDataAttr.get(attrName)
+      if (!tags || tags.length !== 1)
+        return null
+      const baseName = attrName.replace(/^data-/, '')
+      const candidateRef = attrVal && SAFE_REF_NAME_RE.test(`${baseName}-${attrVal}`) ? `${baseName}-${attrVal}` : baseName
+      return { tag: tags[0]!, candidateRef, anchorAttrName: attrName }
+    }
+
+    return null
   }
 
   for (const block of scripts) {
@@ -592,7 +691,7 @@ function fixOnce(content: string, ctx: RuleContext): { output: string, changed: 
         if (closeParen === -1)
           continue
         const args = splitCallArgs(masked, raw, match.openParen, closeParen)
-        const replacement = rewriteAddEventListener(match.target as 'document' | 'window', args)
+        const replacement = rewriteAddEventListener(match.target as 'document' | 'document.body' | 'document.documentElement' | 'window', args)
         if (replacement)
           blockEdits.push({ start: block.bodyStart + match.start, end: block.bodyStart + closeParen + 1, replacement })
       }
@@ -606,24 +705,39 @@ function fixOnce(content: string, ctx: RuleContext): { output: string, changed: 
         const literal = decodeStringLiteral(args[0]!)
         if (!literal)
           continue
-        let targetId: string | null = null
-        if (match.kind === 'getElementById') {
-          targetId = literal.trim() === literal && literal.length > 0 && !/\s/.test(literal) ? literal : null
-        }
-        else {
-          const idMatch = SIMPLE_ID_SELECTOR_RE.exec(literal)
-          targetId = idMatch ? idMatch[1]! : null
-        }
-        if (!targetId)
+        const resolved = resolveSelectorTarget(match.kind, literal)
+        if (!resolved)
           continue
-        const refName = resolveOrStampRef(targetId)
-        if (refName) {
-          blockEdits.push({
-            start: block.bodyStart + match.start,
-            end: block.bodyStart + closeParen + 1,
-            replacement: `useRef(${quoteLiteral(refName, quote)}).current`,
-          })
+        const refName = resolveOrStampRefOnTag(resolved.tag, resolved.candidateRef, resolved.anchorAttrName)
+        if (!refName)
+          continue
+        const refExpr = `useRef(${quoteLiteral(refName, quote)}).current`
+
+        // If chained directly with `.addEventListener(...)` or `?.addEventListener(...)`,
+        // upgrade the whole call to `useEventListener(event, handler, { target: useRef(...).current })`.
+        const chainMatch = /^\s*(?:\?\.|\.)addEventListener\s*\(/.exec(masked.slice(closeParen + 1))
+        if (chainMatch) {
+          const chainOpenParen = closeParen + 1 + chainMatch[0].length - 1
+          const chainCloseParen = findMatchingParen(masked, chainOpenParen)
+          if (chainCloseParen !== -1) {
+            const chainArgs = splitCallArgs(masked, raw, chainOpenParen, chainCloseParen)
+            const chainedReplacement = rewriteAddEventListenerWithTarget(refExpr, chainArgs)
+            if (chainedReplacement) {
+              blockEdits.push({
+                start: block.bodyStart + match.start,
+                end: block.bodyStart + chainCloseParen + 1,
+                replacement: chainedReplacement,
+              })
+              continue
+            }
+          }
         }
+
+        blockEdits.push({
+          start: block.bodyStart + match.start,
+          end: block.bodyStart + closeParen + 1,
+          replacement: refExpr,
+        })
       }
       else if ((match.kind === 'historyBack' || match.kind === 'historyForward') && match.openParen !== -1) {
         const closeParen = findMatchingParen(masked, match.openParen)
@@ -655,7 +769,17 @@ function fixOnce(content: string, ctx: RuleContext): { output: string, changed: 
         }
       }
       else if (match.kind === 'locationHref') {
-        const edit = tryRewriteLocationHrefStatement(raw, masked, match)
+        const edit = tryRewriteSingleLineAssignment(raw, masked, match, rhs => `navigate(${rhs})`)
+        if (edit) {
+          blockEdits.push({
+            start: block.bodyStart + edit.start,
+            end: block.bodyStart + edit.end,
+            replacement: edit.replacement,
+          })
+        }
+      }
+      else if (match.kind === 'title') {
+        const edit = tryRewriteSingleLineAssignment(raw, masked, match, rhs => `useHead({ title: ${rhs} })`)
         if (edit) {
           blockEdits.push({
             start: block.bodyStart + edit.start,

@@ -134,10 +134,24 @@ export function formatTagAttributes(
 
   const attrIndent = baseIndent + indentUnit
   const attrLines: string[] = []
-  for (let i = 0; i < attrs.length; i += multilineMax) {
-    const chunk = attrs.slice(i, i + multilineMax).map(a => a.raw)
-    attrLines.push(`${attrIndent}${chunk.join(' ')}`)
+  let lineBuf: string[] = []
+  const flush = () => {
+    if (lineBuf.length > 0) {
+      attrLines.push(`${attrIndent}${lineBuf.join(' ')}`)
+      lineBuf = []
+    }
   }
+  for (const attr of attrs) {
+    if (attr.raw.includes('\n')) {
+      flush()
+      attrLines.push(`${attrIndent}${attr.raw}`)
+      continue
+    }
+    lineBuf.push(attr.raw)
+    if (lineBuf.length >= multilineMax)
+      flush()
+  }
+  flush()
 
   return `<${tok.tagName}\n${attrLines.join('\n')}\n${baseIndent}${close}`
 }
