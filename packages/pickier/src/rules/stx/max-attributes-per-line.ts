@@ -3,9 +3,9 @@ import type { StxTagToken, TextEdit } from './_parser'
 import { applyTextEdits, isInsidePreformatted, parseStx } from './_parser'
 
 export interface MaxAttributesPerLineOptions {
-  /** Maximum attributes allowed on a single-line tag (default: 1). */
+  /** Maximum attributes allowed on a single-line tag (default: 3). */
   singleline?: number | { max?: number }
-  /** Maximum attributes allowed per line on a multi-line tag (default: 1). */
+  /** Maximum attributes allowed per line on a multi-line tag (default: 3). */
   multiline?: number | { max?: number }
   /** Shorthand to set both `singleline` and `multiline` at once. */
   max?: number
@@ -14,6 +14,9 @@ export interface MaxAttributesPerLineOptions {
 export type MaxAttributesPerLineConfig = number | MaxAttributesPerLineOptions
 
 const RULE_ID = 'stx/max-attributes-per-line'
+
+/** Kept in step with `defaultConfig.format.maxAttributesPerLine`. */
+const DEFAULT_MAX_ATTRIBUTES = 3
 
 function resolveLimitObject(
   val: unknown,
@@ -48,9 +51,9 @@ function resolveLimitObject(
 
 export function resolveMaxAttributesOptions(
   options: unknown,
-  fallback: MaxAttributesPerLineConfig = 1,
+  fallback: MaxAttributesPerLineConfig = DEFAULT_MAX_ATTRIBUTES,
 ): { singleline: number, multiline: number } {
-  const fallbackLimits = resolveLimitObject(fallback, { singleline: 1, multiline: 1 })
+  const fallbackLimits = resolveLimitObject(fallback, { singleline: DEFAULT_MAX_ATTRIBUTES, multiline: DEFAULT_MAX_ATTRIBUTES })
   return resolveLimitObject(options, fallbackLimits)
 }
 
@@ -158,12 +161,12 @@ export function formatTagAttributes(
 
 export const maxAttributesPerLineRule: RuleModule = {
   meta: {
-    docs: 'Enforce the maximum number of attributes per line on STX elements and components (default: 1 per line).',
+    docs: 'Enforce the maximum number of attributes per line on STX elements and components (default: 3 per line).',
     recommended: true,
   },
 
   check: (content, ctx) => {
-    const fallback = ctx.config?.format?.maxAttributesPerLine ?? 1
+    const fallback = ctx.config?.format?.maxAttributesPerLine ?? DEFAULT_MAX_ATTRIBUTES
     const { singleline, multiline } = resolveMaxAttributesOptions(ctx.options, fallback)
     const parsed = parseStx(content)
     const issues: LintIssue[] = []
@@ -192,7 +195,7 @@ export const maxAttributesPerLineRule: RuleModule = {
   },
 
   fix: (content, ctx) => {
-    const fallback = ctx.config?.format?.maxAttributesPerLine ?? 1
+    const fallback = ctx.config?.format?.maxAttributesPerLine ?? DEFAULT_MAX_ATTRIBUTES
     const { singleline, multiline } = resolveMaxAttributesOptions(ctx.options, fallback)
     const parsed = parseStx(content)
     const indentUnit = getIndentUnit(ctx)

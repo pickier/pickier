@@ -32,9 +32,126 @@ function extractClientJsScriptBlocks(parsed: ParsedStx): StxBlock[] {
 const QUICK_PREFILTER_RE = /\b(?:document|window|history|location)\./
 
 const SAFE_REF_NAME_RE = /^[A-Za-z_$][\w$-]*$/
+const JS_IDENTIFIER_RE = /^[A-Za-z_$][\w$]*$/
+/** A selector call chained straight into `.addEventListener(`. */
+const SELECTOR_LISTENER_CHAIN_RE = /^\s*(?:\?\.|\.)addEventListener\s*\(/
 const SIMPLE_ID_SELECTOR_RE = /^#([A-Za-z_][\w:-]*)$/
 const SIMPLE_CLASS_SELECTOR_RE = /^\.([A-Za-z_-][\w-]*)$/
 const SIMPLE_DATA_ATTR_SELECTOR_RE = /^\[(data-[A-Za-z0-9_-]+)(?:=(?:"([^"\\]*)"|'([^'\\]*)'|([A-Za-z0-9_-]+)))?\]$/
+
+/**
+ * Words a generated `const <name> = state(...)` must not use: reserved words,
+ * and the STX runtime globals / DOM names a shadowing declaration would break.
+ */
+const UNSAFE_REF_IDENTIFIERS = new Set([
+  'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete',
+  'do', 'else', 'enum', 'export', 'extends', 'false', 'finally', 'for', 'function', 'if',
+  'implements', 'import', 'in', 'instanceof', 'interface', 'let', 'new', 'null', 'package',
+  'private', 'protected', 'public', 'return', 'static', 'super', 'switch', 'this', 'throw',
+  'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield',
+  'Infinity', 'NaN', 'undefined', 'document', 'window', 'history', 'location', 'globalThis',
+  'derived', 'effect', 'goBack', 'goForward', 'navigate', 'onMount', 'state', 'useCookie',
+  'useEventListener', 'useFocus', 'useHead', 'useRef', 'useStore',
+])
+
+/**
+ * Turn a template `id` / `class` / `data-*` name into a JS identifier.
+ *
+ * STX fills a signal from the same-named `ref`, so the `ref="..."` value and
+ * the signal's variable name are one and the same string — `save-btn` cannot
+ * be both. The ref attribute is ours to choose, so it becomes `saveBtn`.
+ */
+function toRefIdentifier(name: string): string | null {
+  if (!name)
+    return null
+  const camel = name
+    .replace(/[-_:.]+([A-Za-z0-9])/g, (_, c: string) => c.toUpperCase())
+    .replace(/[-_:.]+/g, '')
+  if (!JS_IDENTIFIER_RE.test(camel))
+    return null
+  if (UNSAFE_REF_IDENTIFIERS.has(camel))
+    return null
+  return camel
+}
+
+/**
+ * Ref names to try for a tag, best first.
+ *
+ * An element's `id` very often matches the name of the signal holding its
+ * value (`<input id="password">` beside `const password = state<string>('')`),
+ * which is a different variable — hence the suffixed second choice.
+ */
+function refNameCandidates(name: string): string[] {
+  const ident = toRefIdentifier(name)
+  if (!ident)
+    return []
+  const suffixed = `${ident}Ref`
+  return UNSAFE_REF_IDENTIFIERS.has(suffixed) ? [ident] : [ident, suffixed]
+}
+
+function escapeForRegExp(name: string): string {
+  return name.replace(/[$\\^*+?.()|[\]{}]/g, '\\$&')
+}
+
+/** `name` already appears as an identifier (not a property) in this script. */
+function scriptUsesIdentifier(maskedBody: string, name: string): boolean {
+  return new RegExp(`(?<![.\\w$])${escapeForRegExp(name)}(?![\\w$])`).test(maskedBody)
+}
+
+/**
+ * This script already declares `name` as a *ref* signal we can reuse — either
+ * from an earlier fix pass or written by hand.
+ *
+ * Deliberately narrow: a same-named signal of another type is a different
+ * variable that happens to share the name. Reusing `const fullName =
+ * state<string>('')` as a ref produced `fullName()?.focus()` against a string,
+ * which throws at runtime. Only `state(null)`, optionally annotated with an
+ * Element/Node type, counts.
+ */
+function scriptDeclaresRefSignal(maskedBody: string, name: string): boolean {
+  return new RegExp(
+    `(?:^|\\n)[ \\t]*(?:const|let|var)[ \\t]+${escapeForRegExp(name)}[ \\t]*=[ \\t]*state[ \\t]*`
+    + `(?:<[^>\\n]*(?:Element|Node)[^>\\n]*>[ \\t]*)?\\([ \\t]*null[ \\t]*\\)`,
+  ).test(maskedBody)
+}
+
+/** The script's own indentation, taken from its first non-blank line. */
+function scriptBodyIndent(raw: string): string {
+  for (const line of raw.split('\n')) {
+    if (line.trim() === '')
+      continue
+    return /^[ \t]*/.exec(line)?.[0] ?? ''
+  }
+  return ''
+}
+
+/**
+ * Where hoisted ref declarations go inside a script body: after a leading run
+ * of blank lines, `'use strict'` and `import` statements, and before every
+ * statement that could read a ref. A leading comment belongs to the statement
+ * under it, so declarations go above it rather than between the two.
+ */
+function refDeclarationInsertOffset(raw: string, masked: string): number {
+  let offset = raw.startsWith('\r\n') ? 2 : raw[0] === '\n' ? 1 : 0
+  let scan = offset
+  while (scan < raw.length) {
+    const lineEndIdx = raw.indexOf('\n', scan)
+    const lineEnd = lineEndIdx === -1 ? raw.length : lineEndIdx
+    const next = lineEnd === raw.length ? raw.length : lineEnd + 1
+    const line = masked.slice(scan, lineEnd).trim()
+    if (line === '') {
+      scan = next
+      continue
+    }
+    if (/^import\b/.test(line) || /^['"]use strict['"];?$/.test(line)) {
+      scan = next
+      offset = next
+      continue
+    }
+    break
+  }
+  return offset
+}
 
 interface DomPatternMatch {
   start: number
@@ -68,17 +185,6 @@ interface TemplateElementIndex {
   byDataAttrValue: Map<string, StxTagToken[]>
   hasDynamicClass: boolean
   usedRefs: Set<string>
-}
-
-function getPreferredQuote(ctx: RuleContext): '\'' | '"' {
-  return ctx.config?.format?.quotes === 'double' ? '"' : '\''
-}
-
-function quoteLiteral(value: string, quote: '\'' | '"'): string {
-  if (quote === '"')
-    return JSON.stringify(value)
-  const escaped = value.replace(/\\/g, '\\\\').replace(/'/g, '\\\'')
-  return `'${escaped}'`
 }
 
 function decodeStringLiteral(rawArg: string): string | null {
@@ -222,14 +328,7 @@ function isObjectLiteral(expr: string): boolean {
 }
 
 function rewriteAddEventListener(
-  target: 'document' | 'document.body' | 'document.documentElement' | 'window',
-  args: string[],
-): string | null {
-  return rewriteAddEventListenerWithTarget(target, args)
-}
-
-function rewriteAddEventListenerWithTarget(
-  targetExpr: string,
+  targetExpr: 'document' | 'document.body' | 'document.documentElement' | 'window',
   args: string[],
 ): string | null {
   if (args.length !== 2 && args.length !== 3)
@@ -484,11 +583,21 @@ function diagnosticForMatch(match: DomPatternMatch, raw: string, masked: string)
         help: 'Use STX useEventListener() or template @event directives instead of manual addEventListener/removeEventListener pairs.',
       }
     case 'getElementById':
-    case 'querySelector':
-      return {
-        message: `Avoid DOM selector '${match.label}()' inside STX client scripts; use STX 'useRef()' or reactive bindings`,
-        help: 'Add ref="name" to the element in your template and read it with useRef(\'name\').current, or bind state directly with :text, :class, :style, or :show.',
+    case 'querySelector': {
+      if (match.openParen !== -1) {
+        const closeParen = findMatchingParen(masked, match.openParen)
+        if (closeParen !== -1 && SELECTOR_LISTENER_CHAIN_RE.test(masked.slice(closeParen + 1))) {
+          return {
+            message: `Avoid '${match.label}()' + '.addEventListener()' inside STX client scripts; bind the handler in the template`,
+            help: 'Bind the handler on the element itself — @click="onSave" (or the matching @event) — instead of querying the element and attaching a listener. This is deliberately not auto-fixed: a ref read while the listener is registered is still empty, and STX would fall back to `window`.',
+          }
+        }
       }
+      return {
+        message: `Avoid DOM selector '${match.label}()' inside STX client scripts; use an STX ref signal or reactive bindings`,
+        help: 'Declare the ref once at the top of the script block — const name = state<HTMLElement | null>(null) — add ref="name" to the element, and read it as name() at the call site. Or bind state directly with :text, :class, :style, or :show.',
+      }
+    }
     case 'querySelectorAll':
     case 'getElementsBy':
       return {
@@ -584,7 +693,17 @@ function tryRewriteSingleLineAssignment(
  * will fix nested occurrences cleanly without corrupting offsets).
  */
 function dropOverlappingEdits(edits: TextEdit[]): TextEdit[] {
-  const sorted = [...edits].sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start))
+  const sorted = [...edits].sort((a, b) => {
+    if (a.start !== b.start)
+      return a.start - b.start
+    // A hoisted declaration is a zero-length insert; it must survive next to
+    // a replacement that starts at the same offset, not be swallowed by it.
+    const aInsert = a.end === a.start ? 0 : 1
+    const bInsert = b.end === b.start ? 0 : 1
+    if (aInsert !== bInsert)
+      return aInsert - bInsert
+    return (b.end - b.start) - (a.end - a.start)
+  })
   const kept: TextEdit[] = []
   let lastEnd = -1
   for (const edit of sorted) {
@@ -605,35 +724,48 @@ function fixOnce(content: string, ctx: RuleContext): { output: string, changed: 
   if (scripts.length === 0)
     return { output: content, changed: false }
 
-  const quote = getPreferredQuote(ctx)
   const templateEls = collectTemplateElements(parsed)
   const stampedTagRefs = new Map<number, string>()
   const edits: TextEdit[] = []
+  /** Ref signal name -> `bodyStart` of the script block that declares it. */
+  const declaredRefSignals = new Map<string, number>()
 
-  const resolveOrStampRefOnTag = (tag: StxTagToken, candidateRef: string, anchorAttrName: string): string | null => {
+  /**
+   * The ref this tag already carries, if any: `undefined` when it has none and
+   * we are free to choose, `null` when it has one we cannot use (dynamic, or
+   * not a usable identifier — the ref names the signal too).
+   */
+  const existingRefName = (tag: StxTagToken): string | null | undefined => {
     const alreadyStamped = stampedTagRefs.get(tag.start)
     if (alreadyStamped)
       return alreadyStamped
     const existingRef = tag.attributes.find(a => a.name === 'ref' || a.name === ':ref' || a.name === 'x-ref')
-    if (existingRef) {
-      if (existingRef.name === 'ref' && existingRef.value && !existingRef.value.includes('{{') && !existingRef.value.includes('{!!'))
-        return existingRef.value
+    if (!existingRef)
+      return undefined
+    if (existingRef.name !== 'ref' || !existingRef.value
+      || existingRef.value.includes('{{') || existingRef.value.includes('{!!'))
       return null
-    }
-    if (!SAFE_REF_NAME_RE.test(candidateRef))
+    if (!JS_IDENTIFIER_RE.test(existingRef.value) || UNSAFE_REF_IDENTIFIERS.has(existingRef.value))
       return null
-    if (templateEls.usedRefs.has(candidateRef))
-      return null
+    return existingRef.value
+  }
+
+  /** Add `ref="name"` to the tag unless it already carries one. */
+  const stampRefOnTag = (tag: StxTagToken, refName: string, anchorAttrName: string): boolean => {
+    if (stampedTagRefs.has(tag.start))
+      return true
+    if (tag.attributes.some(a => a.name === 'ref'))
+      return true
     const anchorAttr = tag.attributes.find(a => a.name === anchorAttrName) ?? tag.attributes[tag.attributes.length - 1]
     if (!anchorAttr)
-      return null
+      return false
     const insertText = tag.line === tag.endLine
-      ? ` ref="${candidateRef}"`
-      : `\n${parsed.lines.lineIndent(anchorAttr.start)}ref="${candidateRef}"`
+      ? ` ref="${refName}"`
+      : `\n${parsed.lines.lineIndent(anchorAttr.start)}ref="${refName}"`
     edits.push({ start: anchorAttr.end, end: anchorAttr.end, replacement: insertText })
-    stampedTagRefs.set(tag.start, candidateRef)
-    templateEls.usedRefs.add(candidateRef)
-    return candidateRef
+    stampedTagRefs.set(tag.start, refName)
+    templateEls.usedRefs.add(refName)
+    return true
   }
 
   const resolveSelectorTarget = (kind: 'getElementById' | 'querySelector', literal: string): { tag: StxTagToken, candidateRef: string, anchorAttrName: string } | null => {
@@ -684,6 +816,27 @@ function fixOnce(content: string, ctx: RuleContext): { output: string, changed: 
     const masked = maskNonCode(raw)
     const matches = scanDomPatterns(masked)
     const blockEdits: TextEdit[] = []
+    const pendingDecls: string[] = []
+
+    /**
+     * Make sure `name` is available as a ref signal in THIS script block,
+     * either because it already is or because we are about to declare it.
+     */
+    const ensureRefSignalDeclared = (name: string): boolean => {
+      const owner = declaredRefSignals.get(name)
+      if (owner !== undefined)
+        return owner === block.bodyStart
+      if (scriptDeclaresRefSignal(masked, name)) {
+        declaredRefSignals.set(name, block.bodyStart)
+        return true
+      }
+      // The name already means something else in this script.
+      if (scriptUsesIdentifier(masked, name))
+        return false
+      pendingDecls.push(name)
+      declaredRefSignals.set(name, block.bodyStart)
+      return true
+    }
 
     for (const match of matches) {
       if (match.kind === 'addEventListener' && match.openParen !== -1) {
@@ -699,6 +852,13 @@ function fixOnce(content: string, ctx: RuleContext): { output: string, changed: 
         const closeParen = findMatchingParen(masked, match.openParen)
         if (closeParen === -1)
           continue
+        // A selector chained straight into `.addEventListener(...)` is left
+        // exactly as written. There is no safe rewrite: a ref read while the
+        // listener is being registered is still empty, so STX falls back to
+        // `window` and the handler fires for clicks anywhere on the page.
+        // The lint warning points at an `@event` binding instead.
+        if (SELECTOR_LISTENER_CHAIN_RE.test(masked.slice(closeParen + 1)))
+          continue
         const args = splitCallArgs(masked, raw, match.openParen, closeParen)
         if (args.length !== 1)
           continue
@@ -708,35 +868,24 @@ function fixOnce(content: string, ctx: RuleContext): { output: string, changed: 
         const resolved = resolveSelectorTarget(match.kind, literal)
         if (!resolved)
           continue
-        const refName = resolveOrStampRefOnTag(resolved.tag, resolved.candidateRef, resolved.anchorAttrName)
+        const existing = existingRefName(resolved.tag)
+        if (existing === null)
+          continue
+        const candidates = existing === undefined
+          ? refNameCandidates(resolved.candidateRef).filter(n => !templateEls.usedRefs.has(n))
+          : [existing]
+        // Declare before stamping: a `ref="..."` that nothing reads is worse
+        // than leaving the selector call alone. `ensureRefSignalDeclared` only
+        // records a declaration for the candidate it accepts.
+        const refName = candidates.find(n => ensureRefSignalDeclared(n))
         if (!refName)
           continue
-        const refExpr = `useRef(${quoteLiteral(refName, quote)}).current`
-
-        // If chained directly with `.addEventListener(...)` or `?.addEventListener(...)`,
-        // upgrade the whole call to `useEventListener(event, handler, { target: useRef(...).current })`.
-        const chainMatch = /^\s*(?:\?\.|\.)addEventListener\s*\(/.exec(masked.slice(closeParen + 1))
-        if (chainMatch) {
-          const chainOpenParen = closeParen + 1 + chainMatch[0].length - 1
-          const chainCloseParen = findMatchingParen(masked, chainOpenParen)
-          if (chainCloseParen !== -1) {
-            const chainArgs = splitCallArgs(masked, raw, chainOpenParen, chainCloseParen)
-            const chainedReplacement = rewriteAddEventListenerWithTarget(refExpr, chainArgs)
-            if (chainedReplacement) {
-              blockEdits.push({
-                start: block.bodyStart + match.start,
-                end: block.bodyStart + chainCloseParen + 1,
-                replacement: chainedReplacement,
-              })
-              continue
-            }
-          }
-        }
-
+        if (!stampRefOnTag(resolved.tag, refName, resolved.anchorAttrName))
+          continue
         blockEdits.push({
           start: block.bodyStart + match.start,
           end: block.bodyStart + closeParen + 1,
-          replacement: refExpr,
+          replacement: `${refName}()`,
         })
       }
       else if ((match.kind === 'historyBack' || match.kind === 'historyForward') && match.openParen !== -1) {
@@ -790,6 +939,20 @@ function fixOnce(content: string, ctx: RuleContext): { output: string, changed: 
       }
     }
 
+    if (pendingDecls.length > 0) {
+      const insertAt = refDeclarationInsertOffset(raw, masked)
+      const indent = scriptBodyIndent(raw)
+      const semi = ctx.config?.format?.semi ? ';' : ''
+      let text = pendingDecls
+        .map(name => `${indent}const ${name} = state<HTMLElement | null>(null)${semi}\n`)
+        .join('')
+      const lineEndIdx = raw.indexOf('\n', insertAt)
+      const following = masked.slice(insertAt, lineEndIdx === -1 ? raw.length : lineEndIdx).trim()
+      if (following !== '')
+        text += '\n'
+      blockEdits.push({ start: block.bodyStart + insertAt, end: block.bodyStart + insertAt, replacement: text })
+    }
+
     edits.push(...dropOverlappingEdits(blockEdits))
   }
 
@@ -806,11 +969,21 @@ function fixOnce(content: string, ctx: RuleContext): { output: string, changed: 
  * Detects imperative DOM selector queries, `document.addEventListener` /
  * `window.addEventListener`, and raw navigation/DOM mutations inside STX client
  * scripts, and auto-fixes safe patterns to STX's native reactive APIs
- * (`useRef`, `useEventListener`, `onMount`, `navigate`, `goBack`, `goForward`).
+ * (`useEventListener`, `onMount`, `navigate`, `goBack`, `goForward`).
+ *
+ * A resolved `getElementById` / `querySelector('#id')` becomes a ref signal:
+ * `const name = state<HTMLElement | null>(null)` hoisted to the top of the
+ * script block, `ref="name"` on the element, and `name()` at the call site.
+ * STX fills a signal from its same-named ref, in pages and components alike,
+ * which `useRef()` written inline at the call site does not do — it resolves
+ * against whichever scope is current when it runs.
+ *
+ * An element's own `addEventListener` is reported but never rewritten; see
+ * `SELECTOR_LISTENER_CHAIN_RE` at the selector branch in `fixOnce`.
  */
 export const noInlineDomAccessRule: RuleModule = {
   meta: {
-    docs: 'Prefer STX reactive primitives (`useRef`, `useEventListener`, `onMount`, `navigate`) over imperative DOM selectors and `document`/`window` event listeners in client scripts.',
+    docs: 'Prefer STX reactive primitives (ref signals, `useEventListener`, `onMount`, `navigate`) over imperative DOM selectors and `document`/`window` event listeners in client scripts.',
     recommended: true,
   },
 

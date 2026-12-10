@@ -17,9 +17,9 @@ describe('STX HTML hygiene, a11y, security & shorthand rules', () => {
     expect(boolIssues.length).toBe(3)
 
     const fixed = fixText(src, defaultConfig, 'Form.stx')
-    expect(fixed).toContain('disabled\n>')
-    expect(fixed).toContain('checked\n')
-    expect(fixed).toContain('required\n')
+    expect(fixed).toContain('<button type="button" disabled>')
+    expect(fixed).toContain('checked')
+    expect(fixed).toContain('required')
     expect(fixed).toContain('open="true"')
     expect(fixed).toContain(':disabled="isBusy"')
     expect(fixText(fixed, defaultConfig, 'Form.stx')).toBe(fixed)

@@ -3098,9 +3098,13 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
       const warningsText = warnings === 1 ? 'warning' : 'warnings'
 
       // Count fixable issues from the cached plugin plan (skip loading plugins for format-only runs).
+      //
+      // Not after `--fix`: the fixers have already run, so whatever is still
+      // reported is precisely what `--fix` could NOT fix. Telling the reader
+      // to run `--fix` on it sent them in a circle.
       let fixableErrors = 0
       let fixableWarnings = 0
-      if (!options._formatOnly) {
+      if (!options._formatOnly && !options.fix) {
         const pluginPlan = getPluginPlan(cfg)
         for (const issue of allIssues) {
           const ruleId = issue.ruleId as string

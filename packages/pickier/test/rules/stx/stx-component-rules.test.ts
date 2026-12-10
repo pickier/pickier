@@ -15,25 +15,39 @@ const ctx: RuleContext = {
 }
 
 describe('stx/max-attributes-per-line', () => {
+  /** The wrapping mechanics are easiest to read at a limit of 1. */
+  const limit1: RuleContext = { ...ctx, options: { max: 1 } }
+
   test('allows a single attribute on one line by default', () => {
     const src = '<section :id="accountId">\n  <h2 :text="title"></h2>\n</section>\n'
     expect(maxAttributesPerLineRule.check(src, ctx)).toHaveLength(0)
     expect(maxAttributesPerLineRule.fix!(src, ctx)).toBe(src)
   })
 
-  test('flags and wraps multiple attributes to 1 per line by default', () => {
+  test('defaults to 3 attributes per line, not 1', () => {
+    const three = '<button type="button" :disabled="busy" @click="save()"></button>\n'
+    expect(maxAttributesPerLineRule.check(three, ctx)).toHaveLength(0)
+    expect(maxAttributesPerLineRule.fix!(three, ctx)).toBe(three)
+
+    const four = '<button type="button" :disabled="busy" @click="save()" id="save"></button>\n'
+    const issues = maxAttributesPerLineRule.check(four, ctx)
+    expect(issues).toHaveLength(1)
+    expect(issues[0]!.message).toContain('maximum 3 attributes per line')
+  })
+
+  test('flags and wraps multiple attributes to 1 per line when configured', () => {
     const src = '<HQCoachingStatus :if="hcAccountStatus" :portal="hcAccountSource" />\n'
-    const issues = maxAttributesPerLineRule.check(src, ctx)
+    const issues = maxAttributesPerLineRule.check(src, limit1)
     expect(issues).toHaveLength(1)
     expect(issues[0]!.ruleId).toBe('stx/max-attributes-per-line')
     expect(issues[0]!.message).toContain(':portal')
 
-    const fixed = maxAttributesPerLineRule.fix!(src, ctx)
+    const fixed = maxAttributesPerLineRule.fix!(src, limit1)
     expect(fixed).toBe(
       '<HQCoachingStatus\n  :if="hcAccountStatus"\n  :portal="hcAccountSource"\n/>\n',
     )
-    expect(maxAttributesPerLineRule.check(fixed, ctx)).toHaveLength(0)
-    expect(maxAttributesPerLineRule.fix!(fixed, ctx)).toBe(fixed)
+    expect(maxAttributesPerLineRule.check(fixed, limit1)).toHaveLength(0)
+    expect(maxAttributesPerLineRule.fix!(fixed, limit1)).toBe(fixed)
   })
 
   test('supports configurable singleline and multiline limits (number and Vue-style object)', () => {
@@ -51,7 +65,7 @@ describe('stx/max-attributes-per-line', () => {
 
   test('handles > and => inside quoted attribute expressions safely', () => {
     const src = '<button :if="items.some(x => x.count > 0)" type="button" @click="go()"></button>\n'
-    const fixed = maxAttributesPerLineRule.fix!(src, ctx)
+    const fixed = maxAttributesPerLineRule.fix!(src, limit1)
     expect(fixed).toBe(
       '<button\n  :if="items.some(x => x.count > 0)"\n  type="button"\n  @click="go()"\n></button>\n',
     )
@@ -59,11 +73,11 @@ describe('stx/max-attributes-per-line', () => {
 
   test('splits multiline tags that have more than max attributes on one line', () => {
     const src = '<button\n  type="button" :disabled="busy"\n  @click="save()"\n></button>\n'
-    const issues = maxAttributesPerLineRule.check(src, ctx)
+    const issues = maxAttributesPerLineRule.check(src, limit1)
     expect(issues).toHaveLength(1)
     expect(issues[0]!.line).toBe(2)
 
-    const fixed = maxAttributesPerLineRule.fix!(src, ctx)
+    const fixed = maxAttributesPerLineRule.fix!(src, limit1)
     expect(fixed).toBe(
       '<button\n  type="button"\n  :disabled="busy"\n  @click="save()"\n></button>\n',
     )
@@ -77,13 +91,13 @@ describe('stx/max-attributes-per-line', () => {
 
   test('detects an attribute sharing the closing line of a multiline attribute value', () => {
     const src = '<Card\n  title="Hello\n    World" id="hero"\n/>\n'
-    const issues = maxAttributesPerLineRule.check(src, ctx)
+    const issues = maxAttributesPerLineRule.check(src, limit1)
     expect(issues).toHaveLength(1)
     expect(issues[0]!.message).toContain('id')
 
-    const fixed = maxAttributesPerLineRule.fix!(src, ctx)
+    const fixed = maxAttributesPerLineRule.fix!(src, limit1)
     expect(fixed).toBe('<Card\n  title="Hello\n    World"\n  id="hero"\n/>\n')
-    expect(maxAttributesPerLineRule.check(fixed, ctx)).toHaveLength(0)
+    expect(maxAttributesPerLineRule.check(fixed, limit1)).toHaveLength(0)
   })
 })
 
@@ -322,8 +336,9 @@ const hcAccountId = useReactiveProp('instance', 'account')
       const after = await lintText(fixed, defaultConfig, '/app/HQCoachingAccount.stx')
       expect(after).toHaveLength(0)
 
-      expect(fixed).toContain('<HQCoachingStatus\n    :if="hcAccountStatus"\n    :portal="hcAccountSource"\n  />')
-      expect(fixed).toContain('<button\n      :if="subscription.can_cancel"\n      type="button"\n      :disabled="hcAccountBusy"\n      @click="cancel(subscription.id)"\n      :text="brandText(\'Cancel\')"\n    ></button>')
+      // Two attributes fit under the default limit of 3 and stay inline.
+      expect(fixed).toContain('<HQCoachingStatus :if="hcAccountStatus" :portal="hcAccountSource" />')
+      expect(fixed).toContain('<button\n      :if="subscription.can_cancel" type="button" :disabled="hcAccountBusy"\n      @click="cancel(subscription.id)" :text="brandText(\'Cancel\')"\n    ></button>')
     })
 
     test('formatCode formats both embedded <script> blocks and template markup idempotently', async () => {
@@ -331,8 +346,9 @@ const hcAccountId = useReactiveProp('instance', 'account')
       expect(formatCode(formatted, defaultConfig, '/app/HQCoachingAccount.stx')).toBe(formatted)
       // Script imports sorted cleanly
       expect(formatted).toContain('import { brandSubscriptionStatus, brandText } from \'../../functions/brand-copy\'')
-      // Template formatted with 1 attribute per line
-      expect(formatted).toContain('<HQCoachingStatus\n    :if="hcAccountStatus"\n    :portal="hcAccountSource"\n  />')
+      // Template formatted to the default 3 attributes per line
+      expect(formatted).toContain('<HQCoachingStatus :if="hcAccountStatus" :portal="hcAccountSource" />')
+      expect(formatted).toContain('<button\n      :if="subscription.can_cancel" type="button" :disabled="hcAccountBusy"\n      @click="cancel(subscription.id)" :text="brandText(\'Cancel\')"\n    ></button>')
       const after = await lintText(formatted, defaultConfig, '/app/HQCoachingAccount.stx')
       expect(after).toHaveLength(0)
     })
@@ -403,9 +419,11 @@ document.addEventListener("keydown", onKeyDown, { passive: true });
 `
       const formatted = formatCode(src, defaultConfig, '/app/SearchPage.stx')
       expect(formatted).toContain('onMount(() => {')
-      expect(formatted).toContain('const input = useRef(\'searchBox\').current')
+      expect(formatted).toContain('const searchBox = state<HTMLElement | null>(null)')
+      expect(formatted).toContain('const input = searchBox()')
+      expect(formatted).not.toContain('useRef')
       expect(formatted).toContain('useEventListener(\'keydown\', onKeyDown, { target: document, passive: true })')
-      expect(formatted).toContain('<SearchBar\n    id="searchBox"\n    ref="searchBox"\n    placeholder="Search"\n    :value="query"\n    @input="onInput"\n  />')
+      expect(formatted).toContain('<SearchBar\n    id="searchBox" ref="searchBox" placeholder="Search"\n    :value="query" @input="onInput"\n  />')
       expect(formatCode(formatted, defaultConfig, '/app/SearchPage.stx')).toBe(formatted)
 
       const after = await lintText(formatted, defaultConfig, '/app/SearchPage.stx')

@@ -70,7 +70,7 @@ document.addEventListener('keydown', onKey, opts)
       expect(noInlineDomAccessRule.fix!(src, ctx)).toBe(src)
     })
 
-    test('rewrites document.getElementById and document.querySelector("#id") to useRef() and stamps ref on matching template element', () => {
+    test('rewrites document.getElementById and document.querySelector("#id") to a hoisted ref signal and stamps ref on matching template element', () => {
       const src = `<script client>
 function focusSearch() {
   const input = document.getElementById('searchInput')
@@ -91,8 +91,13 @@ function focusSearch() {
       expect(issues).toHaveLength(2)
 
       const fixed = noInlineDomAccessRule.fix!(src, ctx)
-      expect(fixed).toContain(`const input = useRef('searchInput').current`)
-      expect(fixed).toContain(`useRef('resultsList').current?.scrollIntoView()`)
+      // Declared once at the top of the script block, read at the call site.
+      // `useRef()` written inline where the call was does not survive
+      // hydration — see stx-reactivity-runtime.test.ts.
+      expect(fixed).toContain(`const searchInput = state<HTMLElement | null>(null)\nconst resultsList = state<HTMLElement | null>(null)\n`)
+      expect(fixed).toContain(`const input = searchInput()`)
+      expect(fixed).toContain(`resultsList()?.scrollIntoView()`)
+      expect(fixed).not.toContain('useRef')
       expect(fixed).toContain(`<input id="searchInput" ref="searchInput" type="text" />`)
       expect(fixed).toContain(`  id="resultsList"\n  ref="resultsList"\n  class="results"`)
 
@@ -108,7 +113,8 @@ const el = document.getElementById('searchInput')
 <input id="searchInput" ref="queryField" type="text" />
 `
       const fixed = noInlineDomAccessRule.fix!(src, ctx)
-      expect(fixed).toContain(`const el = useRef('queryField').current`)
+      expect(fixed).toContain(`const queryField = state<HTMLElement | null>(null)`)
+      expect(fixed).toContain(`const el = queryField()`)
       expect(fixed).toContain(`<input id="searchInput" ref="queryField" type="text" />`)
       expect(noInlineDomAccessRule.check(fixed, ctx)).toHaveLength(0)
     })
@@ -124,8 +130,10 @@ document.addEventListener('DOMContentLoaded', () => {
 `
       const fixed = noInlineDomAccessRule.fix!(src, ctx)
       expect(fixed).toBe(`<script client>
+const hero = state<HTMLElement | null>(null)
+
 onMount(() => {
-  useRef('hero').current?.focus()
+  hero()?.focus()
 })
 </script>
 
@@ -231,7 +239,8 @@ const field = document.getElementById('email')
 
         const fixed = fixText(src, defaultConfig, '/app/Form.stx')
         expect(fixed).toContain(`useEventListener('keydown', onKey, { target: document })`)
-        expect(fixed).toContain(`const field = useRef('email').current`)
+        expect(fixed).toContain(`const email = state<HTMLElement | null>(null)`)
+        expect(fixed).toContain(`const field = email()`)
         expect(fixed).toContain(`ref="email"`)
 
         const after = await lintText(fixed, defaultConfig, '/app/Form.stx')
@@ -258,7 +267,7 @@ document.documentElement.addEventListener('keydown', onRootKey, { passive: true 
         expect(noInlineDomAccessRule.check(fixed, ctx)).toHaveLength(0)
       })
 
-      test('rewrites chained selector.addEventListener calls and unique .class / [data-*] selectors to useRef + useEventListener', () => {
+      test('leaves chained selector.addEventListener calls alone and rewrites unique [data-*] selectors to a ref signal', () => {
         const src = `<script client>
 document.getElementById('save-btn')?.addEventListener('click', onSave)
 document.querySelector('.close-modal').addEventListener('click', onClose, { once: true })
@@ -272,16 +281,100 @@ const ambiguous = document.querySelector('.row')
 <div class="row">A</div>
 <div class="row">B</div>
 `
-        expect(noInlineDomAccessRule.check(src, ctx)).toHaveLength(4)
+        const issues = noInlineDomAccessRule.check(src, ctx)
+        expect(issues).toHaveLength(4)
+        // An element's own listener points at a template binding, not a fix:
+        // a ref read while the listener is registered is still empty, and STX
+        // falls back to `window`.
+        expect(issues[0]!.message).toContain('bind the handler in the template')
+        expect(issues[0]!.help).toContain('@click')
+        expect(issues[1]!.message).toContain('bind the handler in the template')
+
         const fixed = noInlineDomAccessRule.fix!(src, ctx)
-        expect(fixed).toContain(`useEventListener('click', onSave, { target: useRef('save-btn').current })`)
-        expect(fixed).toContain(`useEventListener('click', onClose, { target: useRef('close-modal').current, once: true })`)
-        expect(fixed).toContain(`const input = useRef('search').current`)
-        expect(fixed).toContain('<button id="save-btn" ref="save-btn">Save</button>')
-        expect(fixed).toContain('<button class="btn close-modal" ref="close-modal">Close</button>')
+        expect(fixed).toContain(`document.getElementById('save-btn')?.addEventListener('click', onSave)`)
+        expect(fixed).toContain(`document.querySelector('.close-modal').addEventListener('click', onClose, { once: true })`)
+        expect(fixed).not.toContain('useEventListener')
+        expect(fixed).not.toContain('useRef')
+        // No ref is stamped for a listener we are not rewriting.
+        expect(fixed).toContain('<button id="save-btn">Save</button>')
+        expect(fixed).toContain('<button class="btn close-modal">Close</button>')
+        // A plain selector read still becomes a ref signal.
+        expect(fixed).toContain(`const search = state<HTMLElement | null>(null)`)
+        expect(fixed).toContain(`const input = search()`)
         expect(fixed).toContain('<input data-search ref="search" type="search" />')
         // Non-unique `.row` selector is left untouched and still reported
         expect(fixed).toContain(`const ambiguous = document.querySelector('.row')`)
-        expect(noInlineDomAccessRule.check(fixed, ctx)).toHaveLength(1)
+        expect(noInlineDomAccessRule.check(fixed, ctx)).toHaveLength(3)
+      })
+
+      test('suffixes the ref name when the id collides with an existing signal', () => {
+        // An input's id very often matches the signal holding its value.
+        // Reusing that name read the string signal and called .focus() on a
+        // string; found in bench-review's SettingsView and register pages.
+        const src = `<script client>
+const password = state<string>('')
+
+function submit() {
+  document.getElementById('password')?.focus()
+}
+</script>
+
+<input id="password" type="password" />
+`
+        const fixed = noInlineDomAccessRule.fix!(src, ctx)
+        expect(fixed).toContain(`const password = state<string>('')`)
+        expect(fixed).toContain(`const passwordRef = state<HTMLElement | null>(null)`)
+        expect(fixed).toContain(`passwordRef()?.focus()`)
+        expect(fixed).toContain('<input id="password" ref="passwordRef" type="password" />')
+        expect(noInlineDomAccessRule.check(fixed, ctx)).toHaveLength(0)
+      })
+
+      test('reuses an element-typed ref signal already in the script', () => {
+        const src = `<script client>
+const hero = state<HTMLElement | null>(null)
+
+document.getElementById('hero')?.focus()
+</script>
+
+<button id="hero" ref="hero">Start</button>
+`
+        const fixed = noInlineDomAccessRule.fix!(src, ctx)
+        // One declaration, not two.
+        expect(fixed.match(/const hero = state/g)).toHaveLength(1)
+        expect(fixed).toContain(`hero()?.focus()`)
+        expect(noInlineDomAccessRule.check(fixed, ctx)).toHaveLength(0)
+      })
+
+      test('does not rewrite a selector whose ref name is already taken in the script', () => {
+        const src = `<script client>
+const hero = 42
+const heroRef = 'taken too'
+document.getElementById('hero')?.focus()
+</script>
+
+<button id="hero">Start</button>
+`
+        expect(noInlineDomAccessRule.check(src, ctx)).toHaveLength(1)
+        expect(noInlineDomAccessRule.fix!(src, ctx)).toBe(src)
+      })
+
+      test('hoists ref declarations below leading imports and keeps the script indentation', () => {
+        const src = `<script client>
+  import { helper } from './helper'
+
+  // Focus the first invalid field on submit.
+  function submit() {
+    document.getElementById('name-field')?.focus()
+  }
+</script>
+
+<input id="name-field" type="text" />
+`
+        const fixed = noInlineDomAccessRule.fix!(src, ctx)
+        expect(fixed).toContain(`  import { helper } from './helper'\n  const nameField = state<HTMLElement | null>(null)\n`)
+        expect(fixed).toContain(`    nameField()?.focus()`)
+        // A kebab-case id cannot name a signal, so the ref is camel-cased.
+        expect(fixed).toContain('<input id="name-field" ref="nameField" type="text" />')
+        expect(noInlineDomAccessRule.check(fixed, ctx)).toHaveLength(0)
       })
     })

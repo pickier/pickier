@@ -4,6 +4,12 @@ export interface PickierRulesConfig {
   // linter rules (subset for now)
   noDebugger: RuleSeverity
   noConsole: RuleSeverity
+  // Leading whitespace on code lines. On by default ('warn'), for every code
+  // file including .css — so a config that lists only one plugin rule still
+  // gets this one, and `--fix` still normalizes indentation.
+  indent?: RuleSeverity
+  // Quote style in code. On by default ('warn').
+  quotes?: RuleSeverity
   // Style rules
   curly?: RuleSeverity
   // RegExp best practices
@@ -56,7 +62,7 @@ export interface PickierFormatConfig {
   quotes: 'single' | 'double'
   // when true, remove stylistic semicolons at end of statements (for/for-in headers unaffected)
   semi: boolean
-  // maximum number of attributes per line on STX/HTML elements & components (default: 1)
+  // maximum number of attributes per line on STX/HTML elements & components (default: 3)
   maxAttributesPerLine?: number | {
     singleline?: number | { max?: number }
     multiline?: number | { max?: number }

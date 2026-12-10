@@ -30,11 +30,13 @@ describe('core Pickier improvements', () => {
     const dir = mkdtempSync(join(tmpdir(), 'pickier-fix-rescan-'))
     try {
       const file = join(dir, 'comp.stx')
-      // Has a fixable issue (max-attributes-per-line) AND an unfixable error (require-for-key)
-      writeFileSync(file, '<li :for="x in list" class="item"></li>\n', 'utf8')
+      // Has a fixable issue (max-attributes-per-line: four attributes on one
+      // line, over the default limit of three) AND an unfixable error
+      // (require-for-key)
+      writeFileSync(file, '<li :for="x in list" class="item" id="row" title="Row"></li>\n', 'utf8')
       const res = await runLintProgrammatic([file], { fix: true, reporter: 'json' })
       // The file WAS fixed for max-attributes-per-line
-      expect(readFileSync(file, 'utf8')).toContain(':for="x in list"\n')
+      expect(readFileSync(file, 'utf8')).toContain('  title="Row"\n')
       // AND the unfixable stx/require-for-key error is still accurately reported!
       expect(res.issues.some(i => i.ruleId === 'stx/require-for-key')).toBe(true)
       expect(res.exitCode).toBe(1)

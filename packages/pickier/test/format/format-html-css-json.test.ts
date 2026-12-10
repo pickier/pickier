@@ -1,11 +1,27 @@
+import type { PickierConfig } from '../../src/types'
 import { describe, expect, test } from 'bun:test'
 import { defaultConfig } from '../../src/config'
 import { formatCode } from '../../src/format'
 
 describe('HTML, CSS, and generic JSON formatting', () => {
-  test('formats .html files cleanly with one attribute per line', () => {
+  test('formats .html files, keeping up to the default three attributes per line', () => {
     const src = '<section id="main" class="hero"><h1>Hello</h1><a href="/docs" class="btn" target="_blank">Docs</a></section>\n'
     const formatted = formatCode(src, defaultConfig, '/test/page.html')
+    expect(formatted).toBe(`<section id="main" class="hero">
+  <h1>Hello</h1>
+  <a href="/docs" class="btn" target="_blank">Docs</a>
+</section>
+`)
+    expect(formatCode(formatted, defaultConfig, '/test/page.html')).toBe(formatted)
+  })
+
+  test('formats .html files one attribute per line when configured', () => {
+    const cfg: PickierConfig = {
+      ...defaultConfig,
+      format: { ...defaultConfig.format, maxAttributesPerLine: 1 },
+    }
+    const src = '<section id="main" class="hero"><h1>Hello</h1><a href="/docs" class="btn" target="_blank">Docs</a></section>\n'
+    const formatted = formatCode(src, cfg, '/test/page.html')
     expect(formatted).toBe(`<section
   id="main"
   class="hero"
@@ -18,7 +34,7 @@ describe('HTML, CSS, and generic JSON formatting', () => {
   >Docs</a>
 </section>
 `)
-    expect(formatCode(formatted, defaultConfig, '/test/page.html')).toBe(formatted)
+    expect(formatCode(formatted, cfg, '/test/page.html')).toBe(formatted)
   })
 
   test('formats .css files with proper nesting, brace spacing, and property spacing', () => {

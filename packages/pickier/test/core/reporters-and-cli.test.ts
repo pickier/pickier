@@ -66,8 +66,9 @@ describe('--quiet and --stdin CLI support', () => {
     const dir = mkdtempSync(join(tmpdir(), 'pickier-quiet-'))
     try {
       const file = join(dir, 'view.stx')
-      // Has both a warning (max-attributes-per-line) and an error (require-for-key)
-      writeFileSync(file, '<li :for="x in items" class="row"></li>\n', 'utf8')
+      // Has both a warning (max-attributes-per-line: four attributes on one
+      // line, over the default limit of three) and an error (require-for-key)
+      writeFileSync(file, '<li :for="x in items" class="row" id="r" title="Row"></li>\n', 'utf8')
       const full = await runLintProgrammatic([file], { reporter: 'json' })
       expect(full.warnings).toBeGreaterThan(0)
       expect(full.errors).toBeGreaterThan(0)
@@ -85,7 +86,7 @@ describe('--quiet and --stdin CLI support', () => {
   test('CLI --stdin --format formats STX from stdin and writes to stdout', async () => {
     const cliPath = join(import.meta.dir, '../../bin/cli.ts')
     const proc = Bun.spawn(['bun', cliPath, '--stdin', '--stdin-filename', 'Card.stx', '--format'], {
-      stdin: new Blob(['<HQCoachingStatus :if="show" :portal="portal" />\n']),
+      stdin: new Blob(['<HQCoachingStatus :if="show" :portal="portal" :variant="v" id="x" />\n']),
       stdout: 'pipe',
       stderr: 'pipe',
       env: { ...process.env, PICKIER_NO_AUTO_CONFIG: '1' },
@@ -93,7 +94,7 @@ describe('--quiet and --stdin CLI support', () => {
     const stdout = await new Response(proc.stdout).text()
     const code = await proc.exited
     expect(code).toBe(0)
-    expect(stdout).toBe('<HQCoachingStatus\n  :if="show"\n  :portal="portal"\n/>\n')
+    expect(stdout).toBe('<HQCoachingStatus\n  :if="show" :portal="portal" :variant="v"\n  id="x"\n/>\n')
   })
 
   test('CLI --stdin --reporter github reports annotations for stdin input', async () => {

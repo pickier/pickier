@@ -51,15 +51,16 @@ describe('--diff unified diff preview mode', () => {
   it('CLI --format --diff prints unified diff without modifying files on disk', async () => {
     const dir = makeTempDir()
     const file = join(dir, 'Card.stx')
-    const original = '<Card title="Hi" subtitle="World" />\n'
+    // Four attributes on one line: over the default limit of three.
+    const original = '<Card title="Hi" subtitle="World" id="c" role="note" />\n'
     writeFileSync(file, original, 'utf8')
 
     const res = await runCli(dir, ['Card.stx', '--format', '--diff'])
     expect(res.exitCode).toBe(1)
     expect(res.stdout).toContain('--- a/Card.stx')
     expect(res.stdout).toContain('+++ b/Card.stx')
-    expect(res.stdout).toContain('-<Card title="Hi" subtitle="World" />')
-    expect(res.stdout).toContain('+  title="Hi"')
+    expect(res.stdout).toContain('-<Card title="Hi" subtitle="World" id="c" role="note" />')
+    expect(res.stdout).toContain('+  title="Hi" subtitle="World" id="c"')
     // File on disk must remain completely untouched
     expect(readFileSync(file, 'utf8')).toBe(original)
   })

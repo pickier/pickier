@@ -68,11 +68,20 @@ export const defaultConfig: PickierConfig = {
     preserveCodeIndentation: false,
     quotes: 'single',
     semi: false,
-    maxAttributesPerLine: 1,
+    // 3, not 1: at 1 an upgrade reflows nearly every template in an app,
+    // and 3 is what matched real STX codebases' own formatters.
+    maxAttributesPerLine: 3,
   },
   rules: {
     noDebugger: 'error',
     noConsole: 'warn',
+    // `indent` and `quotes` are NOT listed here on purpose, and are still on:
+    // each resolves to 'warn' when no config mentions it (see
+    // `resolveRuleSeverity` in linter.ts). Setting them here would make
+    // `rules.*` win over a project's `pluginRules['style/indent']`, so a
+    // config that turns the rule off that way would stop working. They are
+    // therefore on for every code file — .css included — which is why `--fix`
+    // normalizes indentation in files no plugin rule flagged.
   },
   pluginRules: {
     'style/brace-style': 'warn',
