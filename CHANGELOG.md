@@ -1,3 +1,26 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.2.3...v0.2.4)
+
+## ✨ Features
+
+- **stx**: expand reactivity auto-fixes, HTML max-attributes linting, and browserGlobs path resolution ([e047e06](https://github.com/pickier/pickier/commit/e047e06)) _(by glennmichael123)_
+- **stx**: lint browser-side .ts modules for inline DOM access ([c778784](https://github.com/pickier/pickier/commit/c778784)) _(by glennmichael123)_
+- **stx**: auto-fix chained selector listeners, unique class/data refs, document.title, and preserve multiline attribute lines ([a9ed43d](https://github.com/pickier/pickier/commit/a9ed43d)) _(by glennmichael123)_
+- **stx**: format STX reactivity fixes and honor format.maxAttributesPerLine ([635a8d0](https://github.com/pickier/pickier/commit/635a8d0)) _(by glennmichael123)_
+- **stx**: auto-fix inline DOM selectors and listeners to STX reactivity ([c56f739](https://github.com/pickier/pickier/commit/c56f739)) _(by glennmichael123)_
+
+## 🐛 Bug Fixes
+
+- **stx**: leave names a script binds itself alone in no-inline-dom-access ([e1175a1](https://github.com/pickier/pickier/commit/e1175a1)) _(by glennmichael123)_
+- **stx**: write ref signals the runtime can read, and default to 3 attributes per line ([866122d](https://github.com/pickier/pickier/commit/866122d)) _(by glennmichael123)_
+
+## 📝 Documentation
+
+- **stx**: document stx plugin rules, reactivity auto-fixes, and maxAttributesPerLine ([ae9d61a](https://github.com/pickier/pickier/commit/ae9d61a)) _(by glennmichael123)_
+
+## Contributors
+
+- _glennmichael123_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.2.2...v0.2.3)
 
 ## 🐛 Bug Fixes
