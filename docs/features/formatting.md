@@ -42,6 +42,7 @@ const config: PickierConfig = {
     indent: 2,
     quotes: 'single', // 'single' | 'double'
     semi: false,
+    maxAttributesPerLine: 3, // number or { singleline, multiline, max }
   },
 }
 export default config
@@ -240,6 +241,16 @@ fi
 Supported structures: `if`/`then`/`elif`/`else`/`fi`, `while`/`for`/`until`/`do`/`done`, `case`/`esac`, function bodies `{ }`, and arbitrary nesting.
 
 See [Shell Rules](/rules/shell) for the full set of 21 linting rules available for shell scripts.
+
+## STX and HTML template formatting
+
+For `.stx` single-file components and `.html` files, Pickier formats markup and embedded client scripts:
+
+- Upgrades safe imperative DOM calls in `.stx` `<script client>` blocks to STX reactive primitives (`onMount`, `useEventListener`, hoisted `state` ref signals + `ref="..."`, `navigate`, `refresh`, `goBack`, `goForward`, `useHead`) unless `stx/no-inline-dom-access` is `'off'`
+- Wraps component and element attributes when they exceed `format.maxAttributesPerLine` (default: `3`)
+- Normalizes quotes, attribute spacing, self-closing tags, closing bracket alignment, mustache/comment spacing, and HTML indentation
+
+See [STX Rules](/rules/stx) for configuration details, `maxAttributesPerLine` options, and `browserGlobs`.
 
 ## Large example
 

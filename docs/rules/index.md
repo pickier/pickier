@@ -14,6 +14,7 @@ Pickier includes a comprehensive set of linting rules organized into plugins. Al
 - [RegExp Plugin](#regexp-plugin) - Regular expression safety
 - [Markdown Plugin](#markdown-plugin) - Markdown documentation linting
 - [Shell Plugin](#shell-plugin) - Shell script linting and formatting
+- [STX Plugin](#stx-plugin) - STX template reactivity, component formatting, and accessibility
 - [Spell Plugin](#spell-plugin) - Optional spell checking
 
 ## Quick Reference
@@ -65,6 +66,9 @@ Pickier includes a comprehensive set of linting rules organized into plugins. Al
 | `shell/function-style` | Shell | Yes | warn | POSIX-compatible function style |
 | `shell/prefer-double-brackets` | Shell | Yes | warn | `[[ ]]` over `[ ]` for bash/zsh |
 | `shell/*` | Shell | varies | varies | 21 total shell rules ([see full list](/rules/shell)) |
+| `stx/no-inline-dom-access` | STX | Yes | warn | Prefer STX reactive primitives (`onMount`, `useEventListener`, ref signals, `navigate`, `refresh`) over DOM selectors/listeners |
+| `stx/max-attributes-per-line` | STX | Yes | warn | Enforce maximum attributes per line on components and HTML tags (default: 3) |
+| `stx/*` | STX | varies | varies | 60 total STX template & component rules ([see full list](/rules/stx)) |
 | `spell/check` | Spell | No | off | Check spelling in all text (requires `ts-spell-check`) |
 | `spell/check-comments` | Spell | No | off | Check spelling in comments only |
 | `spell/check-markdown` | Spell | No | off | Check spelling in markdown files |
@@ -489,6 +493,32 @@ The `shell/` plugin provides 21 rules for linting and formatting shell scripts (
 **Best Practices (6 rules):**
 - `prefer-double-brackets`, `set-options`, `prefer-printf`
 - `consistent-case-terminators`, `no-broken-redirect`, `heredoc-indent`
+
+## STX Plugin
+
+The `stx/` plugin provides 60 rules for linting and formatting STX templates (`.stx`), including reactive DOM migration (`stx/no-inline-dom-access`), configurable component attribute wrapping (`stx/max-attributes-per-line`, also active on `.html`/`.htm`), accessibility, and embedded `<script>` checks. See [STX Rules Documentation](./stx.md) for full details.
+
+### STX Rule Categories
+
+**Reactivity & Embedded Scripts (7 rules):**
+
+- `no-inline-dom-access`, `script-no-var`, `script-prefer-const`, `script-quotes`
+- `script-sort-imports`, `script-imports`, `no-unused-script-imports`
+
+**Layout & Attribute Formatting (21 rules):**
+
+- `max-attributes-per-line`, `first-attribute-linebreak`, `html-closing-bracket-newline`, `html-closing-bracket-spacing`
+- `attribute-quotes`, `attributes-order`, `no-spaces-around-equal-signs-in-attribute`, `no-multi-spaces`
+- `html-self-closing`, `html-indent`, `element-newline`, `padding-line-between-blocks`
+- `mustache-interpolation-spacing`, `no-useless-mustaches`, `no-duplicate-class`, `no-empty-attribute`
+- `prefer-shorthand-boolean-attribute`, `consistent-directive-style`, `html-comment-content-spacing`
+- `no-trailing-spaces`, `no-multiple-empty-lines`
+
+**Component Correctness, A11y & Security (32 rules):**
+
+- `require-for-key`, `no-duplicate-attributes`, `no-duplicate-id`, `no-unclosed-tags`
+- `no-use-if-with-for`, `no-empty-block`, `component-name-casing`, `no-lone-template`
+- `prefer-button-type`, `no-target-blank`, `require-img-alt`, `no-aria-hidden-on-focusable`, `no-script-url`, and more
 
 ## Spell Plugin
 

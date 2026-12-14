@@ -12,13 +12,13 @@ Static defaults from `packages/pickier/src/config.ts`:
 export const defaultConfig = {
   ignores: ['**/node_modules/**', '**/dist/**', '**/build/**', '**/vendor/**', '**/coverage/**'],
   lint: {
-    extensions: ['ts', 'js', 'html', 'css', 'json', 'jsonc', 'md', 'yaml', 'yml', 'stx'],
+    extensions: ['ts', 'js', 'html', 'css', 'json', 'jsonc', 'md', 'yaml', 'yml', 'stx', 'sh', 'bash', 'zsh'],
     reporter: 'stylish',
     cache: false,
     maxWarnings: -1,
   },
   format: {
-    extensions: ['ts', 'js', 'html', 'css', 'json', 'jsonc', 'md', 'yaml', 'yml', 'stx'],
+    extensions: ['ts', 'js', 'html', 'css', 'json', 'jsonc', 'md', 'yaml', 'yml', 'stx', 'sh', 'bash', 'zsh'],
     trimTrailingWhitespace: true,
     maxConsecutiveBlankLines: 1,
     finalNewline: 'one', // 'one' | 'two' | 'none'
@@ -26,6 +26,7 @@ export const defaultConfig = {
     indentStyle: 'spaces',
     quotes: 'single', // 'single' | 'double'
     semi: false,
+    maxAttributesPerLine: 3,
   },
   rules: {
     noDebugger: 'error',

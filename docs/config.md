@@ -87,6 +87,8 @@ lint: {
 
 **format.semi**: Enforce semicolons - `false` removes unnecessary semicolons (default: `false`)
 
+**format.maxAttributesPerLine**: Maximum attributes per line on `.stx` and `.html` elements/components — accepts a number or `{ singleline?: number | { max?: number }, multiline?: number | { max?: number }, max?: number }` (default: `3`)
+
 ```ts
 format: {
   trimTrailingWhitespace: true,
@@ -96,6 +98,7 @@ format: {
   indentStyle: 'spaces',
   quotes: 'single',
   semi: false,
+  maxAttributesPerLine: 3,
 }
 ```
 
