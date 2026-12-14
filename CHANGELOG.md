@@ -1,3 +1,17 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.2.4...v0.2.5)
+
+## 🐛 Bug Fixes
+
+- **stx**: skip <script component> custom elements and honor stx-strict-ignore in no-inline-dom-access ([3aae07d](https://github.com/pickier/pickier/commit/3aae07d)) _(by glennmichael123)_
+
+## 📝 Documentation
+
+- **stx**: lowercase stx label in bunpress sidebar ([d61788c](https://github.com/pickier/pickier/commit/d61788c)) _(by glennmichael123)_
+
+## Contributors
+
+- _glennmichael123_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.2.3...v0.2.4)
 
 ## ✨ Features
