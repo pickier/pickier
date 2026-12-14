@@ -72,7 +72,7 @@ import {
   stxNoMultipleEmptyLinesRule,
   stxNoTrailingSpacesRule,
 } from '../rules/stx/template-formatting'
-import { stxOnly } from './utils'
+import { stxOnly, stxOrHtmlOnly } from './utils'
 
 /**
  * STX template and component linting plugin (`stx/*`).
@@ -93,7 +93,7 @@ export const stxPlugin: PickierPlugin = {
     'no-multi-spaces': stxOnly(noMultiSpacesRule),
     'attribute-quotes': stxOnly(attributeQuotesRule),
     'attributes-order': stxOnly(attributesOrderRule),
-    'max-attributes-per-line': stxOnly(maxAttributesPerLineRule),
+    'max-attributes-per-line': stxOrHtmlOnly(maxAttributesPerLineRule),
     'first-attribute-linebreak': stxOnly(firstAttributeLinebreakRule),
     'html-closing-bracket-newline': stxOnly(htmlClosingBracketNewlineRule),
     'html-closing-bracket-spacing': stxOnly(htmlClosingBracketSpacingRule),

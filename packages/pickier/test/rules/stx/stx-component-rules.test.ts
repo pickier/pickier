@@ -444,4 +444,19 @@ document.addEventListener("keydown", onKeyDown, { passive: true });
       expect(formatCode(formatted, cfg, '/app/Chart.stx')).toBe(formatted)
       expect((await lintText(formatted, cfg, '/app/Chart.stx')).filter(i => i.ruleId === 'stx/max-attributes-per-line')).toHaveLength(0)
     })
+
+    test('stx/max-attributes-per-line also lints and fixes plain .html files consistently with formatCode', async () => {
+      const src = '<a href="/docs" class="btn" target="_blank" rel="noopener noreferrer">Docs</a>\n'
+      const issues = await lintText(src, defaultConfig, '/app/index.html')
+      expect(issues.filter(i => i.ruleId === 'stx/max-attributes-per-line')).toHaveLength(1)
+
+      const fixed = await fixText(src, defaultConfig, '/app/index.html')
+      expect(fixed).toBe(`<a
+  href="/docs" class="btn" target="_blank"
+  rel="noopener noreferrer"
+>Docs</a>
+`)
+      expect((await lintText(fixed, defaultConfig, '/app/index.html')).filter(i => i.ruleId === 'stx/max-attributes-per-line')).toHaveLength(0)
+      expect(formatCode(fixed, defaultConfig, '/app/index.html')).toBe(fixed)
+    })
   })

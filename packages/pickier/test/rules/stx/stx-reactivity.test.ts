@@ -458,3 +458,90 @@ describe('stx/no-inline-dom-access — names the script binds itself', () => {
     expect(noInlineDomAccessRule.check(`document.cookie = 'a=1'\n`, moduleCtx)).toHaveLength(1)
   })
 })
+
+describe('stx/no-inline-dom-access — reload, history.go, and tag#id selectors', () => {
+  test('rewrites location.reload() and window.location.reload() to STX refresh()', () => {
+    const src = `<script client>
+function reloadPage() {
+  location.reload()
+  window.location.reload()
+}
+</script>
+`
+    const issues = noInlineDomAccessRule.check(src, ctx)
+    expect(issues).toHaveLength(2)
+    expect(issues[0]!.message).toContain('refresh()')
+
+    const fixed = noInlineDomAccessRule.fix!(src, ctx)
+    expect(fixed).toBe(`<script client>
+function reloadPage() {
+  refresh()
+  refresh()
+}
+</script>
+`)
+    expect(noInlineDomAccessRule.check(fixed, ctx)).toHaveLength(0)
+  })
+
+  test('does not rewrite location.reload(true) with arguments or when refresh is bound locally', () => {
+    const withArg = `<script client>\nlocation.reload(true)\n</script>\n`
+    expect(noInlineDomAccessRule.check(withArg, ctx)).toHaveLength(1)
+    expect(noInlineDomAccessRule.fix!(withArg, ctx)).toBe(withArg)
+
+    const bound = `<script client>\nfunction refresh() {}\nlocation.reload()\n</script>\n`
+    expect(noInlineDomAccessRule.check(bound, ctx)).toHaveLength(1)
+    expect(noInlineDomAccessRule.fix!(bound, ctx)).toBe(bound)
+  })
+
+  test('rewrites history.go(-1) and history.go(1) to goBack() and goForward(), leaving other offsets alone', () => {
+    const src = `<script client>
+history.go(-1)
+window.history.go(-1)
+history.go(1)
+window.history.go(1)
+history.go(-2)
+</script>
+`
+    const issues = noInlineDomAccessRule.check(src, ctx)
+    expect(issues).toHaveLength(4)
+
+    const fixed = noInlineDomAccessRule.fix!(src, ctx)
+    expect(fixed).toBe(`<script client>
+goBack()
+goBack()
+goForward()
+goForward()
+history.go(-2)
+</script>
+`)
+    expect(noInlineDomAccessRule.check(fixed, ctx)).toHaveLength(0)
+  })
+
+  test('rewrites document.querySelector("tag#id") to a ref signal when the tag matches', () => {
+    const src = `<script client>
+function focusEmail() {
+  document.querySelector('input#email-field')?.focus()
+}
+</script>
+
+<input id="email-field" type="email" />
+`
+    expect(noInlineDomAccessRule.check(src, ctx)).toHaveLength(1)
+    const fixed = noInlineDomAccessRule.fix!(src, ctx)
+    expect(fixed).toContain('const emailField = state<HTMLElement | null>(null)')
+    expect(fixed).toContain('emailField()?.focus()')
+    expect(fixed).toContain('<input id="email-field" ref="emailField" type="email" />')
+    expect(noInlineDomAccessRule.check(fixed, ctx)).toHaveLength(0)
+  })
+
+  test('leaves document.querySelector("tag#id") alone when the tag name does not match the template element', () => {
+    const src = `<script client>
+const el = document.querySelector('div#email-field')
+</script>
+
+<input id="email-field" type="email" />
+`
+    expect(noInlineDomAccessRule.check(src, ctx)).toHaveLength(1)
+    expect(noInlineDomAccessRule.fix!(src, ctx)).toBe(src)
+  })
+})

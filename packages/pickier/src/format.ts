@@ -385,8 +385,9 @@ function sortStxScriptNamedImports(lines: string[]): string[] {
 /**
  * Format an `.stx` single-file component:
  * 1. Upgrade safe imperative DOM access/listeners in client `<script>` blocks
- *    to STX reactive primitives (`onMount`, `useEventListener`, `useRef`,
- *    `navigate`, `goBack`, `goForward`) unless `stx/no-inline-dom-access` is off.
+ *    to STX reactive primitives (`onMount`, `useEventListener`, ref signals,
+ *    `navigate`, `refresh`, `goBack`, `goForward`, `useHead`) unless
+ *    `stx/no-inline-dom-access` is off.
  * 2. Format inline JS/TS `<script>` blocks (sort named imports without
  *    dropping template-referenced symbols, normalize quotes/semicolons/spacing).
  * 3. Format STX template markup (block spacing, element newlines, attribute

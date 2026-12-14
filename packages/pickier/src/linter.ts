@@ -1109,7 +1109,11 @@ function shouldRunPlannedRule(rule: PlannedRule, filePath: string, content: stri
     case 'stx':
       if (/\.stx$/i.test(filePath))
         return true
-      // One exception to "stx rules are for .stx files":
+      // `stx/max-attributes-per-line` also lints plain `.html`/`.htm` files so
+      // linting matches `formatCode`, which already wraps HTML attributes using
+      // `format.maxAttributesPerLine`.
+      if (rule.fullRuleId === 'stx/max-attributes-per-line' && /\.html?$/i.test(filePath))
+        return true
       // `stx/no-inline-dom-access` also lints browser-side `.ts` modules — a
       // store, a composable — that a project opts in with the rule's
       // `browserGlobs` option. Lint only; it writes nothing there.

@@ -46,6 +46,7 @@ export function notMarkdown(rule: RuleModule): RuleModule {
 }
 
 const STX_EXTS = /\.stx$/i
+const STX_OR_HTML_EXTS = /\.(?:stx|html?)$/i
 
 /** A rule about stx templates: what it checks is how stx renders markup. */
 export function stxOnly(rule: RuleModule): RuleModule {
@@ -59,6 +60,25 @@ export function stxOnly(rule: RuleModule): RuleModule {
     fix: rule.fix
       ? (content: string, context: RuleContext): string => {
           if (!STX_EXTS.test(context.filePath))
+            return content
+          return rule.fix!(content, context)
+        }
+      : undefined,
+  }
+}
+
+/** A markup formatting rule that applies to both `.stx` templates and `.html`/`.htm` files. */
+export function stxOrHtmlOnly(rule: RuleModule): RuleModule {
+  return {
+    meta: rule.meta,
+    check: (content: string, context: RuleContext): LintIssue[] => {
+      if (!STX_OR_HTML_EXTS.test(context.filePath))
+        return []
+      return rule.check(content, context)
+    },
+    fix: rule.fix
+      ? (content: string, context: RuleContext): string => {
+          if (!STX_OR_HTML_EXTS.test(context.filePath))
             return content
           return rule.fix!(content, context)
         }

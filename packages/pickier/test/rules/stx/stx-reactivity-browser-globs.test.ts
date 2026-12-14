@@ -169,4 +169,32 @@ const field = document.getElementById('email')
         process.env.PICKIER_NATIVE = previous
     }
   })
+
+  test('matches relative browserGlobs even when target path crosses a symlinked cwd (e.g. /var vs /private/var)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pickier-browser-globs-cwd-'))
+    tempDirs.push(dir)
+    const storeDir = join(dir, 'stores')
+    mkdirSync(storeDir, { recursive: true })
+    const file = join(storeDir, 'app.ts')
+    writeFileSync(file, STORE, 'utf8')
+
+    const cfgPath = join(dir, 'cfg.json')
+    writeFileSync(cfgPath, JSON.stringify({
+      lint: { extensions: ['ts'], reporter: 'json', cache: false, maxWarnings: -1 },
+      rules: { noDebugger: 'off', noConsole: 'off', indent: 'off', quotes: 'off' },
+      pluginRules: {
+        'stx/no-inline-dom-access': ['warn', { browserGlobs: ['stores/**/*.ts'] }],
+      },
+    }), 'utf8')
+
+    const prevCwd = process.cwd()
+    try {
+      process.chdir(dir)
+      const res = await runLintProgrammatic([file], { config: cfgPath, reporter: 'json', maxWarnings: -1 })
+      expect(res.issues.filter(i => i.ruleId === 'stx/no-inline-dom-access')).toHaveLength(3)
+    }
+    finally {
+      process.chdir(prevCwd)
+    }
+  })
 })

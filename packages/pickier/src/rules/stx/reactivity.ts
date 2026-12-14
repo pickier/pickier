@@ -64,9 +64,10 @@ export function isBrowserSideModule(filePath: string, options: unknown): boolean
   const globs = resolveBrowserGlobs(options)
   if (globs.length === 0)
     return false
-  const key = globs.join('\n')
+  const cwd = process.cwd()
+  const key = `${cwd}\0${globs.join('\n')}`
   if (!browserMatcher || browserMatcher.key !== key)
-    browserMatcher = { key, match: createPathGlobMatcher(globs) }
+    browserMatcher = { key, match: createPathGlobMatcher(globs, cwd) }
   return browserMatcher.match(filePath)
 }
 
@@ -101,6 +102,7 @@ const JS_IDENTIFIER_RE = /^[A-Za-z_$][\w$]*$/
 /** A selector call chained straight into `.addEventListener(`. */
 const SELECTOR_LISTENER_CHAIN_RE = /^\s*(?:\?\.|\.)addEventListener\s*\(/
 const SIMPLE_ID_SELECTOR_RE = /^#([A-Za-z_][\w:-]*)$/
+const SIMPLE_TAG_ID_SELECTOR_RE = /^([A-Za-z][A-Za-z0-9-]*)#([A-Za-z_][\w:-]*)$/
 const SIMPLE_CLASS_SELECTOR_RE = /^\.([A-Za-z_-][\w-]*)$/
 const SIMPLE_DATA_ATTR_SELECTOR_RE = /^\[(data-[A-Za-z0-9_-]+)(?:=(?:"([^"\\]*)"|'([^'\\]*)'|([A-Za-z0-9_-]+)))?\]$/
 
@@ -115,8 +117,12 @@ const UNSAFE_REF_IDENTIFIERS = new Set([
   'private', 'protected', 'public', 'return', 'static', 'super', 'switch', 'this', 'throw',
   'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield',
   'Infinity', 'NaN', 'undefined', 'document', 'window', 'history', 'location', 'globalThis',
-  'derived', 'effect', 'goBack', 'goForward', 'navigate', 'onMount', 'state', 'useCookie',
-  'useEventListener', 'useFocus', 'useHead', 'useRef', 'useStore',
+  'computed', 'derived', 'effect', 'goBack', 'goForward', 'navigate', 'onDestroy', 'onMount',
+  'onMounted', 'onUnmounted', 'reactive', 'ref', 'refresh', 'state', 'useClickOutside',
+  'useColorMode', 'useCookie', 'useDark', 'useDocumentVisibility', 'useEventListener', 'useFocus',
+  'useHead', 'useLocalStorage', 'useMediaQuery', 'useRef', 'useRoute', 'useScrollLock',
+  'useSearchParams', 'useSeoMeta', 'useSessionStorage', 'useStore', 'useTitle', 'watch',
+  'watchEffect',
 ])
 
 /**
@@ -248,8 +254,11 @@ const EMITTED_COMPOSABLES: Partial<Record<DomPatternMatch['kind'], readonly stri
   querySelector: ['state'],
   historyBack: ['goBack'],
   historyForward: ['goForward'],
+  historyGoBack: ['goBack'],
+  historyGoForward: ['goForward'],
   locationAssign: ['navigate'],
   locationReplace: ['navigate'],
+  locationReload: ['refresh'],
   locationHref: ['navigate'],
   title: ['useHead'],
 }
@@ -307,8 +316,11 @@ interface DomPatternMatch {
   | 'cookie'
   | 'historyBack'
   | 'historyForward'
+  | 'historyGoBack'
+  | 'historyGoForward'
   | 'locationAssign'
   | 'locationReplace'
+  | 'locationReload'
   | 'locationHref'
   target: 'document' | 'document.body' | 'document.documentElement' | 'window' | 'history' | 'location'
   label: string
@@ -532,7 +544,7 @@ function rewriteAddEventListener(
 function scanDomPatterns(masked: string): DomPatternMatch[] {
   const matches: DomPatternMatch[] = []
   // Match property chains not preceded by `.` or identifier chars (so `foo.document.querySelector` is skipped).
-  const re = /(?<![.\w$])(document|window|history|location)\.(addEventListener|removeEventListener|getElementById|getElementsByClassName|getElementsByTagName|getElementsByName|querySelector|querySelectorAll|createElement|activeElement|body|documentElement|title|cookie|history|location|back|forward|assign|replace|href)\b/g
+  const re = /(?<![.\w$])(document|window|history|location)\.(addEventListener|removeEventListener|getElementById|getElementsByClassName|getElementsByTagName|getElementsByName|querySelector|querySelectorAll|createElement|activeElement|body|documentElement|title|cookie|history|location|back|forward|go|assign|replace|reload|href)\b/g
 
   let m: RegExpExecArray | null
   while ((m = re.exec(masked)) !== null) {
@@ -605,34 +617,51 @@ function scanDomPatterns(masked: string): DomPatternMatch[] {
           matches.push({ start, end, kind: prop, target: 'window', label: `window.${prop}`, openParen: paren })
       }
       else if (prop === 'history') {
-        const sub = /^\.(back|forward)\b/.exec(masked.slice(end))
+        const sub = /^\.(back|forward|go)\b/.exec(masked.slice(end))
         if (sub) {
           end += sub[0].length
           const paren = findCallParen(end)
           if (paren !== -1) {
-            matches.push({
-              start,
-              end,
-              kind: sub[1] === 'back' ? 'historyBack' : 'historyForward',
-              target: 'window',
-              label: `window.history.${sub[1]}`,
-              openParen: paren,
-            })
-            re.lastIndex = end
+            if (sub[1] === 'go') {
+              const closeParen = findMatchingParen(masked, paren)
+              const delta = closeParen !== -1 ? masked.slice(paren + 1, closeParen).trim() : ''
+              if (delta === '-1' || delta === '1' || delta === '+1') {
+                matches.push({
+                  start,
+                  end,
+                  kind: delta === '-1' ? 'historyGoBack' : 'historyGoForward',
+                  target: 'window',
+                  label: `window.history.go(${delta})`,
+                  openParen: paren,
+                })
+                re.lastIndex = end
+              }
+            }
+            else {
+              matches.push({
+                start,
+                end,
+                kind: sub[1] === 'back' ? 'historyBack' : 'historyForward',
+                target: 'window',
+                label: `window.history.${sub[1]}`,
+                openParen: paren,
+              })
+              re.lastIndex = end
+            }
           }
         }
       }
       else if (prop === 'location') {
-        const sub = /^\.(assign|replace|href)\b/.exec(masked.slice(end))
+        const sub = /^\.(assign|replace|reload|href)\b/.exec(masked.slice(end))
         if (sub) {
           end += sub[0].length
-          if (sub[1] === 'assign' || sub[1] === 'replace') {
+          if (sub[1] === 'assign' || sub[1] === 'replace' || sub[1] === 'reload') {
             const paren = findCallParen(end)
             if (paren !== -1) {
               matches.push({
                 start,
                 end,
-                kind: sub[1] === 'assign' ? 'locationAssign' : 'locationReplace',
+                kind: sub[1] === 'assign' ? 'locationAssign' : sub[1] === 'replace' ? 'locationReplace' : 'locationReload',
                 target: 'window',
                 label: `window.location.${sub[1]}`,
                 openParen: paren,
@@ -653,29 +682,45 @@ function scanDomPatterns(masked: string): DomPatternMatch[] {
       continue
     }
 
-    if (obj === 'history' && (prop === 'back' || prop === 'forward')) {
+    if (obj === 'history' && (prop === 'back' || prop === 'forward' || prop === 'go')) {
       const paren = findCallParen(end)
       if (paren !== -1) {
-        matches.push({
-          start,
-          end,
-          kind: prop === 'back' ? 'historyBack' : 'historyForward',
-          target: 'history',
-          label: `history.${prop}`,
-          openParen: paren,
-        })
+        if (prop === 'go') {
+          const closeParen = findMatchingParen(masked, paren)
+          const delta = closeParen !== -1 ? masked.slice(paren + 1, closeParen).trim() : ''
+          if (delta === '-1' || delta === '1' || delta === '+1') {
+            matches.push({
+              start,
+              end,
+              kind: delta === '-1' ? 'historyGoBack' : 'historyGoForward',
+              target: 'history',
+              label: `history.go(${delta})`,
+              openParen: paren,
+            })
+          }
+        }
+        else {
+          matches.push({
+            start,
+            end,
+            kind: prop === 'back' ? 'historyBack' : 'historyForward',
+            target: 'history',
+            label: `history.${prop}`,
+            openParen: paren,
+          })
+        }
       }
       continue
     }
 
     if (obj === 'location') {
-      if (prop === 'assign' || prop === 'replace') {
+      if (prop === 'assign' || prop === 'replace' || prop === 'reload') {
         const paren = findCallParen(end)
         if (paren !== -1) {
           matches.push({
             start,
             end,
-            kind: prop === 'assign' ? 'locationAssign' : 'locationReplace',
+            kind: prop === 'assign' ? 'locationAssign' : prop === 'replace' ? 'locationReplace' : 'locationReload',
             target: 'location',
             label: `location.${prop}`,
             openParen: paren,
@@ -763,8 +808,8 @@ function diagnosticForMatch(
       }
     case 'title':
       return {
-        message: `Avoid direct 'document.title' mutation inside ${where}; use 'useHead({ title })' or 'useTitle()'`,
-        help: 'Update document metadata through STX useHead({ title }) or useTitle() composables.',
+        message: `Avoid direct 'document.title' mutation inside ${where}; use 'useHead({ title })'`,
+        help: 'Run with --fix to rewrite single-line assignments to STX useHead({ title }).',
       }
     case 'cookie':
       return {
@@ -772,14 +817,21 @@ function diagnosticForMatch(
         help: 'Read and write cookies reactively with STX useCookie().',
       }
     case 'historyBack':
+    case 'historyGoBack':
       return {
-        message: `Avoid '${match.label}()' inside ${where}; use STX 'goBack()'`,
+        message: `Avoid '${match.kind === 'historyBack' ? `${match.label}()` : match.label}' inside ${where}; use STX 'goBack()'`,
         help: 'Run with --fix to replace with STX goBack().',
       }
     case 'historyForward':
+    case 'historyGoForward':
       return {
-        message: `Avoid '${match.label}()' inside ${where}; use STX 'goForward()'`,
+        message: `Avoid '${match.kind === 'historyForward' ? `${match.label}()` : match.label}' inside ${where}; use STX 'goForward()'`,
         help: 'Run with --fix to replace with STX goForward().',
+      }
+    case 'locationReload':
+      return {
+        message: `Avoid '${match.label}()' inside ${where}; use STX 'refresh()'`,
+        help: 'Run with --fix to replace with STX refresh(), which re-renders the current route without discarding client state.',
       }
     case 'locationAssign':
     case 'locationReplace':
@@ -970,6 +1022,16 @@ function fixOnce(content: string, ctx: RuleContext): { output: string, changed: 
       return tags && tags.length === 1 ? { tag: tags[0]!, candidateRef: targetId, anchorAttrName: 'id' } : null
     }
 
+    const tagIdMatch = SIMPLE_TAG_ID_SELECTOR_RE.exec(literal)
+    if (tagIdMatch) {
+      const tagName = tagIdMatch[1]!.toLowerCase()
+      const targetId = tagIdMatch[2]!
+      const tags = templateEls.byId.get(targetId)
+      if (tags && tags.length === 1 && tags[0]!.tagName.toLowerCase() === tagName)
+        return { tag: tags[0]!, candidateRef: targetId, anchorAttrName: 'id' }
+      return null
+    }
+
     const classMatch = SIMPLE_CLASS_SELECTOR_RE.exec(literal)
     if (classMatch && !templateEls.hasDynamicClass) {
       const cls = classMatch[1]!
@@ -1094,6 +1156,32 @@ function fixOnce(content: string, ctx: RuleContext): { output: string, changed: 
             start: block.bodyStart + match.start,
             end: block.bodyStart + closeParen + 1,
             replacement: match.kind === 'historyBack' ? 'goBack()' : 'goForward()',
+          })
+        }
+      }
+      else if ((match.kind === 'historyGoBack' || match.kind === 'historyGoForward') && match.openParen !== -1) {
+        const closeParen = findMatchingParen(masked, match.openParen)
+        if (closeParen === -1)
+          continue
+        const args = splitCallArgs(masked, raw, match.openParen, closeParen)
+        if (args.length === 1 && (args[0] === '-1' || args[0] === '1' || args[0] === '+1')) {
+          blockEdits.push({
+            start: block.bodyStart + match.start,
+            end: block.bodyStart + closeParen + 1,
+            replacement: match.kind === 'historyGoBack' ? 'goBack()' : 'goForward()',
+          })
+        }
+      }
+      else if (match.kind === 'locationReload' && match.openParen !== -1) {
+        const closeParen = findMatchingParen(masked, match.openParen)
+        if (closeParen === -1)
+          continue
+        const args = splitCallArgs(masked, raw, match.openParen, closeParen)
+        if (args.length === 0) {
+          blockEdits.push({
+            start: block.bodyStart + match.start,
+            end: block.bodyStart + closeParen + 1,
+            replacement: 'refresh()',
           })
         }
       }

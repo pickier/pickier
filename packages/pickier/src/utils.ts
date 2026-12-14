@@ -1,5 +1,5 @@
 import type { PickierConfig, PickierOptions, RuleSeverity, RulesConfigMap } from './types'
-import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { extname, isAbsolute, join, resolve } from 'node:path'
 import { defaultConfig } from './config'
 
@@ -94,13 +94,38 @@ export function createPathGlobMatcher(
 
   const regexes = patterns.map(globToRegex)
   const absoluteCwd = toPosixPath(resolve(cwd)).replace(/\/$/, '')
-  const cwdPrefix = `${absoluteCwd}/`
+  const cwdPrefixes = [`${absoluteCwd}/`]
+  try {
+    const realCwd = toPosixPath(realpathSync(absoluteCwd)).replace(/\/$/, '')
+    if (realCwd && realCwd !== absoluteCwd)
+      cwdPrefixes.push(`${realCwd}/`)
+  }
+  catch {
+    // Non-existent cwd; fall back to lexical path only.
+  }
+
+  const stripPrefix = (p: string): string | null => {
+    for (const prefix of cwdPrefixes) {
+      if (p.startsWith(prefix))
+        return p.slice(prefix.length)
+    }
+    return null
+  }
 
   return (filePath: string): boolean => {
     const abs = toPosixPath(resolve(absoluteCwd, toPosixPath(filePath)))
-    const rel = abs.startsWith(cwdPrefix) ? abs.slice(cwdPrefix.length) : abs
+    let rel = stripPrefix(abs)
+    if (rel === null) {
+      try {
+        rel = stripPrefix(toPosixPath(realpathSync(abs)))
+      }
+      catch {
+        // In-memory or non-existent path; use lexical path.
+      }
+    }
+    const candidate = rel ?? abs
     for (let i = 0; i < regexes.length; i++) {
-      if (regexes[i]!.test(rel) || regexes[i]!.test(abs))
+      if (regexes[i]!.test(candidate) || regexes[i]!.test(abs))
         return true
     }
     return false
