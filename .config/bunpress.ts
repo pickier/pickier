@@ -83,7 +83,7 @@ export default {
             { text: 'Markdown', link: '/rules/markdown' },
             { text: 'RegExp', link: '/rules/regexp' },
             { text: 'Shell', link: '/rules/shell' },
-            { text: 'STX', link: '/rules/stx' },
+            { text: 'stx', link: '/rules/stx' },
           ],
         },
       ],
