@@ -81,17 +81,136 @@ const NON_JS_SCRIPT_TYPES = new Set([
   'text/x-template',
 ])
 
+function isCustomElementSfc(parsed: ParsedStx): boolean {
+  return parsed.blocks.some(b => b.kind === 'script' && b.attrs.component !== undefined)
+}
+
 function extractClientJsScriptBlocks(parsed: ParsedStx): StxBlock[] {
+  // Files with `<script component>` compile to standalone Web Components
+  // (HTMLElement subclasses) without the STX reactive client runtime, so
+  // rewriting DOM listeners/selectors there to `useEventListener` / `state`
+  // would break them at runtime.
+  if (isCustomElementSfc(parsed))
+    return []
+
   return parsed.blocks.filter((b) => {
     if (b.kind !== 'script')
       return false
-    if (b.attrs.server !== undefined || b.attrs.src !== undefined)
+    if (b.attrs.server !== undefined || b.attrs.src !== undefined || b.attrs.component !== undefined)
       return false
     const type = typeof b.attrs.type === 'string' ? b.attrs.type.trim().toLowerCase() : ''
     if (type && NON_JS_SCRIPT_TYPES.has(type))
       return false
     return b.body.trim().length > 0
   })
+}
+
+const STX_STRICT_IGNORE_RE = /(?:\/\/|\/\*)\s*stx-strict-ignore(-next-line)?([^\n*]*)/g
+
+/**
+ * Extract only comment text from a JS/TS script body (replacing non-comment
+ * characters with spaces while preserving newlines) so `stx-strict-ignore`
+ * directives inside string literals are never treated as comments.
+ */
+function scriptCommentsOnly(code: string): string {
+  const out: string[] = Array.from(code, ch => ch === '\n' ? '\n' : ' ')
+  let i = 0
+  let quote = ''
+  while (i < code.length) {
+    const ch = code[i]!
+    const next = code[i + 1]
+    if (quote) {
+      if (ch === '\\') {
+        i += 2
+        continue
+      }
+      if (ch === quote)
+        quote = ''
+      i++
+      continue
+    }
+    if (ch === '\'' || ch === '"' || ch === '`') {
+      quote = ch
+      i++
+      continue
+    }
+    if (ch === '/' && next === '/') {
+      while (i < code.length && code[i] !== '\n') {
+        out[i] = code[i]!
+        i++
+      }
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      const end = code.indexOf('*/', i + 2)
+      const stop = end === -1 ? code.length : end + 2
+      for (; i < stop; i++)
+        out[i] = code[i]!
+      continue
+    }
+    i++
+  }
+  return out.join('')
+}
+
+/**
+ * Parse STX's own `// stx-strict-ignore` / `// stx-strict-ignore-next-line`
+ * directives in a script body. Maps 1-based line number (within `body`) to a
+ * set of suppressed pattern substrings (empty set = suppress all matches on
+ * that line).
+ */
+function parseStxStrictIgnores(body: string): Map<number, Set<string>> {
+  const suppressed = new Map<number, Set<string>>()
+  if (!body.includes('stx-strict-ignore'))
+    return suppressed
+
+  const commentLines = scriptCommentsOnly(body).split('\n')
+  const sourceLines = body.split('\n')
+  for (let index = 0; index < commentLines.length; index++) {
+    const line = commentLines[index]!
+    if (!line.includes('stx-strict-ignore'))
+      continue
+    STX_STRICT_IGNORE_RE.lastIndex = 0
+    for (const match of line.matchAll(STX_STRICT_IGNORE_RE)) {
+      const nextLine = match[1] === '-next-line'
+      const beforeDirective = (sourceLines[index] ?? '').slice(0, match.index ?? 0).trim()
+      const targetLine = (nextLine || beforeDirective === '') ? index + 2 : index + 1
+      const candidates = (match[2] ?? '').split('--')[0]!.split(/[\s,]+/).filter(Boolean)
+      const named = candidates.filter(name => /\w/.test(name))
+      if (candidates.length > 0 && named.length === 0)
+        continue
+      const existing = suppressed.get(targetLine)
+      if (existing && existing.size === 0)
+        continue
+      if (named.length === 0) {
+        suppressed.set(targetLine, new Set())
+        continue
+      }
+      if (existing) {
+        for (const name of named)
+          existing.add(name)
+      }
+      else {
+        suppressed.set(targetLine, new Set(named))
+      }
+    }
+  }
+  return suppressed
+}
+
+function isStrictIgnored(suppressed: Map<number, Set<string>>, bodyLine: number, label: string): boolean {
+  if (suppressed.size === 0)
+    return false
+  const names = suppressed.get(bodyLine)
+  if (!names)
+    return false
+  if (names.size === 0)
+    return true
+  for (const name of names) {
+    if (label.includes(name))
+      return true
+  }
+  return false
 }
 
 /** Whole-file fast pre-filter so clean STX files pay zero parser cost. */
@@ -860,10 +979,14 @@ function domIssuesIn(
   const where = kind === 'browser-module' ? 'browser-side code' : 'STX client scripts'
   const masked = maskNonCode(body)
   const binds = createBindingLookup(masked)
+  const strictIgnores = parseStxStrictIgnores(body)
+  const bodyLines = strictIgnores.size > 0 ? createLineIndex(body) : null
   const issues: LintIssue[] = []
   for (const match of scanDomPatterns(masked)) {
     // Someone's own `document` is not the DOM's.
     if (binds(domBaseName(match.target)))
+      continue
+    if (bodyLines && isStrictIgnored(strictIgnores, bodyLines.lineCol(match.start).line, match.label))
       continue
     const pos = lineCol(bodyStart + match.start)
     const { message, help } = diagnosticForMatch(match, body, masked, where)
@@ -1087,10 +1210,14 @@ function fixOnce(content: string, ctx: RuleContext): { output: string, changed: 
     }
 
     const binds = createBindingLookup(masked)
+    const strictIgnores = parseStxStrictIgnores(raw)
+    const bodyLines = strictIgnores.size > 0 ? createLineIndex(raw) : null
 
     for (const match of matches) {
       // Not the DOM global, so not ours to rewrite.
       if (binds(domBaseName(match.target)))
+        continue
+      if (bodyLines && isStrictIgnored(strictIgnores, bodyLines.lineCol(match.start).line, match.label))
         continue
       // The block binds the name this rewrite would call, so the call would
       // reach the block's own binding instead of the STX runtime's.

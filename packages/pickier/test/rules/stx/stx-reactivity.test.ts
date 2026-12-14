@@ -545,3 +545,63 @@ const el = document.querySelector('div#email-field')
     expect(noInlineDomAccessRule.fix!(src, ctx)).toBe(src)
   })
 })
+
+describe('stx/no-inline-dom-access — custom elements and stx-strict-ignore directives', () => {
+  test('skips standalone custom-element SFCs with <script component>', () => {
+    const src = `<script component>
+{
+  "description": "Standalone web component",
+  "properties": { "token": { "type": "string", "default": "" } }
+}
+</script>
+
+<script>
+function onConnect() {
+  document.addEventListener('pointerdown', this._outside, { passive: true })
+  window.addEventListener('scroll', this._scrolled, { passive: true })
+}
+function onDisconnect() {
+  document.removeEventListener('pointerdown', this._outside)
+  window.removeEventListener('scroll', this._scrolled)
+}
+</script>
+
+<div class="chart"></div>
+`
+    expect(noInlineDomAccessRule.check(src, ctx)).toHaveLength(0)
+    expect(noInlineDomAccessRule.fix!(src, ctx)).toBe(src)
+  })
+
+  test('honors stx-strict-ignore-next-line and stx-strict-ignore in both check and fix', () => {
+    const src = `<script client>
+// stx-strict-ignore-next-line location.assign -- full reload required on logout
+location.assign('/login')
+// stx-strict-ignore-next-line
+document.addEventListener('click', onDocClick)
+window.history.back() // stx-strict-ignore window.history.back
+// stx-strict-ignore-next-line location.assign
+location.reload()
+</script>
+`
+    const issues = noInlineDomAccessRule.check(src, ctx)
+    expect(issues).toHaveLength(1)
+    expect(issues[0]!.message).toContain('location.reload()')
+
+    const fixed = noInlineDomAccessRule.fix!(src, ctx)
+    expect(fixed).toContain(`location.assign('/login')`)
+    expect(fixed).toContain(`document.addEventListener('click', onDocClick)`)
+    expect(fixed).toContain(`window.history.back()`)
+    expect(fixed).toContain(`refresh()`)
+    expect(noInlineDomAccessRule.check(fixed, ctx)).toHaveLength(0)
+  })
+
+  test('does not treat stx-strict-ignore inside a string literal as a directive', () => {
+    const src = `<script client>
+const note = '// stx-strict-ignore-next-line'
+location.reload()
+</script>
+`
+    expect(noInlineDomAccessRule.check(src, ctx)).toHaveLength(1)
+    expect(noInlineDomAccessRule.fix!(src, ctx)).toContain('refresh()')
+  })
+})
