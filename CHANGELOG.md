@@ -1,3 +1,13 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.2.6...v0.2.7)
+
+## ✅ Tests
+
+- **sort**: fix double-escaped newline joins in sort rule tests ([69c0878](https://github.com/pickier/pickier/commit/69c0878)) _(by glennmichael123)_
+
+## Contributors
+
+- _glennmichael123_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.2.5...v0.2.6)
 
 ## 🐛 Bug Fixes

@@ -23,7 +23,7 @@
     },
     "packages/pickier": {
       "name": "pickier",
-      "version": "0.2.6",
+      "version": "0.2.7",
       "bin": {
         "pickier": "./dist/bin/cli.js",
       },
@@ -42,7 +42,7 @@
     },
     "packages/vscode": {
       "name": "pickier-vscode",
-      "version": "0.2.6",
+      "version": "0.2.7",
       "dependencies": {
         "pickier": "workspace:*",
       },
@@ -55,7 +55,7 @@
     },
     "packages/zig": {
       "name": "@pickier/zig",
-      "version": "0.2.6",
+      "version": "0.2.7",
     },
   },
   "overrides": {
