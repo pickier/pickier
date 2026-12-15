@@ -1,3 +1,14 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.2.5...v0.2.6)
+
+## 🐛 Bug Fixes
+
+- **lint**: report JS/TS syntax errors via Bun.Transpiler (closes #1421) ([b0ff98f](https://github.com/pickier/pickier/commit/b0ff98f)) _(by glennmichael123)_ ([#1421](https://github.com/pickier/pickier/issues/1421))
+- **stx**: ignore PascalCase component id props in no-duplicate-id ([3fb893f](https://github.com/pickier/pickier/commit/3fb893f)) _(by glennmichael123)_
+
+## Contributors
+
+- _glennmichael123_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.2.4...v0.2.5)
 
 ## 🐛 Bug Fixes
