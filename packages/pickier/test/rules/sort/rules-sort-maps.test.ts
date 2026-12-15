@@ -64,7 +64,7 @@ describe('pickier/sort-maps', () => {
       'const m = new Map([[\'b\', 1], \'\', [\'a\', 2]])',
       'console.log(m.size)',
       '',
-    ].join('\\n')
+    ].join('\n')
     writeFileSync(join(dir, file), src, 'utf8')
 
     const cfgPath = join(dir, 'pickier.config.json')
@@ -88,7 +88,7 @@ describe('pickier/sort-maps', () => {
       'const m = new Map([[\'v10\', 1], [\'v2\', 2]])',
       'console.log(m.size)',
       '',
-    ].join('\\n')
+    ].join('\n')
     writeFileSync(join(dir, file), src, 'utf8')
 
     const cfgPath = join(dir, 'pickier.config.json')

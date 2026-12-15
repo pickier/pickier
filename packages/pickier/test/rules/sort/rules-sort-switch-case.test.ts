@@ -17,7 +17,7 @@ describe('pickier/sort-switch-case', () => {
       '  switch (x) { case \'b\': break; case \'a\': break; default: break }',
       '}',
       '',
-    ].join('\\n')
+    ].join('\n')
     writeFileSync(join(dir, file), src, 'utf8')
 
     const cfgPath = join(dir, 'pickier.config.json')
@@ -42,7 +42,7 @@ describe('pickier/sort-switch-case', () => {
       '  switch (x) { case \'a\': break; case \'b\': break; default: break }',
       '}',
       '',
-    ].join('\\n')
+    ].join('\n')
     writeFileSync(join(dir, file), src, 'utf8')
 
     const cfgPath = join(dir, 'pickier.config.json')
@@ -67,7 +67,7 @@ describe('pickier/sort-switch-case', () => {
       '  switch (x) { case \'v10\': break; case \'v2\': break; default: break }',
       '}',
       '',
-    ].join('\\n')
+    ].join('\n')
     writeFileSync(join(dir, file), src, 'utf8')
 
     const cfgPath = join(dir, 'pickier.config.json')
@@ -92,7 +92,7 @@ describe('pickier/sort-switch-case', () => {
       '  switch (x) { case \'b\': break; case \'a\': break; default: break }',
       '}',
       '',
-    ].join('\\n')
+    ].join('\n')
     writeFileSync(join(dir, file), src, 'utf8')
 
     const cfgPath = join(dir, 'pickier.config.json')

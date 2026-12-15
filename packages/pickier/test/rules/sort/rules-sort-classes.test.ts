@@ -97,7 +97,7 @@ describe('pickier/sort-classes', () => {
       '  a(){}',
       '}',
       '',
-    ].join('\\n')
+    ].join('\n')
     writeFileSync(join(dir, file), src, 'utf8')
 
     const cfgPath = join(dir, 'pickier.config.json')

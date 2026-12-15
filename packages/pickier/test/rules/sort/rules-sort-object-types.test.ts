@@ -71,7 +71,7 @@ describe('pickier/sort-object-types', () => {
       '  a: number',
       '}',
       '',
-    ].join('\\n')
+    ].join('\n')
     writeFileSync(join(dir, file), src, 'utf8')
 
     const cfgPath = join(dir, 'pickier.config.json')
@@ -97,7 +97,7 @@ describe('pickier/sort-object-types', () => {
       '  b: A',
       '}',
       '',
-    ].join('\\n')
+    ].join('\n')
     writeFileSync(join(dir, file), src, 'utf8')
 
     const cfgPath = join(dir, 'pickier.config.json')

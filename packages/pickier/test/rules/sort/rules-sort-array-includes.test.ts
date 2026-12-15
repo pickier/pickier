@@ -64,7 +64,7 @@ describe('pickier/sort-array-includes', () => {
       'const v = \'x\'',
       'if ([\'b\', \'\', \'a\', \'\', \'c\'].includes(v)) { console.log(\'yes\') }',
       '',
-    ].join('\\n')
+    ].join('\n')
     writeFileSync(join(dir, file), src, 'utf8')
 
     const cfgPath = join(dir, 'pickier.config.json')
@@ -88,7 +88,7 @@ describe('pickier/sort-array-includes', () => {
       'const v = \'v2\'',
       'if ([\'v10\',\'v2\'].includes(v)) { console.log(\'yes\') }',
       '',
-    ].join('\\n')
+    ].join('\n')
     writeFileSync(join(dir, file), src, 'utf8')
 
     const cfgPath = join(dir, 'pickier.config.json')
