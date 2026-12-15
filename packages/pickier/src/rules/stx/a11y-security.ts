@@ -334,6 +334,11 @@ export const noDuplicateIdRule: RuleModule = {
         continue
       if (isInsidePreformatted(parsed, tok.start))
         continue
+      // PascalCase STX components receive `id` as a component prop (e.g. linking
+      // `<SettingsSidebarItem id="x" />` to `<SettingsPane id="x">`), not as a
+      // raw DOM `id` attribute.
+      if (/^[A-Z]/.test(tok.tagName))
+        continue
 
       const idAttr = tok.attributes.find(a => a.name === 'id' && !a.isDynamic && a.value !== null)
       if (!idAttr || !idAttr.value)

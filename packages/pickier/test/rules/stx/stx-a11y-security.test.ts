@@ -80,6 +80,10 @@ describe('stx a11y, security, and template hygiene rules', () => {
 
     const ok = '<section :if="a" id="panel"></section>\n<section :else id="panel"></section>\n<div id="item-{{ i }}"></div>\n'
     expect(noDuplicateIdRule.check(ok, ctx)).toHaveLength(0)
+
+    // PascalCase STX components pass `id` as a component prop, not a duplicate DOM id.
+    const componentProps = '<SettingsSidebarItem id="account" />\n<SettingsPane id="account"></SettingsPane>\n<div id="account"></div>\n'
+    expect(noDuplicateIdRule.check(componentProps, ctx)).toHaveLength(0)
   })
 
   test('no-useless-mustaches unwraps plain string literals but keeps escape literals', () => {
