@@ -2292,6 +2292,82 @@ else {
   return commentLines
 }
 
+type JsTsLoader = 'ts' | 'tsx' | 'js' | 'jsx'
+
+let cachedTranspilers: Record<JsTsLoader, Bun.Transpiler> | null = null
+
+function getSyntaxLoader(filePath: string): JsTsLoader | null {
+  const dot = filePath.lastIndexOf('.')
+  if (dot === -1)
+    return null
+  const ext = filePath.slice(dot + 1).toLowerCase()
+  if (ext === 'ts' || ext === 'mts' || ext === 'cts')
+    return 'ts'
+  if (ext === 'tsx')
+    return 'tsx'
+  if (ext === 'js' || ext === 'mjs' || ext === 'cjs')
+    return 'js'
+  if (ext === 'jsx')
+    return 'jsx'
+  return null
+}
+
+/**
+ * Parse a JS/TS file with Bun's native transpiler scanner (`Bun.Transpiler.scan`)
+ * so syntax errors are reported at their exact line/column with exit code 1
+ * instead of silently passing lint (#1421).
+ */
+export function checkJsTsSyntax(filePath: string, content: string, cfg: PickierConfig): LintIssue[] {
+  if (!content.trim())
+    return []
+  if (typeof Bun === 'undefined' || typeof Bun.Transpiler !== 'function')
+    return []
+  const loader = getSyntaxLoader(filePath)
+  if (!loader)
+    return []
+  const severity = resolveRuleSeverity(cfg, 'syntax-error', ['syntaxError'], 'error')
+  if (!severity)
+    return []
+
+  if (!cachedTranspilers) {
+    cachedTranspilers = {
+      ts: new Bun.Transpiler({ loader: 'ts' }),
+      tsx: new Bun.Transpiler({ loader: 'tsx' }),
+      js: new Bun.Transpiler({ loader: 'js' }),
+      jsx: new Bun.Transpiler({ loader: 'jsx' }),
+    }
+  }
+
+  try {
+    cachedTranspilers[loader].scan(content)
+    return []
+  }
+  catch (err: any) {
+    const rawErrors: any[] = Array.isArray(err?.errors) && err.errors.length > 0 ? err.errors : [err]
+    const seen = new Set<string>()
+    const syntaxIssues: LintIssue[] = []
+    for (const e of rawErrors) {
+      const line = typeof e?.position?.line === 'number' && e.position.line >= 1 ? e.position.line : 1
+      const column = typeof e?.position?.column === 'number' && e.position.column >= 1 ? e.position.column : 1
+      const message = typeof e?.message === 'string' && e.message.trim() ? e.message.trim() : 'Syntax error'
+      const key = `${line}:${column}:${message}`
+      if (seen.has(key))
+        continue
+      seen.add(key)
+      syntaxIssues.push({
+        filePath,
+        line,
+        column,
+        ruleId: 'syntax-error',
+        message,
+        severity,
+        help: 'Fix the syntax error so this file parses as valid JavaScript/TypeScript.',
+      })
+    }
+    return syntaxIssues
+  }
+}
+
 // Optimized version that accepts pre-computed directive and comment data
 export function scanContentOptimized(
   filePath: string,
@@ -2300,7 +2376,7 @@ export function scanContentOptimized(
   suppress: DisableDirectives,
   commentLines: Set<number>,
 ): LintIssue[] {
-  const issues: LintIssue[] = []
+  const issues: LintIssue[] = checkJsTsSyntax(filePath, content, cfg)
 
   const preferredQuotes = cfg.format.quotes
   // Skip quotes check for JSON/JSONC files (double quotes required by spec), lock files,
@@ -2939,6 +3015,20 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
         }
         const nativeFiles = nativeIndexes.map(i => list[i]!)
         const nonNativeFiles = nonNativeIndexes.map(i => list[i]!)
+        const collectNativeSyntax = (): LintIssue[][] => {
+          if (!resolveRuleSeverity(cfg, 'syntax-error', ['syntaxError'], 'error'))
+            return nativeFiles.map(() => [])
+          return nativeFiles.map((f) => {
+            try {
+              return checkJsTsSyntax(f, readFileSync(f, 'utf8'), cfg)
+            }
+            catch {
+              return []
+            }
+          })
+        }
+        const withSyntax = (syntax: LintIssue[], base: LintIssue[]): LintIssue[] =>
+          syntax.length > 0 ? [...syntax, ...base] : base
         if (nativeFiles.length > 0 && native.hybrid) {
           const [out, remaining, nonNativeOut] = await Promise.all([
             lintNativeAsync(nativeFiles, native.request, native.binary, native.positions),
@@ -2946,9 +3036,10 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
             nonNativeFiles.length > 0 ? lintOnTypeScript(nonNativeFiles) : Promise.resolve<LintIssue[][]>([]),
           ])
           if (out) {
+            const nativeSyntax = collectNativeSyntax()
             nativeIndexes.forEach((fileIndex, k) => {
               if (out[k])
-                results[fileIndex] = mergeIssues(out[k]!, remaining[k]!)
+                results[fileIndex] = withSyntax(nativeSyntax[k]!, mergeIssues(out[k]!, remaining[k]!))
             })
           }
           nonNativeIndexes.forEach((fileIndex, k) => {
@@ -2963,9 +3054,10 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
             lintOnTypeScript(nonNativeFiles),
           ])
           if (out) {
+            const nativeSyntax = collectNativeSyntax()
             nativeIndexes.forEach((fileIndex, k) => {
               if (out[k])
-                results[fileIndex] = out[k]!
+                results[fileIndex] = withSyntax(nativeSyntax[k]!, out[k]!)
             })
           }
           nonNativeIndexes.forEach((fileIndex, k) => {
@@ -2976,9 +3068,10 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
         else if (nativeFiles.length > 0) {
           const out = lintNative(nativeFiles, native.request, native.binary)
           if (out) {
+            const nativeSyntax = collectNativeSyntax()
             nativeIndexes.forEach((fileIndex, k) => {
               if (out[k])
-                results[fileIndex] = out[k]!
+                results[fileIndex] = withSyntax(nativeSyntax[k]!, out[k]!)
             })
           }
           trace('native', { files: nativeFiles.length, linted: out ? out.filter(Boolean).length : 0 })

@@ -166,7 +166,7 @@ describe('pickier/prefer-const', () => {
       'let a = 1, b = 2',
       'console.log(b)',
       '',
-    ].join('\\n')
+    ].join('\n')
     writeFileSync(join(dir, file), src, 'utf8')
 
     const cfgPath = join(dir, 'pickier.config.json')
