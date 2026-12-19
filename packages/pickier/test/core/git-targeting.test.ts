@@ -120,4 +120,15 @@ describe('git-aware targeting (--staged, --changed, --since)', () => {
     const dir = makeTempDir()
     expect(() => resolveGitTargetFiles({ staged: true, cwd: dir })).toThrow(/Not inside a git repository/)
   })
+
+  it('rejects flag injection in --since refs', () => {
+    const dir = makeTempDir()
+    git(dir, 'init', '-b', 'main')
+    writeFileSync(join(dir, 'a.ts'), 'export const a = 1\n', 'utf8')
+    git(dir, 'add', 'a.ts')
+    git(dir, 'commit', '-m', 'init')
+
+    expect(() => resolveGitTargetFiles({ since: '--output=/tmp/evil', cwd: dir })).toThrow(/must not start with "-"/)
+    expect(() => resolveGitTargetFiles({ since: '-n', cwd: dir })).toThrow(/must not start with "-"/)
+  })
 })

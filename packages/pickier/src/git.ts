@@ -9,10 +9,13 @@ export interface GitTargetOptions {
   cwd?: string
 }
 
+const GIT_MAX_BUFFER = 64 * 1024 * 1024
+
 function runGit(args: string[], cwd: string): string {
   return execFileSync('git', args, {
     cwd,
     encoding: 'utf8',
+    maxBuffer: GIT_MAX_BUFFER,
     stdio: ['ignore', 'pipe', 'pipe'],
   })
 }
@@ -36,11 +39,13 @@ export function resolveGitTargetFiles(options: GitTargetOptions): string[] {
   }
 
   const relPaths = new Set<string>()
+  let fetchedStaged = false
 
   if (options.staged) {
     const out = runGit(['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'], repoRoot)
     for (const p of splitNullDelimited(out))
       relPaths.add(p)
+    fetchedStaged = true
   }
 
   if (options.changed) {
@@ -48,9 +53,11 @@ export function resolveGitTargetFiles(options: GitTargetOptions): string[] {
     for (const p of splitNullDelimited(unstaged))
       relPaths.add(p)
 
-    const staged = runGit(['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'], repoRoot)
-    for (const p of splitNullDelimited(staged))
-      relPaths.add(p)
+    if (!fetchedStaged) {
+      const staged = runGit(['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'], repoRoot)
+      for (const p of splitNullDelimited(staged))
+        relPaths.add(p)
+    }
 
     const untracked = runGit(['ls-files', '--others', '--exclude-standard', '-z'], repoRoot)
     for (const p of splitNullDelimited(untracked))
@@ -58,9 +65,13 @@ export function resolveGitTargetFiles(options: GitTargetOptions): string[] {
   }
 
   if (options.since) {
+    const sinceRef = options.since.trim()
+    if (!sinceRef || sinceRef.startsWith('-')) {
+      throw new Error(`Invalid git ref "${options.since}": ref must not start with "-".`)
+    }
     let out: string
     try {
-      out = runGit(['diff', '--name-only', '--diff-filter=ACMR', '-z', options.since], repoRoot)
+      out = runGit(['diff', '--name-only', '--diff-filter=ACMR', '-z', sinceRef, '--'], repoRoot)
     }
     catch {
       throw new Error(`Failed to diff against git ref "${options.since}". Verify the ref exists.`)
