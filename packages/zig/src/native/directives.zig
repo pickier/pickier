@@ -147,7 +147,49 @@ pub fn parseDisableDirectives(content: []const u8, allocator: Allocator) !Disabl
     while (it.next()) |line| {
         line_no += 1;
         const t = text.trim(line);
-        if (t.len < 2 or (t[0] != '/' and t[0] != '#')) continue;
+        if (t.len < 2 or (t[0] != '/' and t[0] != '#' and t[0] != '<')) continue;
+
+        if (t[0] == '<') {
+            if (!std.mem.startsWith(u8, t, "<!--")) continue;
+            const close_idx = std.mem.indexOf(u8, t[4..], "-->") orelse continue;
+            const inner = text.trim(t[4 .. 4 + close_idx]);
+            const rest = afterToolName(inner) orelse continue;
+            if (std.mem.startsWith(u8, rest, "-disable-next-line")) {
+                switch (matchRestOfLine(rest["-disable-next-line".len..])) {
+                    .none => {},
+                    .no_group => {
+                        try next_line.append(allocator, .{ .line = line_no + 1, .rules = wildcard });
+                        continue;
+                    },
+                    .group => |g| {
+                        const rule_text = stripDashComment(g);
+                        const list = if (rule_text.len > 0) try splitRules(allocator, rule_text) else wildcard;
+                        if (list.len > 0) try next_line.append(allocator, .{ .line = line_no + 1, .rules = list });
+                        continue;
+                    },
+                }
+            }
+            if (std.mem.startsWith(u8, rest, "-disable")) {
+                const m = matchRestOfLine(rest["-disable".len..]);
+                if (m != .none) {
+                    const rule_list = if (m == .group) stripDashComment(text.trim(m.group)) else "";
+                    const list = if (rule_list.len == 0) wildcard else try splitRules(allocator, rule_list);
+                    try ranges.append(allocator, .{ .line = line_no, .enable = false, .rules = list });
+                    if (line_no == 1) file_level = list;
+                    continue;
+                }
+            }
+            if (std.mem.startsWith(u8, rest, "-enable")) {
+                const m = matchRestOfLine(rest["-enable".len..]);
+                if (m != .none) {
+                    const rule_list = if (m == .group) stripDashComment(text.trim(m.group)) else "";
+                    const list = if (rule_list.len == 0) wildcard else try splitRules(allocator, rule_list);
+                    try ranges.append(allocator, .{ .line = line_no, .enable = true, .rules = list });
+                    continue;
+                }
+            }
+            continue;
+        }
 
         if (t[0] == '#' or t[1] == '/') {
             const prefix_len: usize = if (t[0] == '#') 1 else 2;
@@ -182,7 +224,7 @@ pub fn parseDisableDirectives(content: []const u8, allocator: Allocator) !Disabl
             if (std.mem.startsWith(u8, rest, "-enable")) {
                 const m = matchRestOfLine(rest["-enable".len..]);
                 if (m != .none) {
-                    const rule_list = if (m == .group) text.trim(m.group) else "";
+                    const rule_list = if (m == .group) stripDashComment(text.trim(m.group)) else "";
                     const list = if (rule_list.len == 0) wildcard else try splitRules(allocator, rule_list);
                     try ranges.append(allocator, .{ .line = line_no, .enable = true, .rules = list });
                     continue;
@@ -190,6 +232,16 @@ pub fn parseDisableDirectives(content: []const u8, allocator: Allocator) !Disabl
             }
         } else if (t[1] == '*') {
             const rest = afterToolName(t[2..]) orelse continue;
+            // /^\/\*\s*(?:eslint|pickier)-disable-next-line(?:\s+([^*]+))?\s*\*\//
+            if (std.mem.startsWith(u8, rest, "-disable-next-line")) {
+                const m = matchBlockRest(rest["-disable-next-line".len..]);
+                if (m != .none) {
+                    const rule_list = if (m == .group) stripDashComment(m.group) else "";
+                    const list = if (rule_list.len == 0) wildcard else try splitRules(allocator, rule_list);
+                    if (list.len > 0) try next_line.append(allocator, .{ .line = line_no + 1, .rules = list });
+                    continue;
+                }
+            }
             // /^\/\*\s*(?:eslint|pickier)-disable(?:\s+([^*]+))?\s*\*\//
             if (std.mem.startsWith(u8, rest, "-disable")) {
                 const m = matchBlockRest(rest["-disable".len..]);
@@ -197,7 +249,7 @@ pub fn parseDisableDirectives(content: []const u8, allocator: Allocator) !Disabl
                     const rule_list = if (m == .group) stripDashComment(m.group) else "";
                     const list = if (rule_list.len == 0) wildcard else try splitRules(allocator, rule_list);
                     try ranges.append(allocator, .{ .line = line_no, .enable = false, .rules = list });
-                    // On line 1 it is also file-level
+                    // On line 1 it is also file-level (subject to later enable ranges)
                     if (line_no == 1) file_level = list;
                     continue;
                 }
@@ -206,7 +258,8 @@ pub fn parseDisableDirectives(content: []const u8, allocator: Allocator) !Disabl
             if (std.mem.startsWith(u8, rest, "-enable")) {
                 const m = matchBlockRest(rest["-enable".len..]);
                 if (m != .none) {
-                    const list = if (m == .group) try splitRules(allocator, m.group) else wildcard;
+                    const rule_list = if (m == .group) stripDashComment(m.group) else "";
+                    const list = if (rule_list.len == 0) wildcard else try splitRules(allocator, rule_list);
                     try ranges.append(allocator, .{ .line = line_no, .enable = true, .rules = list });
                     continue;
                 }
@@ -276,13 +329,36 @@ pub fn matchesRule(rule_id: []const u8, rules: RuleList) bool {
             if (pat.len > rule_id.len and std.mem.endsWith(u8, pat, rule_id) and pat[pat.len - rule_id.len - 1] == '/') return true;
         }
     }
+    // Plugin alias equivalence: pickier/ <-> general/, eslint/ <-> quality/
+    if (std.mem.indexOfScalar(u8, rule_id, '/')) |r_slash| {
+        const r_prefix = rule_id[0..r_slash];
+        const r_name = rule_id[r_slash + 1 ..];
+        const alt_prefix: ?[]const u8 = if (std.mem.eql(u8, r_prefix, "pickier"))
+            "general"
+        else if (std.mem.eql(u8, r_prefix, "general"))
+            "pickier"
+        else if (std.mem.eql(u8, r_prefix, "eslint"))
+            "quality"
+        else if (std.mem.eql(u8, r_prefix, "quality"))
+            "eslint"
+        else
+            null;
+        if (alt_prefix) |alt| {
+            for (rules) |pat| {
+                if (std.mem.indexOfScalar(u8, pat, '/')) |p_slash| {
+                    if (std.mem.eql(u8, pat[0..p_slash], alt) and std.mem.eql(u8, pat[p_slash + 1 ..], r_name)) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
     return false;
 }
 
 /// `isSuppressed`
 pub fn isSuppressed(rule_id: []const u8, line: u32, d: *const DisableDirectives) bool {
     if (d.file_level.len == 0 and d.next_line.len == 0 and d.ranges.len == 0) return false;
-    if (d.file_level.len > 0 and matchesRule(rule_id, d.file_level)) return true;
 
     if (d.next_line.len > 0) {
         var lo: usize = 0;
@@ -294,8 +370,10 @@ pub fn isSuppressed(rule_id: []const u8, line: u32, d: *const DisableDirectives)
         if (lo < d.next_line.len and d.next_line[lo].line == line and matchesRule(rule_id, d.next_line[lo].rules)) return true;
     }
 
-    // Ranges evaluated per rule, in line order, up to the line before
-    var disabled = false;
+    // Ranges evaluated per rule, in line order, up to the line before.
+    // File-level disable on line 1 is already recorded in `ranges` at line 1,
+    // so a subsequent `enable` directive properly re-enables the rule.
+    var disabled = d.file_level.len > 0 and matchesRule(rule_id, d.file_level);
     for (d.ranges) |r| {
         if (r.line >= line) break;
         if (matchesRule(rule_id, r.rules)) disabled = !r.enable;
@@ -469,7 +547,7 @@ pub fn getCommentLines(content: []const u8, allocator: Allocator) !CommentLines 
             },
             .string_single => {
                 if (ch == '\\') {
-                    i += 1;
+                    if (i + 1 < len and content[i + 1] != '\n') i += 1;
                 } else if (ch == '\'') {
                     state = .code;
                 } else if (std.mem.indexOfAnyPos(u8, content, i + 1, "'\\\n")) |pos| {
@@ -480,7 +558,7 @@ pub fn getCommentLines(content: []const u8, allocator: Allocator) !CommentLines 
             },
             .string_double => {
                 if (ch == '\\') {
-                    i += 1;
+                    if (i + 1 < len and content[i + 1] != '\n') i += 1;
                 } else if (ch == '"') {
                     state = .code;
                 } else if (std.mem.indexOfAnyPos(u8, content, i + 1, "\"\\\n")) |pos| {
@@ -491,7 +569,7 @@ pub fn getCommentLines(content: []const u8, allocator: Allocator) !CommentLines 
             },
             .string_template => {
                 if (ch == '\\') {
-                    i += 1;
+                    if (i + 1 < len and content[i + 1] != '\n') i += 1;
                 } else if (ch == '$' and next == '{') {
                     // Its contents are code
                     try interp.append(allocator, 0);
@@ -574,7 +652,8 @@ test "directives" {
     ;
     const d = try parseDisableDirectives(src, a);
     try std.testing.expect(isSuppressed("no-console", 1, &d));
-    try std.testing.expect(isSuppressed("noConsole", 7, &d));
+    try std.testing.expect(isSuppressed("noConsole", 5, &d));
+    try std.testing.expect(!isSuppressed("noConsole", 7, &d));
     try std.testing.expect(isSuppressed("quotes", 3, &d));
     // A plugin-prefixed name covers the bare id, and a bare name the prefixed one
     try std.testing.expect(isSuppressed("indent", 3, &d));

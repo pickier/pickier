@@ -6,6 +6,7 @@ const std = @import("std");
 const types = @import("../types.zig");
 const text = @import("../text.zig");
 const lexer = @import("../lexer.zig");
+const re_text = @import("re_text.zig");
 
 const rule_id = "ts/no-empty-interface";
 
@@ -32,27 +33,13 @@ fn skipWs(s: []const u8, start: usize) usize {
     return i;
 }
 
-fn offsetToLineCol(source: []const u8, offset: usize) struct { line: u32, col: u32 } {
-    var line: u32 = 1;
-    var last_nl: usize = 0;
-    const end = @min(offset, source.len);
-    var i: usize = 0;
-    while (i < end) : (i += 1) {
-        if (source[i] == '\n') {
-            line += 1;
-            last_nl = i + 1;
-        }
-    }
-    const col: u32 = @intCast(text.utf16Index(source[last_nl..], end - last_nl) + 1);
-    return .{ .line = line, .col = col };
-}
-
 pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) anyerror!void {
     if (!isTsExt(ctx.file_path)) return;
     if (std.mem.indexOf(u8, ctx.content, "interface") == null) return;
 
     const a = ctx.allocator;
     const masked = try lexer.maskNonCode(a, ctx.content);
+    var line_tracker: re_text.Lines = .{ .content = masked };
 
     var from: usize = 0;
     while (std.mem.indexOfPos(u8, masked, from, "interface")) |pos| {
@@ -83,11 +70,11 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
         j = skipWs(masked, j + 1);
         if (j >= masked.len or masked[j] != '}') continue;
 
-        const loc = offsetToLineCol(masked, pos);
+        const loc = line_tracker.at(pos);
         const msg = try std.fmt.allocPrint(a, "An empty interface '{s}' is equivalent to `{{}}`", .{name});
         try out.append(a, .{
             .line = loc.line,
-            .column = loc.col,
+            .column = loc.column,
             .rule_id = rule_id,
             .message = msg,
             .severity = .warning,

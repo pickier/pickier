@@ -76,7 +76,8 @@ const cfg = config()
 const files: string[] = []
 for (const dir of dirs) {
   for (const f of new Bun.Glob('**/*.{ts,js,mts,mjs,cts,cjs,tsx,jsx}').scanSync({ cwd: dir, absolute: true, followSymlinks: false })) {
-    if (!f.includes('/node_modules/') || dir.includes('node_modules'))
+    const norm = f.replace(/\\/g, '/')
+    if (!norm.includes('/node_modules/') || dir.replace(/\\/g, '/').includes('node_modules'))
       files.push(resolve(f))
   }
 }
@@ -104,8 +105,17 @@ const byRule: Record<string, { tsOnly: number, nativeOnly: number }> = {}
 const examples: string[] = []
 let same = 0
 let declined = 0
+let tsErrors = 0
 for (let k = 0; k < files.length; k++) {
-  const ts = await lintFileForRun(files[k]!, cfg, options).catch(() => null)
+  let ts: Awaited<ReturnType<typeof lintFileForRun>> | null = null
+  try {
+    ts = await lintFileForRun(files[k]!, cfg, options)
+  }
+  catch (err) {
+    tsErrors++
+    if (examples.length < show)
+      examples.push(`TS_ERR ${files[k]}: ${err instanceof Error ? err.message : String(err)}`)
+  }
   const nat = native[k]
   if (nat === null) {
     declined++
@@ -113,19 +123,21 @@ for (let k = 0; k < files.length; k++) {
   }
   if (ts === null)
     continue
-  const tsKeys = ts.map(key)
+  // Native engine does not run Bun.Transpiler syntax-error checks
+  const tsFiltered = ts.filter(i => i.ruleId !== 'syntax-error')
+  const tsKeys = tsFiltered.map(key)
   const natKeys = nat.map(key)
   // order matters too: compare as sequences, report as sets
   if (tsKeys.join('\n') === natKeys.join('\n')) {
-    same += ts.length
+    same += tsFiltered.length
     continue
   }
   const natSet = new Set(natKeys)
   const tsSet = new Set(tsKeys)
-  for (const i of ts) {
+  for (const i of tsFiltered) {
     if (!natSet.has(key(i))) {
       (byRule[i.ruleId] ??= { tsOnly: 0, nativeOnly: 0 }).tsOnly++
-      if (examples.length < show && (!only || true))
+      if (examples.length < show)
         examples.push(`TS     ${files[k]}:${key(i)}`)
     }
     else {
@@ -144,10 +156,10 @@ for (let k = 0; k < files.length; k++) {
 }
 const tsMs = performance.now() - t0
 
-console.log(`files ${files.length}  rules ${only ?? `all (${ruleIds.length})`}  matching issues ${same}  declined files ${declined}`)
+console.log(`files ${files.length}  rules ${only ?? `all (${ruleIds.length})`}  matching issues ${same}  declined files ${declined}  ts errors ${tsErrors}`)
 console.log(`native ${nativeMs.toFixed(0)} ms   typescript ${tsMs.toFixed(0)} ms`)
 const diffs = Object.entries(byRule).sort((a, b) => (b[1].tsOnly + b[1].nativeOnly) - (a[1].tsOnly + a[1].nativeOnly))
-if (diffs.length === 0) {
+if (diffs.length === 0 && tsErrors === 0) {
   console.log('PARITY: no differences')
 }
 else {

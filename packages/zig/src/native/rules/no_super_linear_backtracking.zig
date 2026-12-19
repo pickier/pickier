@@ -16,40 +16,6 @@ const msg_exchangeable = "The combination of ' .*' or ' .+?' with '\\s*' can cau
 const msg_adjacent = "Multiple adjacent unlimited wildcard quantifiers can cause super-linear backtracking";
 const msg_nested = "Nested unlimited quantifiers detected (e.g., (.+)+) which can cause catastrophic backtracking";
 
-const Range = struct { start: usize, end: usize };
-
-/// Where `/\/[^/\\\n]*(?:\\.[^/\\\n]*)*\//` ends when tried at `start`, or
-/// where it fails.
-const Literal = union(enum) { end: usize, fail: usize };
-
-fn matchLiteral(s: []const u8, start: usize) Literal {
-    var i = start + 1;
-    while (i < s.len) {
-        switch (s[i]) {
-            '/' => return .{ .end = i + 1 },
-            '\n' => return .{ .fail = i },
-            '\\' => {
-                const n = re.dotLenAt(s, i + 1);
-                if (n == 0) return .{ .fail = i };
-                i += 1 + n;
-            },
-            else => i += 1,
-        }
-    }
-    return .{ .fail = s.len };
-}
-
-/// Ranges of one comment kind, queried with increasing indexes.
-const Cursor = struct {
-    ranges: []const Range,
-    next: usize = 0,
-
-    fn contains(self: *Cursor, idx: usize) bool {
-        while (self.next < self.ranges.len and self.ranges[self.next].end <= idx) self.next += 1;
-        return self.next < self.ranges.len and self.ranges[self.next].start <= idx;
-    }
-};
-
 pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) anyerror!void {
     const s = ctx.content;
     const a = ctx.allocator;
@@ -106,29 +72,6 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
 fn report(out: *std.ArrayList(types.Issue), a: std.mem.Allocator, lines: *re.Lines, idx: usize, message: []const u8) !void {
     const p = lines.at(idx);
     try out.append(a, .{ .line = p.line, .column = p.column, .rule_id = rule_id, .message = message, .severity = .@"error" });
-}
-
-/// `/^\s+\w/`
-fn startsWithSpacesThenWord(s: []const u8) bool {
-    const i = re.skipSpaces(s, 0);
-    return i > 0 and i < s.len and text.isWordByte(s[i]);
-}
-
-/// `/\w\s*\)/`
-fn hasWordBeforeParen(s: []const u8) bool {
-    var word_before = false;
-    var i: usize = 0;
-    while (i < s.len) {
-        const w = text.whitespaceLenAt(s, i);
-        if (w > 0) {
-            i += w;
-            continue;
-        }
-        if (s[i] == ')' and word_before) return true;
-        word_before = text.isWordByte(s[i]);
-        i += 1;
-    }
-    return false;
 }
 
 /// `s.replace(/\[.*?\]/g, '')`: a `[` through the first `]` after it, unless

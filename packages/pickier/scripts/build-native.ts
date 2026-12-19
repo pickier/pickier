@@ -43,6 +43,10 @@ if (!zig) {
 }
 
 const targets = hostOnly ? TARGETS.filter(t => t.dir === `${process.platform}-${process.arch}`) : TARGETS
+if (targets.length === 0) {
+  console.warn(`build-native: no target for ${process.platform}-${process.arch}; leaving ${outRoot} untouched`)
+  process.exit(0)
+}
 rmSync(outRoot, { recursive: true, force: true })
 for (const t of targets) {
   const outDir = resolve(outRoot, t.dir)

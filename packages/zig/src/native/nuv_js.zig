@@ -11,6 +11,7 @@
 //! use; each says which regex it is.
 
 const std = @import("std");
+const text_mod = @import("text.zig");
 
 pub const Str = []const u16;
 
@@ -50,19 +51,15 @@ pub fn toUtf16(allocator: std.mem.Allocator, bytes: []const u8) ![]u16 {
             i += 1;
             continue;
         }
-        const len = std.unicode.utf8ByteSequenceLength(b) catch {
-            out.appendAssumeCapacity(0xFFFD);
-            i += 1;
-            continue;
-        };
-        if (i + len > bytes.len) {
+        const step = text_mod.decodeStep(bytes, i);
+        if (step.len == 1) {
             out.appendAssumeCapacity(0xFFFD);
             i += 1;
             continue;
         }
-        const cp = std.unicode.utf8Decode(bytes[i .. i + len]) catch {
+        const cp = std.unicode.utf8Decode(bytes[i .. i + step.len]) catch {
             out.appendAssumeCapacity(0xFFFD);
-            i += 1;
+            i += step.len;
             continue;
         };
         if (cp >= 0x10000) {
@@ -73,7 +70,7 @@ pub fn toUtf16(allocator: std.mem.Allocator, bytes: []const u8) ![]u16 {
         } else {
             out.appendAssumeCapacity(@intCast(cp));
         }
-        i += len;
+        i += step.len;
     }
     utf16_cache_ptr = bytes.ptr;
     utf16_cache_len = bytes.len;

@@ -2,6 +2,11 @@
 //! `zig test src/native/test_root.zig` (part of `zig build test`).
 
 test {
+    _ = @import("types.zig");
+    _ = @import("batch.zig");
+    _ = @import("pipeline.zig");
+    _ = @import("registry.zig");
+    _ = @import("builtins.zig");
     _ = @import("directives.zig");
     _ = @import("lexer.zig");
     _ = @import("builtin_lex.zig");
@@ -16,6 +21,19 @@ test {
     _ = @import("rules/re_text.zig");
     _ = @import("rules/st_collate.zig");
     _ = @import("rules/sort_exports.zig");
+    _ = @import("rules/sort_tailwind_classes.zig");
+    _ = @import("rules/brace_style.zig");
+    _ = @import("rules/max_statements_per_line.zig");
+    _ = @import("rules/no_top_level_await.zig");
+    _ = @import("rules/no_unused_vars.zig");
+    _ = @import("rules/no_multiple_empty_lines.zig");
+    _ = @import("rules/no_trailing_spaces.zig");
+    _ = @import("rules/import_dedupe.zig");
+    _ = @import("rules/no_import_dist.zig");
+    _ = @import("rules/no_import_node_modules_by_path.zig");
+    _ = @import("rules/no_super_linear_backtracking.zig");
+    _ = @import("rules/no_unused_capturing_group.zig");
+    _ = @import("rules/no_useless_lazy.zig");
     _ = @import("rules/no_multi_spaces.zig");
     _ = @import("rules/no_new.zig");
     _ = @import("rules/general_no_new.zig");
@@ -23,6 +41,7 @@ test {
     _ = @import("rules/pg_import.zig");
     _ = @import("rules/no_unused_imports.zig");
     _ = @import("rules/prefer_global_buffer.zig");
+    _ = @import("rules/prefer_global_process.zig");
     _ = @import("rules/padded_blocks.zig");
     _ = @import("rules/no_mixed_spaces_and_tabs.zig");
     _ = @import("rules/spaced_comment.zig");

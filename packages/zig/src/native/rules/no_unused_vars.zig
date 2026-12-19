@@ -1808,7 +1808,7 @@ const Checker = struct {
 
 pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) anyerror!void {
     // The rule's own source, and ambient declaration files, are skipped
-    if (std.mem.endsWith(u8, ctx.file_path, "/no-unused-vars.ts")) return;
+    if (std.mem.endsWith(u8, ctx.file_path, "/no-unused-vars.ts") or std.mem.endsWith(u8, ctx.file_path, "\\no-unused-vars.ts")) return;
     if (std.mem.endsWith(u8, ctx.file_path, ".d.ts")) return;
     const a = ctx.allocator;
 

@@ -28,6 +28,19 @@ pub fn build(b: *std.Build) void {
 
     b.installArtifact(exe);
 
+    // Create native lint engine executable so `zig build` verifies it too
+    const native_exe_mod = b.createModule(.{
+        .root_source_file = b.path("src/native_main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .strip = if (isDebug(optimize)) null else true,
+    });
+    const native_exe = b.addExecutable(.{
+        .name = "pickier-native",
+        .root_module = native_exe_mod,
+    });
+    b.installArtifact(native_exe);
+
     // Run step
     const run_cmd = b.addRunArtifact(exe);
     run_cmd.step.dependOn(b.getInstallStep());

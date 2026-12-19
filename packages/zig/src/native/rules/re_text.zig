@@ -6,15 +6,12 @@
 const std = @import("std");
 const text = @import("../text.zig");
 
-/// Byte length of the character at `i`, decoded the way `text.utf16Len`
-/// decodes it: invalid UTF-8 is one byte per character.
+/// Byte length of the character at `i`, decoded using WHATWG maximal-subpart
+/// UTF-8 rules (matching `text.utf16Len` and Bun).
 pub fn charLen(s: []const u8, i: usize) usize {
     const b = s[i];
     if (b < 0x80) return 1;
-    const len = std.unicode.utf8ByteSequenceLength(b) catch return 1;
-    if (i + len > s.len) return 1;
-    _ = std.unicode.utf8Decode(s[i .. i + len]) catch return 1;
-    return len;
+    return text.decodeStep(s, i).len;
 }
 
 /// Whether a line terminator - `\n`, `\r`, U+2028 or U+2029, what `.`

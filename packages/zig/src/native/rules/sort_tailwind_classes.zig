@@ -41,7 +41,7 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
             .variant = variantPriority(cls) orelse return error.Declined,
         });
         try requireAsciiOrder(keyed.items);
-        std.mem.sort(Keyed, keyed.items, {}, lessThan);
+        std.sort.block(Keyed, keyed.items, {}, lessThan);
 
         var sorted = true;
         for (classes.items, keyed.items) |c, k| {
@@ -299,7 +299,7 @@ fn attrAtClass(s: []const u8, at: usize, template: bool, f: *Finders) ?struct { 
     if (at >= 1 and s[at - 1] == ':') {
         const ok_before = if (at == 1) true else blk: {
             const b = s[at - 2];
-            break :blk text.isAsciiSpace(b) or b == '<' or b == '\'' or b == '"' or b == '`' or text.whitespaceLenAt(s, at - 2) > 0;
+            break :blk text.isAsciiSpace(b) or b == '<' or b == '\'' or b == '"' or b == '`' or isWhitespaceEndingAt(s, at - 1);
         };
         if (ok_before) {
             if (attrTail(s, at + 5, template, f)) |found| return .{ .index = at - 1, .found = found };
@@ -313,6 +313,17 @@ fn attrAtClass(s: []const u8, at: usize, template: bool, f: *Finders) ?struct { 
         if (attrTail(s, at + 5, template, f)) |found| return .{ .index = at, .found = found };
     }
     return null;
+}
+
+fn isWhitespaceEndingAt(s: []const u8, end: usize) bool {
+    if (end == 0) return false;
+    const b = s[end - 1];
+    if (text.isAsciiSpace(b)) return true;
+    if (b >= 0x80) {
+        if (end >= 2 and text.whitespaceLenAt(s, end - 2) == 2) return true;
+        if (end >= 3 and text.whitespaceLenAt(s, end - 3) == 3) return true;
+    }
+    return false;
 }
 
 /// Match `\b(?:clsx|cn|tw|cva|tv)\s*` immediately preceding the `(` at `paren`,
@@ -412,7 +423,7 @@ fn extractClassValues(a: Allocator, content: []const u8) ![]Match {
     }
 
     // By position, keeping pattern order for equal starts (a stable sort)
-    std.mem.sort(Match, matches.items, {}, struct {
+    std.sort.block(Match, matches.items, {}, struct {
         fn lt(_: void, x: Match, y: Match) bool {
             return x.start < y.start;
         }

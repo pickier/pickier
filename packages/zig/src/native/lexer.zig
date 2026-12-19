@@ -19,6 +19,7 @@
 //! shift wherever non-ASCII text was blanked.
 
 const std = @import("std");
+const text_mod = @import("text.zig");
 
 pub const RegionKind = enum { comment, string, template, regex };
 
@@ -54,13 +55,13 @@ fn Text(comptime T: type) type {
         /// The character at `i`: its code (a UTF-16 unit, or the decoded code
         /// point for UTF-8 - only compared against `0xA0` and ASCII) and its
         /// length in elements.
-        fn charAt(text: []const T, i: usize) struct { code: u32, len: usize } {
+        fn charAt(text: []const T, i: usize) struct { code: u32, len: usize, units: usize } {
             const c = text[i];
-            if (T == u16 or c < 0x80) return .{ .code = c, .len = 1 };
-            const len = std.unicode.utf8ByteSequenceLength(c) catch return .{ .code = 0xFFFD, .len = 1 };
-            if (i + len > text.len) return .{ .code = 0xFFFD, .len = 1 };
-            const cp = std.unicode.utf8Decode(text[i .. i + len]) catch return .{ .code = 0xFFFD, .len = 1 };
-            return .{ .code = cp, .len = len };
+            if (T == u16 or c < 0x80) return .{ .code = c, .len = 1, .units = 1 };
+            const step = text_mod.decodeStep(text, i);
+            if (step.len == 1) return .{ .code = 0xFFFD, .len = 1, .units = 1 };
+            const cp = std.unicode.utf8Decode(text[i .. i + step.len]) catch return .{ .code = 0xFFFD, .len = step.len, .units = 1 };
+            return .{ .code = cp, .len = step.len, .units = step.units };
         }
 
         /// `isWordCode`: ASCII letters, digits, `_`, `$`, or any code from U+00A0 up.
@@ -460,7 +461,7 @@ fn Text(comptime T: type) type {
                     continue;
                 }
                 const ch = charAt(s, i);
-                try out.appendNTimes(allocator, ' ', if (ch.len == 4) 2 else 1);
+                try out.appendNTimes(allocator, ' ', ch.units);
                 i += ch.len;
             }
         }
