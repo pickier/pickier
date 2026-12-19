@@ -1,11 +1,12 @@
-import type { FormatOptions, LintIssue, PickierConfig, PickierPlugin } from './types'
-import { readFileSync, writeFileSync } from 'node:fs'
-import { isAbsolute, relative, resolve } from 'node:path'
 import type { LazyLogger } from './logger'
+import type { FormatOptions, LintIssue, PickierConfig, PickierPlugin } from './types'
+import { readFileSync } from 'node:fs'
+import { isAbsolute, relative, resolve } from 'node:path'
+import pkg from '../package.json'
 import { formatCode } from './format'
 import { createLazyLogger } from './logger'
 import { getLazyPlugins } from './plugins/lazy'
-import { colors, createIgnoreMatcher, ENV, expandPatterns, getRuleSetting, glob, isRuleOff, loadConfigFromPath, MAX_FIXER_PASSES, UNIVERSAL_IGNORES, withAlwaysIgnores } from './utils'
+import { colors, createIgnoreMatcher, ENV, expandPatterns, getRuleSetting, glob, isRuleOff, loadConfigFromPath, loadIgnoreFilePatterns, MAX_FIXER_PASSES, UNIVERSAL_IGNORES, withAlwaysIgnores, writeFileAtomic } from './utils'
 
 // Loads @stacksjs/clarity on first use; see logger.ts
 const _logger = createLazyLogger('pickier')
@@ -24,14 +25,15 @@ async function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise
     to = setTimeout(() => reject(new Error(`Timeout after ${ms}ms at ${label}`)), ms)
   })
   try {
-    const res = await Promise.race([p, timeout])
-    clearTimeout(to)
-    return res as T
+    return await Promise.race([p, timeout]) as T
   }
   catch (e) {
     getLogger().error(`[pickier:error] ${label} failed:`, (e as any)?.message || e)
     trace('withTimeout error:', label, e)
     throw e
+  }
+  finally {
+    clearTimeout(to)
   }
 }
 
@@ -59,10 +61,15 @@ export function applyPluginFixes(filePath: string, content: string, cfg: Pickier
         if (!rule.fix)
           continue
         const setting = getRuleSetting(cfg.pluginRules || {}, `${plugin.name}/${ruleName}`)
-        const fixed = rule.fix(current, { filePath, config: cfg, options: setting.options })
-        if (fixed !== current) {
-          current = fixed
-          changed = true
+        try {
+          const fixed = rule.fix(current, { filePath, config: cfg, options: setting.options })
+          if (fixed !== current) {
+            current = fixed
+            changed = true
+          }
+        }
+        catch (err) {
+          trace('applyPluginFixes error:', `${plugin.name}/${ruleName}`, err)
         }
       }
     }
@@ -156,14 +163,6 @@ export function formatVerbose(issues: LintIssue[]): string {
           // Highlight the error line
           out += ` ${colors.gray(lineNum)} ${colors.gray('|')} ${colors.red(',->     ')}${lineContent}\n`
         }
-        else if (i === issue.line + 1 && contextAfter > 0) {
-          // Show continuation marker on next line if needed
-          out += ` ${colors.gray(lineNum)} ${colors.gray('|')} ${colors.red('|         ')}${lineContent}\n`
-        }
-        else if (i === issue.line + contextAfter && contextAfter > 1) {
-          // Last line with end marker
-          out += ` ${colors.gray(lineNum)} ${colors.gray('|')} ${colors.red('`->     ')}${lineContent}\n`
-        }
         else {
           // Regular context line
           out += ` ${colors.gray(lineNum)} ${colors.gray('|       ')}${lineContent}\n`
@@ -256,7 +255,7 @@ export function formatGitHub(issues: LintIssue[]): string {
 /**
  * Format lint issues as SARIF 2.1.0 JSON for GitHub Code Scanning and IDE integrations.
  */
-export function formatSarif(issues: LintIssue[], toolVersion = '0.1.0'): string {
+export function formatSarif(issues: LintIssue[], toolVersion: string = pkg.version): string {
   const cwd = process.cwd()
   const ruleIds = [...new Set(issues.map(i => i.ruleId))]
   const sarif = {
@@ -341,36 +340,64 @@ export async function runFormat(globs: string[], options: FormatOptions): Promis
   const timeoutMs = ENV.TIMEOUT_MS
 
   // Filter ignore patterns based on whether we're globbing inside or outside the project
+  const cwd = resolve(process.cwd())
+  const cwdPrefix = cwd.endsWith('/') ? cwd : `${cwd}/`
   const isGlobbingOutsideProject = patterns.some((p) => {
     const base = p.replace(/\/?\*\*(?:\/\*+)?$/, '')
-    const absBase = isAbsolute(base) ? base : resolve(process.cwd(), base)
-    return !absBase.startsWith(process.cwd())
+    const absBase = isAbsolute(base) ? base : resolve(cwd, base)
+    return absBase !== cwd && !absBase.startsWith(cwdPrefix)
   })
 
-  const globIgnores = isGlobbingOutsideProject
-    ? withAlwaysIgnores(UNIVERSAL_IGNORES)
-    : withAlwaysIgnores(cfg.ignores)
-  const ignoreMatcher = createIgnoreMatcher(globIgnores)
+  const ignoreFilePatterns = options.noIgnore ? [] : loadIgnoreFilePatterns(options.ignorePath, cwd)
+  const globIgnores = options.noIgnore
+    ? withAlwaysIgnores([])
+    : isGlobbingOutsideProject
+      ? withAlwaysIgnores([...UNIVERSAL_IGNORES, ...ignoreFilePatterns])
+      : withAlwaysIgnores([...cfg.ignores, ...ignoreFilePatterns])
+  const ignoreMatcher = createIgnoreMatcher(globIgnores, cwd, ignoreFilePatterns)
 
   let entries: string[] = []
   const simpleDirPattern = patterns.length === 1 && /\*\*\/\*$/.test(patterns[0])
   if (simpleDirPattern) {
     const base = patterns[0].replace(/\/?\*\*\/\*$/, '')
     try {
-      const { readdirSync, statSync } = await import('node:fs')
+      const { readdirSync, realpathSync, statSync } = await import('node:fs')
       const { join } = await import('node:path')
+      const visited = new Set<string>()
       const stack: string[] = [base]
       while (stack.length) {
         const dir = stack.pop()!
-        const items = readdirSync(dir)
+        let realDir = dir
+        try {
+          realDir = realpathSync(dir)
+        }
+        catch {
+          continue
+        }
+        if (visited.has(realDir))
+          continue
+        visited.add(realDir)
+        let items: string[]
+        try {
+          items = readdirSync(dir)
+        }
+        catch {
+          continue
+        }
         for (const it of items) {
           const full = join(dir, it)
-          const st = statSync(full)
           if (ignoreMatcher(full))
             continue
+          let st
+          try {
+            st = statSync(full)
+          }
+          catch {
+            continue
+          }
           if (st.isDirectory())
             stack.push(full)
-          else
+          else if (st.isFile())
             entries.push(full)
         }
       }
@@ -415,7 +442,7 @@ export async function runFormat(globs: string[], options: FormatOptions): Promis
     const differs = fmt !== src
     if (options.write) {
       if (differs)
-        writeFileSync(file, fmt, 'utf8')
+        writeFileAtomic(file, fmt)
     }
     // check mode (explicit `--check` or the default no-flag preview): record,
     // don't touch. `--write` also records what it rewrote for the summary.

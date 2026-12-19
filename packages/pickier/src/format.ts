@@ -115,20 +115,21 @@ const RE_COMMA_SPACE = /,(\S)/g
 // Lookbehind also excludes compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`,
 // `&&=`, `||=`, `??=`, `^=`) — splitting them produced `t / = d` (#1369)
 const RE_EQUALS_SPACE = /(?<![=!<>+\-*/%&|^?])=(?![=><])/g
-const RE_PLUS_OP = /(\w)\+(\w)/g
-const RE_MINUS_OP = /(\w)-(\w)/g
-const RE_STAR_OP = /(\w)\*(\w)/g
-const RE_SLASH_OP = /(\w)\/(\w)/g
+const RE_PLUS_OP = /(\w)(?<!\b\d+(?:\.\d+)?[eE])\+(?=\w)/g
+const RE_MINUS_OP = /(\w)(?<!\b\d+(?:\.\d+)?[eE])-(?=\w)/g
+const RE_STAR_OP = /(\w)\*(?=\w)/g
+const RE_SLASH_OP = /(\w)\/(?=\w)/g
 // Lookbehind requires code before the `;` so the leading-semicolon ASI-guard
 // idiom (`;(window as any).foo = ...`) keeps its conventional tight form
 const RE_SEMI_SPACE = new RegExp('(?<=\\S);' + '([^\\s' + ';' + '])', 'g')
 // Conservative on purpose: only space `<` / `>` against a numeric operand
-// (`i<10`, `(a+b)>0`). Identifier-vs-identifier comparisons (`a<b`) are
+// (`i<10`, `(a+b)>0`), while excluding TS numeric literal type arguments like
+// `Vec<3>` (`(?!\d*>)`). Identifier-vs-identifier comparisons (`a<b`) are
 // indistinguishable from generic type arguments (`Map<string, number>`,
 // `foo<Bar>()`) on a single line, and `(\S)>` also matched the `>` of an
 // unspaced arrow (`x=>y` → `x= > y`) — so those forms are left untouched
 // rather than risk changing program semantics (#1369).
-const RE_LT_OP = /([\w)\]])<(\d)/g
+const RE_LT_OP = /([\w)\]])<(\d)(?!\d*>)/g
 const RE_GT_OP = /([\w)\]])>(\d)/g
 const RE_MULTI_SPACE = /\s{2,}/g
 const RE_BLANK_LINE = /^\s*$/
@@ -239,11 +240,15 @@ function formatYaml(content: string, cfg: PickierConfig): string {
   if (RE_YAML_COMMENT.test(normalized) || RE_YAML_BLOCK_SCALAR.test(normalized) || /["']/.test(normalized))
     return normalized
 
+  const bunYaml = (globalThis as any).Bun?.YAML
+  if (!bunYaml || typeof bunYaml.parse !== 'function' || typeof bunYaml.stringify !== 'function')
+    return normalized
+
   try {
-    const parsed = Bun.YAML.parse(normalized)
-    const indent = cfg.format.indentStyle === 'tabs' ? '\t' : indentSize
-    const result = Bun.YAML.stringify(parsed, null, indent)
-    return result.split('\n').map(l => l.replace(/[ \t]+$/, '')).join('\n')
+    const parsed = bunYaml.parse(normalized)
+    // YAML 1.2 forbids hard tabs for indentation — always use spaces
+    const result = bunYaml.stringify(parsed, null, indentSize)
+    return result.split('\n').map((l: string) => l.replace(/[ \t]+$/, '')).join('\n')
   }
   catch {
     return normalized
@@ -300,8 +305,15 @@ function formatCss(content: string, cfg: PickierConfig): string {
     const trimmed = raw.trim()
     if (inBlockComment) {
       out.push(raw.replace(RE_TRAILING_WS, ''))
-      if (raw.includes('*/'))
+      const closeIdx = raw.indexOf('*/')
+      if (closeIdx !== -1) {
         inBlockComment = false
+        const afterClose = raw.slice(closeIdx + 2)
+        if (afterClose.trim().length > 0) {
+          const { open, close } = countBracesOutsideStringsAndComments(afterClose)
+          depth = Math.max(0, depth + open - close)
+        }
+      }
       blankRun = 0
       continue
     }
@@ -314,11 +326,20 @@ function formatCss(content: string, cfg: PickierConfig): string {
     }
     blankRun = 0
 
-    // Multi-line block comment opening
+    // Multi-line or inline block comment opening
     if (trimmed.startsWith('/*')) {
       out.push(`${indentUnit.repeat(depth)}${trimmed}`)
-      if (!trimmed.includes('*/'))
+      const closeIdx = trimmed.indexOf('*/', 2)
+      if (closeIdx === -1) {
         inBlockComment = true
+      }
+      else {
+        const afterClose = trimmed.slice(closeIdx + 2)
+        if (afterClose.trim().length > 0) {
+          const { open, close } = countBracesOutsideStringsAndComments(afterClose)
+          depth = Math.max(0, depth + open - close)
+        }
+      }
       continue
     }
 
@@ -333,10 +354,10 @@ function formatCss(content: string, cfg: PickierConfig): string {
     if (body.endsWith('{') && !body.includes('"') && !body.includes('\'') && !body.includes('/*')) {
       body = body.replace(/\s*\{$/, ' {')
     }
-    // Normalize `prop:val` -> `prop: val` for CSS declarations inside a block (not selectors/at-rules)
-    else if (lineDepth > 0 && !body.endsWith('{') && !body.startsWith('@') && !body.startsWith('&') && !body.startsWith('/*')) {
+    // Normalize `prop:val` -> `prop: val` for CSS declarations inside a block (not nested selectors like `a:hover,`)
+    else if (lineDepth > 0 && !body.endsWith('{') && !body.endsWith(',') && !body.startsWith('@') && !body.startsWith('&') && !body.startsWith('/*')) {
       const declMatch = body.match(/^(--[\w-]+|[a-z-]+)\s*:\s*(\S.*)$/i)
-      if (declMatch && !body.includes('{')) {
+      if (declMatch && !body.includes('{') && (body.endsWith(';') || declMatch[1].startsWith('--') || !/^:?[a-z-]+(?:\([^)]*\))?$/i.test(declMatch[2].trim()))) {
         body = `${declMatch[1]}: ${declMatch[2]}`
       }
     }
@@ -693,9 +714,54 @@ function fixQuotesLine(line: string, preferred: 'single' | 'double'): string {
       i++
     }
     else if (inString === 3) {
-      // template literal — just scan for closing backtick
+      // template literal — handle escapes and nested ${...} interpolations
       if (ch === '\\') {
         i += 2
+        continue
+      }
+      if (ch === '$' && line[i + 1] === '{') {
+        // Skip balanced ${...} interpolation (including nested templates/strings)
+        i += 2
+        let braceDepth = 1
+        while (i < line.length && braceDepth > 0) {
+          const ic = line[i]
+          if (ic === '\'' || ic === '"') {
+            i = skipQuoted(line, i, ic)
+            continue
+          }
+          if (ic === '`') {
+            // Skip nested template literal
+            i++
+            let nestedDepth = 0
+            while (i < line.length) {
+              if (line[i] === '\\') {
+                i += 2
+                continue
+              }
+              if (line[i] === '$' && line[i + 1] === '{') {
+                nestedDepth++
+                i += 2
+                continue
+              }
+              if (line[i] === '}' && nestedDepth > 0) {
+                nestedDepth--
+                i++
+                continue
+              }
+              if (line[i] === '`' && nestedDepth === 0) {
+                i++
+                break
+              }
+              i++
+            }
+            continue
+          }
+          if (ic === '{')
+            braceDepth++
+          else if (ic === '}')
+            braceDepth--
+          i++
+        }
         continue
       }
       if (ch === '`') inString = 0
@@ -860,13 +926,13 @@ function normalizeSpacingLine(line: string, indentLen: number): string {
     t = t.replace(RE_EQUALS_SPACE, ' = ')
   const ops = operatorCandidates(t)
   if (ops & OP_PLUS)
-    t = t.replace(RE_PLUS_OP, '$1 + $2')
+    t = t.replace(RE_PLUS_OP, '$1 + ')
   if (ops & OP_MINUS)
-    t = t.replace(RE_MINUS_OP, '$1 - $2')
+    t = t.replace(RE_MINUS_OP, '$1 - ')
   if (ops & OP_STAR)
-    t = t.replace(RE_STAR_OP, '$1 * $2')
+    t = t.replace(RE_STAR_OP, '$1 * ')
   if (ops & OP_SLASH)
-    t = t.replace(RE_SLASH_OP, '$1 / $2')
+    t = t.replace(RE_SLASH_OP, '$1 / ')
   if (t.includes(';'))
     t = t.replace(RE_SEMI_SPACE, '; $1')
   if (ops & OP_LT)
@@ -945,6 +1011,7 @@ function advanceTemplateState(line: string, stack: TmplCtx[]): number {
     if (ctx.t === 'tmpl')
       ctx.start = -1
   }
+  let firstTmplReentry = -1
   let i = 0
   while (i < line.length) {
     const top = stack[stack.length - 1]
@@ -995,10 +1062,14 @@ function advanceTemplateState(line: string, stack: TmplCtx[]): number {
           continue
         }
         if (ch === '}') {
-          if (top.braces === 0)
+          if (top.braces === 0) {
             stack.pop()
-          else
+            if (firstTmplReentry < 0 && inTemplateText(stack))
+              firstTmplReentry = i + 1
+          }
+          else {
             top.braces--
+          }
           i++
           continue
         }
@@ -1025,6 +1096,11 @@ function advanceTemplateState(line: string, stack: TmplCtx[]): number {
     }
   }
 
+  // If this line closed a multi-line `${...}` interpolation back into template text,
+  // protect everything from that `}` onward verbatim (even if the template closes later on this line).
+  if (firstTmplReentry >= 0)
+    return firstTmplReentry
+
   // If the line ends inside template text, find the outermost (bottom-most)
   // template opened on this line — its backtick is where verbatim content begins.
   if (inTemplateText(stack)) {
@@ -1038,9 +1114,9 @@ function advanceTemplateState(line: string, stack: TmplCtx[]): number {
 
 /**
  * Determine whether a line ends inside a /* ... *​/ block comment.
- * `startsIn` is the state carried over from the previous line. Quoted strings
- * and template literals are skipped so comment markers inside them don't
- * flip the state; `//` line comments end scanning for the rest of the line.
+ * `startsIn` is the state carried over from the previous line. Quoted strings,
+ * regex literals, and template literals are skipped so comment markers inside
+ * them don't flip the state; `//` line comments end scanning for the rest of the line.
  */
 function blockCommentStateAfter(line: string, startsIn: boolean): boolean {
   let inBlock = startsIn
@@ -1079,6 +1155,13 @@ function blockCommentStateAfter(line: string, startsIn: boolean): boolean {
         inBlock = true
         i += 2
         continue
+      }
+      if (isRegexStart(line, i)) {
+        const end = scanRegexEnd(line, i)
+        if (end !== -1) {
+          i = end
+          continue
+        }
       }
     }
     i++
@@ -1288,7 +1371,7 @@ function processCodeLinesFused(lines: string[], cfg: PickierConfig): string[] {
         if (RE_EMPTY_SEMI.test(body)) {
           dropLine = true
         }
-        else {
+        else if (!body.includes('//') || RE_DUP_SEMI.test(maskNonCode(body))) {
           body = body.replace(RE_DUP_SEMI, ';')
         }
       }
@@ -1957,10 +2040,12 @@ function hasIdentifierToken(text: string, name: string): boolean {
   }
 }
 
+const RE_DIRECTIVE_PROLOGUE = /^\s*(['"])use (?:strict|client|server)\1\s*;?\s*$/
+
 export function formatImports(source: string): string {
-  // Fast path: if file doesn't start with import/comment/blank, no import block to process
+  // Fast path: if file doesn't start with import/comment/blank/directive-prologue, no import block to process
   const firstChar = source[0]
-  if (firstChar !== 'i' && firstChar !== ' ' && firstChar !== '\t' && firstChar !== '/' && firstChar !== '\n')
+  if (firstChar !== 'i' && firstChar !== ' ' && firstChar !== '\t' && firstChar !== '/' && firstChar !== '\n' && firstChar !== '\'' && firstChar !== '"')
     return source
 
   const out = formatImportLines(source.split('\n'))
@@ -1975,7 +2060,7 @@ export function formatImports(source: string): string {
 function formatImportLines(lines: string[]): string[] | null {
   // Same fast path as formatImports, on the first character of the joined text
   const firstChar = lines.length === 0 ? undefined : lines[0].length > 0 ? lines[0][0] : lines.length > 1 ? '\n' : undefined
-  if (firstChar !== 'i' && firstChar !== ' ' && firstChar !== '\t' && firstChar !== '/' && firstChar !== '\n')
+  if (firstChar !== 'i' && firstChar !== ' ' && firstChar !== '\t' && firstChar !== '/' && firstChar !== '\n' && firstChar !== '\'' && firstChar !== '"')
     return null
 
   const imports: ParsedImport[] = []
@@ -1999,6 +2084,12 @@ function formatImportLines(lines: string[]): string[] | null {
     const line = lines[idx]
     if (RE_BLANK_LINE.test(line)) {
       idx++
+      continue
+    }
+    if (!sawImport && RE_DIRECTIVE_PROLOGUE.test(line)) {
+      preamble.push(line)
+      idx++
+      lastEnd = idx
       continue
     }
     if (RE_LINE_COMMENT.test(line) || RE_BLOCK_COMMENT.test(line)) {
@@ -2200,6 +2291,15 @@ function formatImportLines(lines: string[]): string[] | null {
         bucket.values.delete(JSON.stringify([defaults[0].defaultName, '']))
       }
       for (const value of bucket.values.values()) {
+        // Deduplicate merged value specifiers (matching type bucket behavior)
+        const seenVal = new Set<string>()
+        value.named = value.named.filter((s) => {
+          const k = `${s.name}|${s.alias || ''}`
+          if (seenVal.has(k))
+            return false
+          seenVal.add(k)
+          return true
+        })
         value.named.sort((a, b) => a.name.localeCompare(b.name))
         entries.push(value)
       }
@@ -2271,6 +2371,8 @@ function formatImportLines(lines: string[]): string[] | null {
       const right = b.defaultName ?? b.namespaceName ?? ''
       return left < right ? -1 : left > right ? 1 : 0
     }
+    if (a.kind === 'side-effect' && b.kind === 'side-effect')
+      return 0
     return a.source.localeCompare(b.source)
   })
 
@@ -2331,8 +2433,8 @@ function renderImport(imp: ParsedImport): string {
 }
 
 function parseImportStatement(stmt: string): ParsedImport | undefined {
-  // side-effect: import 'module'
-  let m = stmt.match(/^\s*import\s+['"]([^'"]+)['"]/)
+  // side-effect: import 'module' (anchored so import attributes `with { ... }` or trailing statements bail safely)
+  let m = stmt.match(/^\s*import\s+['"]([^'"]+)['"]\s*;?$/)
   if (m) {
     return { kind: 'side-effect', source: m[1], named: [], namedTypes: [], original: stmt }
   }
@@ -2343,14 +2445,17 @@ function parseImportStatement(stmt: string): ParsedImport | undefined {
   if (m)
     return { kind: 'type', source: m[2], namespaceName: m[1], named: [], namedTypes: [], original: stmt }
   // type-only: import type { A, B as C } from 'x'
-  m = stmt.match(/^\s*import\s+type\s*\{([^}]*)\}\s+from\s+['"]([^'"]+)['"]/)
+  m = stmt.match(/^\s*import\s+type\s*\{([^}]*)\}\s+from\s+['"]([^'"]+)['"]\s*;?$/)
   if (m) {
     const spec = m[1]
     const source = m[2]
-    const namedTypes = spec.split(',').map(s => s.trim()).filter(Boolean).map((s) => {
-      const mm = s.match(/^(\w+)(?:\s+as\s+(\w+))?$/)
-      return { name: mm?.[1] || s, alias: mm?.[2] }
-    })
+    const namedTypes: Array<{ name: string, alias?: string }> = []
+    for (const s of spec.split(',').map(x => x.trim()).filter(Boolean)) {
+      const mm = s.match(/^([\w$]+)(?:\s+as\s+([\w$]+))?$/)
+      if (!mm)
+        return undefined
+      namedTypes.push({ name: mm[1], alias: mm[2] })
+    }
     return { kind: 'type', source, named: [], namedTypes, original: stmt }
   }
   // value import: default/namespace/named (with possible "type" in named)
@@ -2375,7 +2480,7 @@ function parseImportStatement(stmt: string): ParsedImport | undefined {
     for (const it of items) {
       const isType = /^type\s+/.test(it) && !/^type\s+as\s+[\w$]+$/.test(it)
       const t = isType ? it.replace(/^type\s+/, '') : it
-      const mm = t.match(/^(\w+)(?:\s+as\s+(\w+))?$/)
+      const mm = t.match(/^([\w$]+)(?:\s+as\s+([\w$]+))?$/)
       if (!mm)
         return undefined
       const entry = { name: mm[1], alias: mm[2] }
@@ -2513,11 +2618,17 @@ function sortPackageJsonContent(text: string): string {
     if (allStrings)
       sortedTop.files = [...sortedTop.files].sort()
   }
-  // sort deps blocks A-Z
+  // sort deps blocks A-Z (skip array fields like bundledDependencies, sorting string arrays in place)
   for (const k of Object.keys(sortedTop)) {
     if (/^(?:dev|peer|optional|bundled)?[Dd]ependencies(?:Meta)?$/.test(k) || /^(?:resolutions|overrides|pnpm\.overrides)$/.test(k)) {
-      if (sortedTop[k] && typeof sortedTop[k] === 'object')
-        sortedTop[k] = sortDepsAsc(sortedTop[k])
+      const val = sortedTop[k]
+      if (Array.isArray(val)) {
+        if (val.every((v: any) => typeof v === 'string'))
+          sortedTop[k] = [...val].sort()
+      }
+      else if (val && typeof val === 'object') {
+        sortedTop[k] = sortDepsAsc(val)
+      }
     }
   }
   // pnpm.overrides nested

@@ -1,8 +1,8 @@
 import type { FormatOptions, LintOptions } from './types'
-import { readFileSync, statSync, writeFileSync } from 'node:fs'
-import { isAbsolute, resolve } from 'node:path'
+import { readFileSync, statSync } from 'node:fs'
+import { extname, isAbsolute, resolve } from 'node:path'
 import { formatCode } from './format'
-import { loadConfigFromPath } from './utils'
+import { applyRuleOverrides, createIgnoreMatcher, loadConfigFromPath, loadIgnoreFilePatterns, writeFileAtomic } from './utils'
 
 export type RunOptions = (Partial<LintOptions> & Partial<FormatOptions>) & {
   mode?: 'auto' | 'lint' | 'format'
@@ -16,25 +16,45 @@ function wantsWrite(options: RunOptions): boolean {
 export async function runUnified(globs: string[], options: RunOptions): Promise<number> {
   const mode = options.mode || 'auto'
 
-  // FAST PATH: format mode with a single concrete file (no glob chars)
-  // Avoids importing linter.ts and its heavy deps (plugins, logger)
-  if (mode === 'format' && !options.diff && globs.length === 1 && !/[*?[\]{}()!]/.test(globs[0])) {
+  // FAST PATH: format mode with a single concrete file (no glob chars, no machine reporter / outputFile)
+  // Avoids importing linter.ts and its heavy deps (plugins, logger) while enforcing ignore & extension guards
+  const needsFullOutput = Boolean(options.outputFile) || (options.reporter !== undefined && options.reporter !== 'stylish')
+  if (mode === 'format' && !options.diff && !needsFullOutput && globs.length === 1 && !/[*?[\]{}()!]/.test(globs[0])) {
     try {
       const p = globs[0]
       const filePath = isAbsolute(p) ? p : resolve(process.cwd(), p)
       const st = statSync(filePath)
       if (st.isFile()) {
-        const cfg = await loadConfigFromPath(options.config)
-        const src = readFileSync(filePath, 'utf8')
-        const fmt = formatCode(src, cfg, filePath)
-        if (fmt === src)
-          return 0
-        if (wantsWrite(options)) {
-          writeFileSync(filePath, fmt, 'utf8')
-          return 0
+        const baseCfg = await loadConfigFromPath(options.config)
+        const cfg = applyRuleOverrides(baseCfg, options.ruleOverrides)
+        const ignoreFilePatterns = options.noIgnore ? [] : loadIgnoreFilePatterns(options.ignorePath)
+        const ignoreMatcher = createIgnoreMatcher(
+          options.noIgnore ? [] : [...cfg.ignores, ...ignoreFilePatterns],
+          process.cwd(),
+          ignoreFilePatterns,
+        )
+        if (!ignoreMatcher(filePath)) {
+          const allowedExts = new Set((options.ext || cfg.format.extensions.join(',')).split(',').map((s: string) => {
+            const t = s.trim().toLowerCase()
+            return t.startsWith('.') ? t : `.${t}`
+          }))
+          const fileExt = extname(filePath).toLowerCase()
+          if (fileExt && allowedExts.has(fileExt)) {
+            const src = readFileSync(filePath, 'utf8')
+            const fmt = formatCode(src, cfg, filePath)
+            if (fmt === src)
+              return 0
+            if (wantsWrite(options)) {
+              writeFileAtomic(filePath, fmt)
+              return 0
+            }
+          }
+          else {
+            // Unsupported or binary file extension — leave untouched
+            return 0
+          }
         }
-        // Not formatted, and not asked to write: the full path below reports
-        // it, exactly as it does for a directory or a glob
+        // Not formatted (or ignored, letting full path report coverage): fall through below
       }
     }
     catch {

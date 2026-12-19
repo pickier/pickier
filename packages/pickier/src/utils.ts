@@ -1,7 +1,35 @@
 import type { PickierConfig, PickierOptions, RuleSeverity, RulesConfigMap } from './types'
-import { readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { extname, isAbsolute, join, resolve } from 'node:path'
+import { readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { defaultConfig } from './config'
+
+/**
+ * Atomically write a UTF-8 file by writing to a sibling temp file and renaming.
+ * Preserves existing file permissions when overwriting and cleans up on error.
+ */
+export function writeFileAtomic(filePath: string, content: string): void {
+  let mode: number | undefined
+  try {
+    mode = statSync(filePath).mode & 0o777
+  }
+  catch {
+    // New file — use default umask permissions
+  }
+  const tmpPath = join(dirname(filePath), `.pickier-tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`)
+  try {
+    writeFileSync(tmpPath, content, mode !== undefined ? { encoding: 'utf8', mode } : 'utf8')
+    renameSync(tmpPath, filePath)
+  }
+  catch (err) {
+    try {
+      unlinkSync(tmpPath)
+    }
+    catch {
+      // Ignore cleanup errors
+    }
+    throw err
+  }
+}
 
 /**
  * Maximum number of fixer passes to run.
