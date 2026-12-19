@@ -57,6 +57,8 @@ export interface LintCache {
   /** The cached issues for `file`, if its content is what they were computed from. */
   get: (file: string, content: string, stat?: FileStatStamp) => LintIssue[] | undefined
   set: (file: string, content: string, issues: LintIssue[], stat?: FileStatStamp) => void
+  /** Store issues using a precomputed content hash (avoids retaining full file contents in RAM). */
+  setWithHash: (file: string, contentHash: string, issues: LintIssue[], stat?: FileStatStamp) => void
   /** Write the cache if anything changed, preserving unvisited entries for incremental runs. */
   save: () => void
 }
@@ -181,6 +183,9 @@ export function openLintCache(cfg: PickierConfig, options: LintOptions, location
       return undefined
     },
     set(file, content, issues, stat) {
+      this.setWithHash(file, hashContent(content), issues, stat)
+    },
+    setWithHash(file, contentHash, issues, stat) {
       const k = entryKey(file)
       if (!isCacheableFile(file) || !completedChecks(issues)) {
         if (Object.prototype.hasOwnProperty.call(next, k)) {
@@ -190,7 +195,7 @@ export function openLintCache(cfg: PickierConfig, options: LintOptions, location
         return
       }
       next[k] = {
-        hash: hashContent(content),
+        hash: contentHash,
         ...(stat
           ? {
               mtimeMs: stat.mtimeMs,

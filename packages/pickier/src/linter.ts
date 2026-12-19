@@ -1,18 +1,21 @@
-import type { LintIssue, LintOptions, LintRunResult, LintScanCoverage, PickierConfig, PickierPlugin, RuleContext, RulesConfigMap } from './types'
-import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { LazyLogger } from './logger'
+import type { LintIssue, LintOptions, LintRunResult, LintScanCoverage, PickierConfig, PickierPlugin, RuleContext, RulesConfigMap } from './types'
+import { mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { availableParallelism } from 'node:os'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { cacheApplies, hashContent, openLintCache } from './cache'
+import { defaultConfig } from './config'
+import { formatUnifiedDiff } from './diff'
 import { detectQuoteIssues, formatCode, hasIndentIssue } from './format'
 import { formatGitHub, formatSarif, formatStylish, formatSummary, formatVerbose } from './formatter'
-import { cacheApplies, openLintCache } from './cache'
-import { formatUnifiedDiff } from './diff'
 import { resetLexCache } from './lexer'
 import { createLazyLogger, flushLogs } from './logger'
-import { isNativeFile, lintNative, lintNativeAsync, mergeIssues, nativePlan } from './native'
+import { isNativeFile, lintNativeAsync, mergeIssues, nativePlan } from './native'
 import { lintInWorkers, workerThreadsFor } from './parallel'
+import { SHELL_EXTS, SHELL_SHEBANG_RE } from './plugins/utils'
 import { computeLineStartsInTemplate } from './rules/general/_template-tracking'
 import { isBrowserSideModule } from './rules/stx/reactivity'
-import { ALWAYS_IGNORES, applyRuleOverrides, colors, createIgnoreMatcher, ENV, expandPatterns, glob, getRuleSetting, isCodeFile, loadConfigFromPath, loadIgnoreFilePatterns, MAX_FIXER_PASSES, resolveRuleSeverity, stripAnsi, UNIVERSAL_IGNORES, withAlwaysIgnores } from './utils'
+import { ALWAYS_IGNORES, applyRuleOverrides, colors, createIgnoreMatcher, ENV, expandPatterns, getRuleSetting, glob, isCodeFile, loadConfigFromPath, loadIgnoreFilePatterns, MAX_FIXER_PASSES, resolveRuleSeverity, stripAnsi, UNIVERSAL_IGNORES, withAlwaysIgnores, writeFileAtomic } from './utils'
 
 // Loads @stacksjs/clarity on first use; see logger.ts
 const _logger = createLazyLogger('pickier:lint')
@@ -22,13 +25,15 @@ function getLogger(): LazyLogger {
 
 function trace(...args: any[]) {
   if (ENV.TRACE)
-    getLogger().error('[pickier:trace]', args)
+    getLogger().debug('[pickier:trace]', args)
 }
+
+const CODE_COMMENT_FILE_RE = /\.(?:ts|js|tsx|jsx|mts|mjs|cts|cjs|stx|html|htm|vue|svelte)$/i
 
 // Programmatic single-text lint with optional cancellation
 export async function lintText(
   text: string,
-  cfg: PickierConfig,
+  cfg: PickierConfig = defaultConfig,
   filePath = 'untitled',
   signal?: AbortSignal,
   options?: { reportUnusedDisableDirectives?: boolean },
@@ -38,8 +43,10 @@ export async function lintText(
 
   beginFile()
   const suppress = parseDisableDirectives(text)
-  const commentLines = getCommentLines(text, filePath)
-  const issues = scanContentOptimized(filePath, text, cfg, suppress, commentLines)
+  const commentLines = (filePath === 'untitled' || CODE_COMMENT_FILE_RE.test(filePath))
+    ? getCommentLines(text, filePath)
+    : new Set<number>()
+  let issues = scanContentOptimized(filePath, text, cfg, suppress, commentLines)
   if (signal?.aborted)
     throw new Error('AbortError')
   try {
@@ -65,6 +72,15 @@ export async function lintText(
   catch {
     // Ignore plugin errors; scanContent already surfaced baseline issues
   }
+  // Deduplicate issues by (line, column, ruleId) consistently with lintFileForRun
+  const seen = new Set<string>()
+  issues = issues.filter((i) => {
+    const key = `${i.line}:${i.column}:${i.ruleId}`
+    if (seen.has(key))
+      return false
+    seen.add(key)
+    return true
+  })
   if (options?.reportUnusedDisableDirectives)
     issues.push(...collectUnusedDisableDirectives(filePath, suppress))
   return issues
@@ -217,14 +233,30 @@ async function discoverAndFilterLintTargets(
         const rootBase = isAbsolute(base) ? base : resolve(process.cwd(), base)
         const stack: string[] = [rootBase]
         let dirCount = 0
+        const visitedDirs = new Set<string>()
         while (stack.length) {
           if (signal?.aborted)
             throw new Error('AbortError')
           const dir = stack.pop()!
+          try {
+            const real = realpathSync(dir)
+            if (visitedDirs.has(real))
+              continue
+            visitedDirs.add(real)
+          }
+          catch {
+            continue
+          }
           dirCount++
           if (enableDiagnostics && dirCount % 100 === 0)
             getLogger().info(`[pickier:diagnostics] Scanned ${dirCount} directories, ${discovered.length} files found so far...`)
-          const items = readdirSync(dir, { withFileTypes: true })
+          let items
+          try {
+            items = readdirSync(dir, { withFileTypes: true })
+          }
+          catch {
+            continue
+          }
           for (const it of items) {
             const name = it.name
             if (!noIgnore && name.charCodeAt(0) === 46)
@@ -378,7 +410,7 @@ export async function runLintProgrammatic(
 
     // OPTIMIZATION: Parse directives and comment lines ONCE upfront
     const suppress = parseDisableDirectives(src)
-    const commentLines = getCommentLines(src, file)
+    const commentLines = CODE_COMMENT_FILE_RE.test(file) ? getCommentLines(src, file) : new Set<number>()
 
     // Pass pre-computed data to avoid re-parsing
     const scanStart = activeRuleTimings ? performance.now() : 0
@@ -461,7 +493,7 @@ export async function runLintProgrammatic(
 
         // Write file only if not dry-run
         if (!options.dryRun) {
-          writeFileSync(file, fixed, 'utf8')
+          writeFileAtomic(file, fixed)
         }
         return issues
       }
@@ -524,14 +556,11 @@ function parseDisableDirectives(content: string): DisableDirectives {
 
   const lines = content.split(/\r?\n/)
 
-  // Track which rules are currently disabled (for range-based disable/enable)
-  const currentlyDisabled = new Set<string>()
-
   for (let i = 0; i < lines.length; i++) {
     const t = lines[i].trim()
     const lineNo = i + 1
 
-    // Match disable-next-line comments
+    // Match disable-next-line comments (line comments or block comments)
     const nextLineMatch = t.match(/^(?:\/\/|#)\s*(?:eslint|pickier)-disable-next-line(?:\s+(\S.*))?$/)
     if (nextLineMatch) {
       // Strip trailing -- comments (e.g., "rule-name -- explanation")
@@ -547,27 +576,37 @@ function parseDisableDirectives(content: string): DisableDirectives {
       continue
     }
 
+    // Match block comment disable-next-line directives (/* eslint-disable-next-line ... */)
+    // eslint-disable-next-line regexp/no-super-linear-backtracking
+    const blockNextLineMatch = t.match(/^\/\*\s*(?:eslint|pickier)-disable-next-line(?:\s+([^*]+))?\s*\*\//)
+    if (blockNextLineMatch) {
+      const ruleText = blockNextLineMatch[1]?.trim().replace(/\s+--\s.*$/, '')
+      const list = ruleText ? ruleText.split(',').map(s => s.trim()).filter(Boolean) : ['*']
+      if (list.length > 0) {
+        const target = lineNo + 1
+        const set = nextLine.get(target) || new Set<string>()
+        for (const item of list) set.add(item)
+        nextLine.set(target, set)
+        nextLineEntries.push({ directiveLine: lineNo, targetLine: target, rules: list })
+      }
+      continue
+    }
+
     // Match block comment disable directives (/* eslint-disable */ or /* pickier-disable */)
     // eslint-disable-next-line regexp/no-super-linear-backtracking
     const blockDisableMatch = t.match(/^\/\*\s*(?:eslint|pickier)-disable(?:\s+([^*]+))?\s*\*\//)
     if (blockDisableMatch) {
       const ruleList = blockDisableMatch[1]?.trim().replace(/\s+--\s.*$/, '')
       if (!ruleList || ruleList === '') {
-        // Disable all rules for the entire file from this line onwards
         rangeDisable.set(lineNo, new Set(['*']))
-        currentlyDisabled.add('*')
       }
       else {
-        // Disable specific rules
         const list = ruleList.split(',').map(s => s.trim()).filter(Boolean)
         const set = rangeDisable.get(lineNo) || new Set<string>()
-        for (const item of list) {
-          set.add(item)
-          currentlyDisabled.add(item)
-        }
+        for (const item of list) set.add(item)
         rangeDisable.set(lineNo, set)
       }
-      // If this is on line 1, also treat it as file-level
+      // If this is on line 1, also treat it as file-level (subject to later enable directives)
       if (i === 0) {
         if (!ruleList || ruleList === '') {
           fileLevel.add('*')
@@ -584,20 +623,14 @@ function parseDisableDirectives(content: string): DisableDirectives {
     // eslint-disable-next-line regexp/no-super-linear-backtracking
     const blockEnableMatch = t.match(/^\/\*\s*(?:eslint|pickier)-enable(?:\s+([^*]+))?\s*\*\//)
     if (blockEnableMatch) {
-      const ruleList = blockEnableMatch[1]?.trim()
+      const ruleList = blockEnableMatch[1]?.trim().replace(/\s+--\s.*$/, '')
       if (!ruleList || ruleList === '') {
-        // Re-enable all rules
         rangeEnable.set(lineNo, new Set(['*']))
-        currentlyDisabled.clear()
       }
       else {
-        // Re-enable specific rules
         const list = ruleList.split(',').map(s => s.trim()).filter(Boolean)
         const set = rangeEnable.get(lineNo) || new Set<string>()
-        for (const item of list) {
-          set.add(item)
-          currentlyDisabled.delete(item)
-        }
+        for (const item of list) set.add(item)
         rangeEnable.set(lineNo, set)
       }
       continue
@@ -609,15 +642,11 @@ function parseDisableDirectives(content: string): DisableDirectives {
       const ruleList = inlineDisableMatch[1]?.trim().replace(/\s+--\s.*$/, '')
       if (!ruleList || ruleList === '') {
         rangeDisable.set(lineNo, new Set(['*']))
-        currentlyDisabled.add('*')
       }
       else {
         const list = ruleList.split(',').map(s => s.trim()).filter(Boolean)
         const set = rangeDisable.get(lineNo) || new Set<string>()
-        for (const item of list) {
-          set.add(item)
-          currentlyDisabled.add(item)
-        }
+        for (const item of list) set.add(item)
         rangeDisable.set(lineNo, set)
       }
       continue
@@ -644,16 +673,21 @@ function parseDisableDirectives(content: string): DisableDirectives {
       const ruleList = htmlDisableMatch[1]?.trim().replace(/\s+--\s.*$/, '')
       if (!ruleList || ruleList === '') {
         rangeDisable.set(lineNo, new Set(['*']))
-        currentlyDisabled.add('*')
       }
       else {
         const list = ruleList.split(',').map(s => s.trim()).filter(Boolean)
         const set = rangeDisable.get(lineNo) || new Set<string>()
-        for (const item of list) {
-          set.add(item)
-          currentlyDisabled.add(item)
-        }
+        for (const item of list) set.add(item)
         rangeDisable.set(lineNo, set)
+      }
+      if (i === 0) {
+        if (!ruleList || ruleList === '') {
+          fileLevel.add('*')
+        }
+        else {
+          const list = ruleList.split(',').map(s => s.trim()).filter(Boolean)
+          for (const item of list) fileLevel.add(item)
+        }
       }
       continue
     }
@@ -661,18 +695,14 @@ function parseDisableDirectives(content: string): DisableDirectives {
     // Match HTML comment range enable directives (<!-- eslint-enable --> or <!-- pickier-enable -->)
     const htmlEnableMatch = t.match(/^<!--\s*(?:eslint|pickier)-enable(?:\s+([^\s-][^\n]*?))?\s*-->$/)
     if (htmlEnableMatch) {
-      const ruleList = htmlEnableMatch[1]?.trim()
+      const ruleList = htmlEnableMatch[1]?.trim().replace(/\s+--\s.*$/, '')
       if (!ruleList || ruleList === '') {
         rangeEnable.set(lineNo, new Set(['*']))
-        currentlyDisabled.clear()
       }
       else {
         const list = ruleList.split(',').map(s => s.trim()).filter(Boolean)
         const set = rangeEnable.get(lineNo) || new Set<string>()
-        for (const item of list) {
-          set.add(item)
-          currentlyDisabled.delete(item)
-        }
+        for (const item of list) set.add(item)
         rangeEnable.set(lineNo, set)
       }
       continue
@@ -681,18 +711,14 @@ function parseDisableDirectives(content: string): DisableDirectives {
     // Match inline comment enable directives (// eslint-enable or // pickier-enable)
     const inlineEnableMatch = t.match(/^(?:\/\/|#)\s*(?:eslint|pickier)-enable(?:\s+(\S.*))?$/)
     if (inlineEnableMatch) {
-      const ruleList = inlineEnableMatch[1]?.trim()
+      const ruleList = inlineEnableMatch[1]?.trim().replace(/\s+--\s.*$/, '')
       if (!ruleList || ruleList === '') {
         rangeEnable.set(lineNo, new Set(['*']))
-        currentlyDisabled.clear()
       }
       else {
         const list = ruleList.split(',').map(s => s.trim()).filter(Boolean)
         const set = rangeEnable.get(lineNo) || new Set<string>()
-        for (const item of list) {
-          set.add(item)
-          currentlyDisabled.delete(item)
-        }
+        for (const item of list) set.add(item)
         rangeEnable.set(lineNo, set)
       }
     }
@@ -744,12 +770,6 @@ function isSuppressed(ruleId: string, line: number, directives: SuppressMap | Di
     return matchesRule(ruleId, set)
   }
 
-  // Check file-level disables first
-  if (directives.fileLevel.size > 0) {
-    if (matchesRule(ruleId, directives.fileLevel))
-      return true
-  }
-
   // Check disable-next-line
   const nextLineSet = directives.nextLine.get(line)
   if (nextLineSet) {
@@ -766,9 +786,9 @@ function isSuppressed(ruleId: string, line: number, directives: SuppressMap | Di
     }
   }
 
-  // Range directives must be evaluated per rule. A global "last enable" line is
-  // incorrect because enabling no-console should not re-enable prefer-const.
-  let disabled = false
+  // Range directives must be evaluated per rule. A file-level disable on line 1
+  // starts `disabled = true` and can be re-enabled by a subsequent enable directive.
+  let disabled = directives.fileLevel.size > 0 && matchesRule(ruleId, directives.fileLevel)
   let disableIndex = 0
   let enableIndex = 0
   while (true) {
@@ -799,14 +819,28 @@ function isSuppressed(ruleId: string, line: number, directives: SuppressMap | Di
   return disabled
 }
 
+function getAliasedRuleId(ruleId: string): string | null {
+  const slash = ruleId.indexOf('/')
+  if (slash <= 0)
+    return null
+  const prefix = ruleId.slice(0, slash)
+  const name = ruleId.slice(slash + 1)
+  if (prefix === 'pickier') return `general/${name}`
+  if (prefix === 'general') return `pickier/${name}`
+  if (prefix === 'eslint') return `quality/${name}`
+  if (prefix === 'quality') return `eslint/${name}`
+  return null
+}
+
 function findMatchedRulePatterns(ruleId: string, ruleSet: Set<string>): string[] {
   if (ruleSet.size === 0)
     return []
   const matched: string[] = []
   const keb = camelToKebab(ruleId)
   const cam = kebabToCamel(ruleId)
+  const alt = getAliasedRuleId(ruleId)
   for (const pat of ruleSet) {
-    if (pat === '*' || pat === ruleId || pat === keb || pat === cam) {
+    if (pat === '*' || pat === ruleId || pat === keb || pat === cam || (alt !== null && pat === alt)) {
       matched.push(pat)
       continue
     }
@@ -828,6 +862,10 @@ function matchesRule(ruleId: string, ruleSet: Set<string>): boolean {
     return true
   // exact match
   if (ruleSet.has(ruleId))
+    return true
+  // plugin alias equivalence (pickier/ <-> general/, eslint/ <-> quality/)
+  const alt = getAliasedRuleId(ruleId)
+  if (alt !== null && ruleSet.has(alt))
     return true
   // core kebab/camel equivalence
   const keb = camelToKebab(ruleId)
@@ -853,14 +891,20 @@ function matchesRule(ruleId: string, ruleSet: Set<string>): boolean {
 
 function shouldSkipCommentOnlyPluginIssue(ruleId: string): boolean {
   // Most code-oriented plugin rules should ignore comment-only lines to avoid
-  // false positives from examples in comments. Comment rules are the exception:
-  // their whole job is to inspect comment text.
+  // false positives from examples in comments. Comment, spell-check, and
+  // trailing-whitespace rules are the exception: they inspect comments too.
   return ruleId !== 'spaced-comment'
     && !ruleId.endsWith('/spaced-comment')
+    && !ruleId.startsWith('spell/')
     && ruleId !== 'stx/html-comment-content-spacing'
     && ruleId !== 'html-comment-content-spacing'
     && ruleId !== 'stx/no-trailing-spaces'
+    && ruleId !== 'css/no-trailing-spaces'
+    && ruleId !== 'yaml/no-trailing-spaces'
+    && ruleId !== 'markdown/no-trailing-spaces'
+    && ruleId !== 'shell/no-trailing-whitespace'
     && ruleId !== 'json/no-comments'
+    && ruleId !== 'json/valid-json'
     && ruleId !== 'no-comments'
 }
 
@@ -912,16 +956,16 @@ async function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise
     to = setTimeout(() => reject(new Error(`Timeout after ${ms}ms at ${label}`)), ms)
   })
   try {
-    const res = await Promise.race([p, timeout])
-    clearTimeout(to)
-    return res as T
+    return await Promise.race([p, timeout]) as T
   }
   catch (e) {
     // Always surface timeouts to stderr so users see an error without enabling trace
-
     getLogger().error(`[pickier:error] ${label} failed:`, (e as any)?.message || e)
     trace('withTimeout error:', label, e)
     throw e
+  }
+  finally {
+    clearTimeout(to)
   }
 }
 
@@ -970,18 +1014,24 @@ function getPluginDefinitions(cfg: PickierConfig): PickierPlugin[] {
   // never pays the module-load cost of 100+ lint rules.
   // eslint-disable-next-line ts/no-require-imports
   const { getLazyPlugins } = require('./plugins/lazy') as typeof import('./plugins/lazy')
-  let pluginDefs: PickierPlugin[] = getLazyPlugins()
+  const builtIns: PickierPlugin[] = getLazyPlugins()
 
   if (cfg.plugins && cfg.plugins.length > 0) {
-    const coreNames = new Set(['pickier', 'style', 'regexp', 'ts'])
     const userPlugins = cfg.plugins.filter(p => typeof p !== 'string') as PickierPlugin[]
-    const hasCoreMatch = userPlugins.some(p => coreNames.has(p.name))
-    pluginDefs = hasCoreMatch ? pluginDefs : []
-    for (const p of userPlugins)
-      pluginDefs.push(p)
+    if (userPlugins.length === 0)
+      return builtIns
+    // Preserve built-in plugins while allowing user plugins with matching names
+    // to override them (placed ahead so their rules take precedence).
+    const overrideNames = new Set(userPlugins.map(p => p.name))
+    const merged: PickierPlugin[] = [...userPlugins]
+    for (const p of builtIns) {
+      if (!overrideNames.has(p.name))
+        merged.push(p)
+    }
+    return merged
   }
 
-  return pluginDefs
+  return builtIns
 }
 
 function getRulesConfig(cfg: PickierConfig, pluginDefs: PickierPlugin[]): RulesConfigMap {
@@ -1007,15 +1057,20 @@ function getRulesConfig(cfg: PickierConfig, pluginDefs: PickierPlugin[]): RulesC
       rulesConfig[target as keyof RulesConfigMap] = rulesConfig[alias as keyof RulesConfigMap]
   }
 
-  // Bare rule names (`'prefer-const': 'off'`) apply to every plugin that
-  // owns a rule by that name, from either map.
-  for (const source of [cfg.pluginRules, cfg.rules]) {
+  // Bare rule names (`'prefer-const': 'off'`) apply to plugins that own a rule
+  // by that name, without clobbering an explicit `plugin/rule` override in `cfg.rules`.
+  const explicitInRules = new Set(Object.keys(cfg.rules || {}).filter(k => k.includes('/')))
+  for (const [sourceIdx, source] of [cfg.pluginRules, cfg.rules].entries()) {
     for (const key of Object.keys(source || {})) {
       if (key.includes('/'))
         continue
       for (const p of pluginDefs) {
-        if (p.rules && Object.prototype.hasOwnProperty.call(p.rules, key))
-          (rulesConfig as any)[`${p.name}/${key}`] = (source as any)[key]
+        if (p.rules && Object.prototype.hasOwnProperty.call(p.rules, key)) {
+          const full = `${p.name}/${key}`
+          if (sourceIdx === 0 && explicitInRules.has(full))
+            continue
+          ;(rulesConfig as any)[full] = (source as any)[key]
+        }
       }
     }
   }
@@ -1032,8 +1087,8 @@ function getPluginPlan(cfg: PickierConfig): PluginPlan {
   const rulesConfig = getRulesConfig(cfg, pluginDefs)
   const checkRules: PlannedRule[] = []
   const fixRules: PlannedRule[] = []
-  const fixableRuleIds = new Set<string>(['no-debugger'])
-  const fixableBareRuleNames = new Set<string>(['no-debugger'])
+  const fixableRuleIds = new Set<string>(['no-debugger', 'indent', 'style/indent'])
+  const fixableBareRuleNames = new Set<string>(['no-debugger', 'indent'])
   const executedRules = new Set<string>()
 
   for (const plugin of pluginDefs) {
@@ -1046,9 +1101,9 @@ function getPluginPlan(cfg: PickierConfig): PluginPlan {
       // Compatibility aliases (eslint/, general/, quality/, pickier/, etc.) can
       // point multiple plugin prefixes at the same implementation. Deduplicate
       // bare rule names within the code-plugin group, while keeping file-type
-      // plugins (markdown, shell, stx, publint, lockfile) independent so e.g.
+      // plugins (markdown, shell, stx, publint, lockfile, spell) independent so e.g.
       // `stx/no-multi-spaces` is never shadowed by `style/no-multi-spaces`.
-      const isFileScopedPlugin = plugin.name === 'markdown' || plugin.name === 'shell' || plugin.name === 'stx' || plugin.name === 'css' || plugin.name === 'json' || plugin.name === 'yaml' || plugin.name === 'security' || plugin.name === 'publint' || plugin.name === 'lockfile'
+      const isFileScopedPlugin = plugin.name === 'markdown' || plugin.name === 'shell' || plugin.name === 'stx' || plugin.name === 'css' || plugin.name === 'json' || plugin.name === 'yaml' || plugin.name === 'security' || plugin.name === 'publint' || plugin.name === 'lockfile' || plugin.name === 'spell'
       const dedupKey = isFileScopedPlugin ? `${plugin.name}/${ruleName}` : ruleName
       if (executedRules.has(dedupKey))
         continue
@@ -1092,8 +1147,7 @@ export function plannedCheckRules(cfg: PickierConfig): Array<{ id: string, plugi
 }
 
 function isShellPath(filePath: string, content: string): boolean {
-  return /\.(?:sh|bash|zsh|ksh|dash)$/.test(filePath)
-    || /^#!\s*(?:\/usr\/bin\/env\s+)?(?:ba|z|k|da)?sh\b/.test(content)
+  return SHELL_EXTS.test(filePath) || SHELL_SHEBANG_RE.test(content)
 }
 
 function isLockfilePath(filePath: string): boolean {
@@ -1103,7 +1157,7 @@ function isLockfilePath(filePath: string): boolean {
 function shouldRunPlannedRule(rule: PlannedRule, filePath: string, content: string): boolean {
   switch (rule.pluginName) {
     case 'markdown':
-      return filePath.endsWith('.md')
+      return /\.(?:md|mdx|markdown)$/i.test(filePath)
     case 'shell':
       return isShellPath(filePath, content)
     case 'stx':
@@ -1406,7 +1460,14 @@ function applyPluginFixes(filePath: string, content: string, cfg: PickierConfig)
       if (!shouldRunPlannedRule(planned, filePath, out))
         continue
       const ctx: RuleContext = { ...baseCtx, options: planned.options }
-      const fixed = planned.rule.fix(out, ctx)
+      let fixed: string
+      try {
+        fixed = planned.rule.fix(out, ctx)
+      }
+      catch (err) {
+        trace('applyPluginFixes error:', planned.fullRuleId, err)
+        continue
+      }
       // Rules that edit string content (class lists, prose) mean to reach
       // inside templates; rules that rewrite JS syntax do not.
       let next = planned.rule.meta?.editsStringContent
@@ -1456,8 +1517,7 @@ function removeDebuggerLines(filePath: string, content: string, cfg: PickierConf
     return content
   // Same file gate as the scan's `skipCodeRules`.
   const ext = filePath.split('.').pop()?.toLowerCase() ?? ''
-  const isShellFile = ext === 'sh' || ext === 'bash' || ext === 'zsh' || ext === 'ksh' || ext === 'dash'
-    || /^#!\s*(?:\/usr\/bin\/env\s+)?(?:ba|z|k|da)?sh\b/.test(content)
+  const isShellFile = SHELL_EXTS.test(filePath) || SHELL_SHEBANG_RE.test(content)
   if (ext === 'md' || ext === 'yaml' || ext === 'yml' || ext === 'json' || ext === 'jsonc' || ext === 'css' || isShellFile)
     return content
   const dbgLine = /^\s*debugger\b/
@@ -1509,8 +1569,7 @@ function indentRuleSeverity(filePath: string, content: string, cfg: PickierConfi
     return undefined
   if (ext === 'yaml' || ext === 'yml')
     return undefined
-  if (ext === 'sh' || ext === 'bash' || ext === 'zsh' || ext === 'ksh' || ext === 'dash'
-    || /^#!\s*(?:\/usr\/bin\/env\s+)?(?:ba|z|k|da)?sh\b/.test(content))
+  if (SHELL_EXTS.test(filePath) || SHELL_SHEBANG_RE.test(content))
     return undefined
   return severity
 }
@@ -1652,6 +1711,7 @@ function scanTemplateLiteralLines(content: string): Set<number> {
   // Each open template pushes a frame; `${` inside one pushes an interpolation
   // frame, whose contents are code again and may open templates of their own.
   const stack: number[] = []
+  const interpBraces: number[] = []
   let inTemplate = false
   let state = S_CODE
   let line = 1
@@ -1741,6 +1801,7 @@ function scanTemplateLiteralLines(content: string): Set<number> {
       }
       if (c === 36 && content.charCodeAt(i + 1) === 123) {
         stack.push(F_INTERPOLATION)
+        interpBraces.push(0)
         inTemplate = false
         i++
         continue
@@ -1782,9 +1843,21 @@ function scanTemplateLiteralLines(content: string): Set<number> {
         continue
       }
     }
+    if (c === 123 && stack.length > 0 && stack[stack.length - 1] === F_INTERPOLATION) {
+      interpBraces[interpBraces.length - 1]++
+      lastSignificant = i
+      continue
+    }
     if (c === 125 && stack.length > 0 && stack[stack.length - 1] === F_INTERPOLATION) {
-      stack.pop()
-      inTemplate = stack.length > 0 && stack[stack.length - 1] === F_TEMPLATE
+      if (interpBraces[interpBraces.length - 1]! > 0) {
+        interpBraces[interpBraces.length - 1]--
+        lastSignificant = i
+      }
+      else {
+        interpBraces.pop()
+        stack.pop()
+        inTemplate = stack.length > 0 && stack[stack.length - 1] === F_TEMPLATE
+      }
       continue
     }
 
@@ -2064,7 +2137,6 @@ function getCommentLines(content: string, filePath?: string): Set<number> {
   for (let i = 0; i < content.length; i++) {
     const ch = content[i]
     const next = content[i + 1]
-    const prev = i > 0 ? content[i - 1] : ''
 
     // Handle newlines - finalize line state
     if (ch === '\n') {
@@ -2236,7 +2308,8 @@ else {
 
       case 'string-single':
         if (ch === '\\') {
-          i++
+          if (i + 1 < content.length && content[i + 1] !== '\n')
+            i++
           break
         }
         if (ch === '\'') state = 'code'
@@ -2244,7 +2317,8 @@ else {
 
       case 'string-double':
         if (ch === '\\') {
-          i++
+          if (i + 1 < content.length && content[i + 1] !== '\n')
+            i++
           break
         }
         if (ch === '"') state = 'code'
@@ -2252,7 +2326,8 @@ else {
 
       case 'string-template':
         if (ch === '\\') {
-          i++
+          if (i + 1 < content.length && content[i + 1] !== '\n')
+            i++
           break
         }
         if (ch === '$' && next === '{') {
@@ -2416,7 +2491,7 @@ export function scanContentOptimized(
   const needIndent = Boolean(indentSeverity)
   const needDebugger = !skipCodeRules && Boolean(wantDebugger) && content.includes('debugger')
   const needConsole = !skipCodeRules && Boolean(wantConsole) && content.includes('console.log')
-  const needCurly = Boolean(wantNoTemplateCurly) && content.includes('\x24{')
+  const needCurly = !skipCodeRules && Boolean(wantNoTemplateCurly) && content.includes('\x24{')
   const needCondAssign = !skipCodeRules && Boolean(wantNoCondAssign) && content.includes('=')
   if (!needQuotes && !needIndent && !needDebugger && !needConsole && !needCurly && !needCondAssign)
     return issues
@@ -2462,8 +2537,8 @@ export function scanContentOptimized(
       if (indices.length > 0) {
         if (!isSuppressed('quotes', lineNo, suppress)) {
           issues.push({ filePath, line: lineNo, column: (indices[0] || 0) + 1, ruleId: 'quotes', message: 'Inconsistent quote style', severity: quotesSeverity!, help: `Use ${preferredQuotes} quotes consistently throughout your code. You can change the preferred quote style in your config with format.quotes: '${preferredQuotes === 'single' ? 'double' : 'single'}'` })
+          quotesReported = true
         }
-        quotesReported = true
       }
     }
     // indentation check: pass leading whitespace and line content for context.
@@ -2727,7 +2802,7 @@ export async function lintFileForRun(file: string, cfg: PickierConfig, options: 
           process.stdout.write(diffText)
       }
       if (!options.dryRun && !options.diff) {
-        writeFileSync(file, fixed, 'utf8')
+        writeFileAtomic(file, fixed)
       }
       else {
         return [{
@@ -2837,7 +2912,7 @@ export async function lintFileForRun(file: string, cfg: PickierConfig, options: 
 
       // Write file only if not dry-run / diff
       if (!options.dryRun && !options.diff) {
-        writeFileSync(file, fixed, 'utf8')
+        writeFileAtomic(file, fixed)
       }
 
       if (options.dryRun && (options.verbose !== undefined ? options.verbose : cfg.verbose)) {
@@ -3015,7 +3090,7 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
         }
         const nativeFiles = nativeIndexes.map(i => list[i]!)
         const nonNativeFiles = nonNativeIndexes.map(i => list[i]!)
-        const collectNativeSyntax = (): LintIssue[][] => {
+        const collectNativeSyntaxAsync = async (): Promise<LintIssue[][]> => {
           if (!resolveRuleSeverity(cfg, 'syntax-error', ['syntaxError'], 'error'))
             return nativeFiles.map(() => [])
           return nativeFiles.map((f) => {
@@ -3029,14 +3104,15 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
         }
         const withSyntax = (syntax: LintIssue[], base: LintIssue[]): LintIssue[] =>
           syntax.length > 0 ? [...syntax, ...base] : base
+        const hybridNativeThreads = Math.max(1, Math.floor(availableParallelism() / 2))
         if (nativeFiles.length > 0 && native.hybrid) {
-          const [out, remaining, nonNativeOut] = await Promise.all([
-            lintNativeAsync(nativeFiles, native.request, native.binary, native.positions),
+          const [out, remaining, nonNativeOut, nativeSyntax] = await Promise.all([
+            lintNativeAsync(nativeFiles, native.request, native.binary, native.positions, hybridNativeThreads),
             lintOnTypeScript(nativeFiles, { ...options, _nativeRules: native.nativeRules }),
             nonNativeFiles.length > 0 ? lintOnTypeScript(nonNativeFiles) : Promise.resolve<LintIssue[][]>([]),
+            collectNativeSyntaxAsync(),
           ])
           if (out) {
-            const nativeSyntax = collectNativeSyntax()
             nativeIndexes.forEach((fileIndex, k) => {
               if (out[k])
                 results[fileIndex] = withSyntax(nativeSyntax[k]!, mergeIssues(out[k]!, remaining[k]!))
@@ -3048,13 +3124,13 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
           trace('native', { files: nativeFiles.length, linted: out ? out.filter(Boolean).length : 0, hybrid: true })
         }
         else if (nativeFiles.length > 0 && nonNativeFiles.length > 0) {
-          // Overlap Zig native linting on TS/JS files with TS linting on non-TS files (.stx, .md, .json, .yaml, .css)
-          const [out, nonNativeOut] = await Promise.all([
-            lintNativeAsync(nativeFiles, native.request, native.binary),
+          // Overlap Zig native linting on TS/JS files with TS linting on non-TS files and syntax checks
+          const [out, nonNativeOut, nativeSyntax] = await Promise.all([
+            lintNativeAsync(nativeFiles, native.request, native.binary, undefined, hybridNativeThreads),
             lintOnTypeScript(nonNativeFiles),
+            collectNativeSyntaxAsync(),
           ])
           if (out) {
-            const nativeSyntax = collectNativeSyntax()
             nativeIndexes.forEach((fileIndex, k) => {
               if (out[k])
                 results[fileIndex] = withSyntax(nativeSyntax[k]!, out[k]!)
@@ -3066,9 +3142,11 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
           trace('native', { files: nativeFiles.length, linted: out ? out.filter(Boolean).length : 0, overlapped: nonNativeFiles.length })
         }
         else if (nativeFiles.length > 0) {
-          const out = lintNative(nativeFiles, native.request, native.binary)
+          const [out, nativeSyntax] = await Promise.all([
+            lintNativeAsync(nativeFiles, native.request, native.binary),
+            collectNativeSyntaxAsync(),
+          ])
           if (out) {
-            const nativeSyntax = collectNativeSyntax()
             nativeIndexes.forEach((fileIndex, k) => {
               if (out[k])
                 results[fileIndex] = withSyntax(nativeSyntax[k]!, out[k]!)
@@ -3087,20 +3165,21 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
 
     let issueArrays: LintIssue[][]
     if (cacheApplies(cfg, options)) {
-      // Fast-path unchanged files via stat (mtimeMs + size) without reading file contents.
-      // When stat differs (e.g. fresh CI checkout), fall back to reading + content hash.
+      // Fast-path unchanged files via stat (mtimeMs + size + ctimeMs + ino) without reading file contents.
+      // When stat differs (e.g. fresh CI checkout), fall back to reading + content hash, storing only
+      // the compact hash (never retaining full file contents in RAM across all misses).
       const cache = openLintCache(cfg, options)
       issueArrays = new Array<LintIssue[]>(files.length)
       const misses: number[] = []
-      const missContents: Array<string | null> = []
-      const missStats: Array<{ mtimeMs: number, size: number } | undefined> = []
+      const missHashes: Array<string | null> = []
+      const missStats: Array<{ mtimeMs: number, size: number, ctimeMs?: number, ino?: number } | undefined> = []
       for (let i = 0; i < files.length; i++) {
         const f = files[i]!
-        let statStamp: { mtimeMs: number, size: number } | undefined
+        let statStamp: { mtimeMs: number, size: number, ctimeMs?: number, ino?: number } | undefined
         try {
           const st = statSync(f)
-          statStamp = { mtimeMs: st.mtimeMs, size: st.size }
-          const statHit = cache.getByStat(f, st.mtimeMs, st.size)
+          statStamp = { mtimeMs: st.mtimeMs, size: st.size, ctimeMs: st.ctimeMs, ino: st.ino }
+          const statHit = cache.getByStat(f, st.mtimeMs, st.size, st.ctimeMs, st.ino)
           if (statHit !== undefined) {
             issueArrays[i] = statHit
             continue
@@ -3122,15 +3201,15 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
         }
         else {
           misses.push(i)
-          missContents.push(content)
+          missHashes.push(content === null ? null : hashContent(content))
           missStats.push(statStamp)
         }
       }
       const linted = misses.length > 0 ? await lintAll(misses.map(i => files[i]!)) : []
       misses.forEach((fileIndex, k) => {
         issueArrays[fileIndex] = linted[k]!
-        if (missContents[k] !== null)
-          cache.set(files[fileIndex]!, missContents[k]!, linted[k]!, missStats[k])
+        if (missHashes[k] !== null)
+          cache.setWithHash(files[fileIndex]!, missHashes[k]!, linted[k]!, missStats[k])
       })
       cache.save()
       trace('cache', { hits: files.length - misses.length, misses: misses.length })
@@ -3188,7 +3267,7 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
       const outPath = isAbsolute(options.outputFile) ? options.outputFile : resolve(process.cwd(), options.outputFile)
       mkdirSync(dirname(outPath), { recursive: true })
       const plain = isMachineReporter ? reportText : stripAnsi(reportText)
-      writeFileSync(outPath, plain.length > 0 ? `${plain}\n` : '', 'utf8')
+      writeFileAtomic(outPath, plain.length > 0 ? `${plain}\n` : '')
     }
     else if (reportText.length > 0) {
       // eslint-disable-next-line no-console

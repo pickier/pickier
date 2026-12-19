@@ -275,7 +275,7 @@ async function main() {
   }
 
   // --init: scaffold a starter pickier.config.ts in the current working directory
-  if (initConfig) {
+  if (initConfig && useFastPath) {
     const { existsSync, readFileSync, writeFileSync } = await import('node:fs')
     const { resolve } = await import('node:path')
     const targetPath = resolve(process.cwd(), 'pickier.config.ts')
@@ -323,7 +323,7 @@ export default config
   }
 
   // --print-config: print the resolved configuration as JSON and exit
-  if (printConfig) {
+  if (printConfig && useFastPath) {
     const { applyRuleOverrides, loadConfigFromPath } = await import('../src/utils.ts')
     const cfg = applyRuleOverrides(await loadConfigFromPath(config), ruleOverrides)
     const serialized = JSON.stringify(cfg, (_k, v) => (typeof v === 'function' ? '[Function]' : v), 2)
@@ -331,7 +331,7 @@ export default config
   }
 
   // --list-rules: list all built-in and plugin rules with effective severities and fixability
-  if (listRules) {
+  if (listRules && useFastPath) {
     const { applyRuleOverrides, getRuleSetting, loadConfigFromPath, resolveRuleSeverity } = await import('../src/utils.ts')
     const { getAllPlugins } = await import('../src/plugins/index.ts')
     const cfg = applyRuleOverrides(await loadConfigFromPath(config), ruleOverrides)
@@ -349,6 +349,7 @@ export default config
       s === 'error' ? 'error' : s === 'warning' ? 'warn' : 'off'
 
     const builtinList: ListedRule[] = [
+      { id: 'syntax-error', plugin: 'builtin', severity: toSev(resolveRuleSeverity(cfg, 'syntax-error', ['syntaxError'], 'error')), fixable: false, docs: 'Report JS/TS syntax errors' },
       { id: 'quotes', plugin: 'builtin', severity: toSev(resolveRuleSeverity(cfg, 'quotes', ['style/quotes'], 'warn')), fixable: true, docs: 'Enforce configured quote style (single/double)' },
       { id: 'indent', plugin: 'builtin', severity: toSev(resolveRuleSeverity(cfg, 'indent', ['style/indent'], 'warn')), fixable: true, docs: 'Enforce configured indentation' },
       { id: 'no-debugger', plugin: 'builtin', severity: toSev(resolveRuleSeverity(cfg, 'no-debugger', ['noDebugger'])), fixable: true, docs: 'Disallow debugger statements' },
@@ -367,9 +368,7 @@ export default config
         if (seenIds.has(fullId))
           continue
         seenIds.add(fullId)
-        const setting = Object.prototype.hasOwnProperty.call(rulesMap, fullId)
-          ? getRuleSetting(rulesMap, fullId)
-          : getRuleSetting(rulesMap, ruleName)
+        const setting = getRuleSetting(rulesMap, fullId)
         allListed.push({
           id: fullId,
           plugin: plugin.name,
@@ -417,15 +416,28 @@ export default config
   }
 
   // --stdin support: read source from stdin, lint/fix/format it, write output to stdout
-  if (stdin) {
-    const input = await new Response(Bun.stdin.stream()).text()
+  if (stdin && useFastPath) {
+    const readStdinText = async (): Promise<string> => {
+      const bunStdin = (globalThis as any).Bun?.stdin
+      if (bunStdin && typeof bunStdin.stream === 'function')
+        return new Response(bunStdin.stream()).text()
+      const chunks: Buffer[] = []
+      for await (const chunk of process.stdin)
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
+      return Buffer.concat(chunks).toString('utf8')
+    }
+    const input = await readStdinText()
     const fileName = stdinFilename || 'stdin.ts'
-    const { applyRuleOverrides, loadConfigFromPath } = await import('../src/utils.ts')
+    const { applyRuleOverrides, ENV, loadConfigFromPath } = await import('../src/utils.ts')
     const cfg = applyRuleOverrides(await loadConfigFromPath(config), ruleOverrides)
 
     if (mode === 'format' || format) {
       const { formatCode } = await import('../src/format.ts')
       const formatted = formatCode(input, cfg, fileName)
+      if (diff) {
+        const { formatUnifiedDiff } = await import('../src/diff.ts')
+        return writeStdoutAndExit(formatUnifiedDiff(fileName, input, formatted), formatted === input ? 0 : 1)
+      }
       if (check) {
         process.exit(formatted === input ? 0 : 1)
       }
@@ -434,7 +446,12 @@ export default config
 
     if (write || fix) {
       const { fixText } = await import('../src/linter.ts')
-      return writeStdoutAndExit(fixText(input, cfg, fileName), 0)
+      const fixed = fixText(input, cfg, fileName)
+      if (diff) {
+        const { formatUnifiedDiff } = await import('../src/diff.ts')
+        return writeStdoutAndExit(formatUnifiedDiff(fileName, input, fixed), fixed === input ? 0 : 1)
+      }
+      return writeStdoutAndExit(fixed, 0)
     }
 
     const { lintText } = await import('../src/linter.ts')
@@ -470,7 +487,7 @@ export default config
       output = `${formatStylish(issues)}\n`
     }
     const effectiveMaxWarnings = maxWarnings ?? cfg.lint.maxWarnings
-    const exitCode = (errors > 0 || (effectiveMaxWarnings >= 0 && warnings > effectiveMaxWarnings)) ? 1 : 0
+    const exitCode = (errors > 0 || (ENV.FAIL_ON_WARNINGS && warnings > 0) || (effectiveMaxWarnings >= 0 && warnings > effectiveMaxWarnings)) ? 1 : 0
     if (outputFile) {
       const { mkdirSync, writeFileSync } = await import('node:fs')
       const { dirname, isAbsolute, resolve } = await import('node:path')
@@ -490,13 +507,24 @@ export default config
     const { resolveGitTargetFiles } = await import('../src/git.ts')
     const gitFiles = resolveGitTargetFiles({ staged, changed, since })
     if (gitFiles.length === 0 && globs.length === 0) {
+      let emptyOut = ''
       if (reporter === 'json') {
-        return writeStdoutAndExit(`${JSON.stringify({ errors: 0, warnings: 0, issues: [] }, null, 2)}\n`, 0)
+        emptyOut = `${JSON.stringify({ errors: 0, warnings: 0, issues: [] }, null, 2)}\n`
       }
       else if (reporter === 'sarif') {
         const { formatSarif } = await import('../src/formatter.ts')
-        return writeStdoutAndExit(`${formatSarif([])}\n`, 0)
+        emptyOut = `${formatSarif([])}\n`
       }
+      if (outputFile) {
+        const { mkdirSync, writeFileSync } = await import('node:fs')
+        const { dirname, isAbsolute, resolve } = await import('node:path')
+        const outPath = isAbsolute(outputFile) ? outputFile : resolve(process.cwd(), outputFile)
+        mkdirSync(dirname(outPath), { recursive: true })
+        writeFileSync(outPath, emptyOut, 'utf8')
+        process.exit(0)
+      }
+      if (emptyOut)
+        return writeStdoutAndExit(emptyOut, 0)
       process.exit(0)
     }
     globs.push(...gitFiles)
@@ -588,6 +616,8 @@ export default config
     .option('--fix-dry-run', 'Simulate auto-fixes without writing files')
     .option('--format', 'Format files instead of linting')
     .option('--dry-run', 'Simulate fixes without writing')
+    .option('--diff', 'Print unified diff of changes without writing')
+    .option('--timing', 'Print per-rule timing summary')
     .option('--diff', 'Print unified diffs for fixes/formatting without writing files')
     .option('--check', 'Check formatting without writing (CI-friendly)')
     .option('--max-warnings <n>', 'Max warnings before non-zero exit', { default: -1 })
@@ -645,6 +675,8 @@ export default config
     .option('--fix', 'Auto-fix problems')
     .option('--fix-dry-run', 'Simulate auto-fixes without writing files')
     .option('--dry-run', 'Simulate fixes without writing')
+    .option('--diff', 'Print unified diff of changes without writing')
+    .option('--timing', 'Print per-rule timing summary')
     .option('--max-warnings <n>', 'Max warnings before non-zero exit', { default: -1 })
     .option('--quiet', 'Report errors only (suppress warnings)')
     .option('--staged', 'Lint git staged files only')
@@ -680,6 +712,10 @@ export default config
     .option('--write', 'Write changes to files')
     .option('--dry-run', 'Report formatting without writing')
     .option('--check', 'Check without writing (CI-friendly)')
+    .option('--diff', 'Print unified diff of changes without writing')
+    .option('--timing', 'Print per-rule timing summary')
+    .option('--stdin', 'Read input from stdin')
+    .option('--stdin-filename <path>', 'Virtual filename when reading from stdin')
     .option('--config <path>', 'Path to pickier config')
     .option('--ignore-path <file>', 'Ignore file')
     .option('--no-ignore', 'Bypass default and configured ignore patterns')
@@ -701,6 +737,10 @@ export default config
     .option('--fix', 'Auto-fix problems (lint mode)')
     .option('--fix-dry-run', 'Simulate auto-fixes without writing files (lint mode)')
     .option('--dry-run', 'Simulate fixes or formatting without writing')
+    .option('--diff', 'Print unified diff of changes without writing')
+    .option('--timing', 'Print per-rule timing summary')
+    .option('--stdin', 'Read input from stdin')
+    .option('--stdin-filename <path>', 'Virtual filename when reading from stdin')
     .option('--max-warnings <n>', 'Max warnings before non-zero exit (lint mode)', { default: -1 })
     .option('--quiet', 'Report errors only (suppress warnings)')
     .option('--staged', 'Lint or format git staged files only')

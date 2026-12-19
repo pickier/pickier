@@ -88,19 +88,29 @@ describe('--fix honours disable directives (#1394)', () => {
     expect(out[4]).toContain('class="exercise-art-mat kit"')
   })
 
-  // `parseDisableDirectives` reads a block disable on line 1 as covering the
-  // whole file, enable or no enable, and the reporter suppresses accordingly.
-  // The point of this fix is that the two agree, so the fixer follows it.
+  // A block disable on line 1 covers the whole file unless a later enable
+  // directive re-enables the rule, and reporter + fixer must agree in both cases.
   it('treats a block disable on line 1 the way the reporter does', async () => {
-    const src = [
+    const wholeFile = [
+      '/* eslint-disable pickier/sort-tailwind-classes */',
+      'export const a = cls(\'class="kit exercise-art-mat"\')',
+      'export const b = cls(\'class="kit exercise-art-mat"\')',
+      '',
+    ].join('\n')
+    expect(await reportsRule(wholeFile, tailwind, 'a.ts', 'sort-tailwind-classes')).toBe(false)
+    expect(fixText(wholeFile, tailwind, 'a.ts')).toBe(wholeFile)
+
+    const reEnabled = [
       '/* eslint-disable pickier/sort-tailwind-classes */',
       'export const a = cls(\'class="kit exercise-art-mat"\')',
       '/* eslint-enable pickier/sort-tailwind-classes */',
       'export const b = cls(\'class="kit exercise-art-mat"\')',
       '',
     ].join('\n')
-    expect(await reportsRule(src, tailwind, 'a.ts', 'sort-tailwind-classes')).toBe(false)
-    expect(fixText(src, tailwind, 'a.ts')).toBe(src)
+    expect(await reportsRule(reEnabled, tailwind, 'a.ts', 'sort-tailwind-classes')).toBe(true)
+    const fixedLines = fixText(reEnabled, tailwind, 'a.ts').split('\n')
+    expect(fixedLines[1]).toContain('class="kit exercise-art-mat"')
+    expect(fixedLines[3]).toContain('class="exercise-art-mat kit"')
   })
 
   it('leaves the rest of the file fixable', () => {

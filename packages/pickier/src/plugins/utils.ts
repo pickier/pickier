@@ -86,20 +86,20 @@ export function stxOrHtmlOnly(rule: RuleModule): RuleModule {
   }
 }
 
-const SHELL_EXTS = /\.(?:sh|bash|zsh|ksh|dash)$/
-const SHELL_SHEBANG = /^#!\s*(?:\/usr\/bin\/env\s+)?(?:ba|z|k|da)?sh\b/
+export const SHELL_EXTS: RegExp = /\.(?:sh|bash|zsh|ksh|dash)$/i
+export const SHELL_SHEBANG_RE: RegExp = /^#!\s*(?:\/usr\/bin\/env\s+(?:-S\s+)?|\/(?:usr\/(?:local\/)?)?bin\/)(?:ba|z|k|da)?sh\b/
 
 export function shellOnly(rule: RuleModule): RuleModule {
   return {
     meta: rule.meta,
     check: (content: string, context: RuleContext): LintIssue[] => {
-      if (!SHELL_EXTS.test(context.filePath) && !SHELL_SHEBANG.test(content))
+      if (!SHELL_EXTS.test(context.filePath) && !SHELL_SHEBANG_RE.test(content))
         return []
       return rule.check(content, context)
     },
     fix: rule.fix
       ? (content: string, context: RuleContext): string => {
-          if (!SHELL_EXTS.test(context.filePath) && !SHELL_SHEBANG.test(content))
+          if (!SHELL_EXTS.test(context.filePath) && !SHELL_SHEBANG_RE.test(content))
             return content
           return rule.fix!(content, context)
         }

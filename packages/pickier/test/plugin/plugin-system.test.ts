@@ -48,7 +48,7 @@ describe('plugin system', () => {
   it('runs plugin rules and reports issues', async () => {
     const dir = tmp()
     const file = 'a.ts'
-    writeFileSync(join(dir, file), '// TODO: fix me\nconst x = 1\n', 'utf8')
+    writeFileSync(join(dir, file), '// TODO: fix me\nexport const x = 1\n', 'utf8')
 
     const cfg: PickierConfig = {
       verbose: false,
