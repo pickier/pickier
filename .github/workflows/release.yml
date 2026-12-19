@@ -47,6 +47,16 @@ jobs:
         with:
           version: '0.11.199'
 
+      - name: Verify release tag matches package version
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          PKG_VER=$(bun -e "const pkg = await Bun.file('packages/pickier/package.json').json(); console.log(pkg.version)")
+          if [ "${RELEASE_TAG#v}" != "$PKG_VER" ]; then
+            echo "Release tag $RELEASE_TAG does not match packages/pickier/package.json version $PKG_VER" >&2
+            exit 1
+          fi
+
       # npm can accept an upload before public readback becomes available. A
       # recovery then skips the existing version, including its lifecycle hooks.
       # Build on every attempt so the GitHub release always receives its assets.
@@ -74,6 +84,19 @@ jobs:
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
 
+      - name: Generate release checksums
+        working-directory: packages/pickier/bin
+        run: |
+          sha256sum \
+            pickier-linux-x64.zip \
+            pickier-linux-arm64.zip \
+            pickier-linux-x64-musl.zip \
+            pickier-linux-arm64-musl.zip \
+            pickier-windows-x64.zip \
+            pickier-windows-arm64.zip \
+            pickier-darwin-x64.zip \
+            pickier-darwin-arm64.zip > SHA256SUMS.txt
+
       - name: Create GitHub Release
         uses: stacksjs/action-releaser@cc6cd61791cf7556459ca35ad536800561277e3e # v1.2.11
         with:
@@ -87,5 +110,6 @@ jobs:
             packages/pickier/bin/pickier-windows-arm64.zip
             packages/pickier/bin/pickier-darwin-x64.zip
             packages/pickier/bin/pickier-darwin-arm64.zip
+            packages/pickier/bin/SHA256SUMS.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
