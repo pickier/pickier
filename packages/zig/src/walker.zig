@@ -62,7 +62,8 @@ pub fn isCommonIgnoredDir(name: []const u8) bool {
 ///   - `**/*.ext` matches any file with that extension
 ///   - `name/**` matches paths starting with name/
 pub fn shouldIgnorePath(path: []const u8, patterns: []const []const u8) bool {
-    const normalized = path; // already forward-slash on unix
+    var norm_buf: [4096]u8 = undefined;
+    const normalized = normalizePathBuf(path, &norm_buf);
 
     for (patterns) |pattern| {
         if (matchGlobPattern(normalized, pattern)) return true;
@@ -70,21 +71,28 @@ pub fn shouldIgnorePath(path: []const u8, patterns: []const []const u8) bool {
     return false;
 }
 
+fn normalizePathBuf(path: []const u8, buf: []u8) []const u8 {
+    if (std.mem.indexOfScalar(u8, path, '\\') == null) return path;
+    const n = @min(path.len, buf.len);
+    for (0..n) |i| {
+        buf[i] = if (path[i] == '\\') '/' else path[i];
+    }
+    return buf[0..n];
+}
+
 fn matchGlobPattern(path: []const u8, pattern: []const u8) bool {
     // Handle common patterns directly for performance
 
-    // Pattern: **/name/** — match if path contains /name/
-    if (std.mem.startsWith(u8, pattern, "**/") and std.mem.endsWith(u8, pattern, "/**")) {
+    // Pattern: **/name/** — match if path equals name, starts with name/, ends with /name, or contains /name/
+    if (pattern.len >= 6 and std.mem.startsWith(u8, pattern, "**/") and std.mem.endsWith(u8, pattern, "/**")) {
         const name = pattern[3 .. pattern.len - 3];
-        // Check if path contains /name/ or starts with name/
-        if (std.mem.indexOf(u8, path, "/") != null) {
-            var search_buf: [256]u8 = undefined;
-            const search = std.fmt.bufPrint(&search_buf, "/{s}/", .{name}) catch return false;
-            if (std.mem.indexOf(u8, path, search) != null) return true;
-            // Also check if path starts with name/
-            const prefix = std.fmt.bufPrint(&search_buf, "{s}/", .{name}) catch return false;
-            if (std.mem.startsWith(u8, path, prefix)) return true;
-        }
+        if (name.len == 0) return false;
+        if (std.mem.eql(u8, path, name)) return true;
+        if (std.mem.startsWith(u8, path, name) and path.len > name.len and path[name.len] == '/') return true;
+        if (std.mem.endsWith(u8, path, name) and path.len > name.len and path[path.len - name.len - 1] == '/') return true;
+        var search_buf: [256]u8 = undefined;
+        const search = std.fmt.bufPrint(&search_buf, "/{s}/", .{name}) catch return false;
+        if (std.mem.indexOf(u8, path, search) != null) return true;
         return false;
     }
 
@@ -101,10 +109,12 @@ fn matchGlobPattern(path: []const u8, pattern: []const u8) bool {
         return std.mem.eql(u8, basename, suffix);
     }
 
-    // Pattern: name/** — match paths starting with name/
+    // Pattern: name/** — match path == name or paths starting with name/
     if (std.mem.endsWith(u8, pattern, "/**")) {
         const prefix = pattern[0 .. pattern.len - 3];
-        return std.mem.startsWith(u8, path, prefix);
+        if (prefix.len == 0) return false;
+        return std.mem.eql(u8, path, prefix) or
+            (std.mem.startsWith(u8, path, prefix) and path.len > prefix.len and path[prefix.len] == '/');
     }
 
     // Exact match
@@ -152,7 +162,16 @@ test "shouldIgnorePath - exact filename" {
 
 test "matchGlobPattern - prefix pattern" {
     try std.testing.expect(matchGlobPattern("docs/readme.md", "docs/**"));
+    try std.testing.expect(matchGlobPattern("docs", "docs/**"));
+    try std.testing.expect(!matchGlobPattern("docs-v2/readme.md", "docs/**"));
     try std.testing.expect(!matchGlobPattern("src/readme.md", "docs/**"));
+}
+
+test "matchGlobPattern - short double-star and top-level dirs and windows paths" {
+    try std.testing.expect(!matchGlobPattern("src/a.ts", "**/**"));
+    try std.testing.expect(matchGlobPattern("generated", "**/generated/**"));
+    try std.testing.expect(matchGlobPattern("a/generated", "**/generated/**"));
+    try std.testing.expect(shouldIgnorePath("foo\\node_modules\\bar.ts", &[_][]const u8{"**/node_modules/**"}));
 }
 
 test "isValidFile" {

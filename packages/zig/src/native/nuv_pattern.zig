@@ -13,6 +13,9 @@ const std = @import("std");
 pub const Error = error{ UnsupportedPattern, OutOfMemory };
 
 const inf = std.math.maxInt(u32);
+const max_quantifier_bound: u32 = 1024;
+const max_match_steps: u32 = 50_000;
+const max_match_depth: u16 = 256;
 
 const Range = struct { lo: u21, hi: u21 };
 
@@ -47,11 +50,12 @@ pub const Pattern = struct {
 
     /// `re.test(subject)`
     pub fn matches(self: Pattern, subject: []const u16) bool {
-        const m: Matcher = .{ .s = subject };
+        var m: Matcher = .{ .s = subject };
         var start: usize = 0;
         while (start <= subject.len) : (start += 1) {
             for (self.alts) |alt| {
                 if (m.seqAt(alt, 0, start, null)) return true;
+                if (m.budget_exceeded) return false;
             }
         }
         return false;
@@ -116,6 +120,7 @@ const Parser = struct {
                 }
                 if (q == '*' or q == '+' or q == '?' or q == '{') {
                     if (item.node == .start or item.node == .end or item.node == .word_boundary) return error.UnsupportedPattern;
+                    if (item.node == .group and groupIsZeroWidth(item.node.group)) return error.UnsupportedPattern;
                     if (self.peek() == '?') {
                         item.greedy = false;
                         self.i += 1;
@@ -127,6 +132,31 @@ const Parser = struct {
         return items.items;
     }
 
+    fn groupIsZeroWidth(alts: []const []const Item) bool {
+        for (alts) |alt| {
+            var all_zero = true;
+            for (alt) |it| {
+                switch (it.node) {
+                    .start, .end, .word_boundary => {},
+                    .group => |inner| {
+                        if (!groupIsZeroWidth(inner)) {
+                            all_zero = false;
+                            break;
+                        }
+                    },
+                    else => {
+                        if (it.min > 0) {
+                            all_zero = false;
+                            break;
+                        }
+                    },
+                }
+            }
+            if (all_zero) return true;
+        }
+        return false;
+    }
+
     fn number(self: *Parser) Error!u32 {
         const start = self.i;
         while (self.peek()) |c| {
@@ -134,7 +164,9 @@ const Parser = struct {
             self.i += 1;
         }
         if (self.i == start) return error.UnsupportedPattern;
-        return std.fmt.parseInt(u32, self.src[start..self.i], 10) catch error.UnsupportedPattern;
+        const v = std.fmt.parseInt(u32, self.src[start..self.i], 10) catch return error.UnsupportedPattern;
+        if (v > max_quantifier_bound) return error.UnsupportedPattern;
+        return v;
     }
 
     fn parseAtom(self: *Parser) Error!Node {
@@ -309,14 +341,35 @@ const Frame = struct {
 
 const Matcher = struct {
     s: []const u16,
+    steps: u32 = 0,
+    depth: u16 = 0,
+    budget_exceeded: bool = false,
 
-    fn isWordAt(self: Matcher, i: isize) bool {
+    fn decodeAt(s: []const u16, pos: usize) struct { cp: u21, width: usize } {
+        const c = s[pos];
+        if (c >= 0xD800 and c <= 0xDBFF and pos + 1 < s.len) {
+            const lo = s[pos + 1];
+            if (lo >= 0xDC00 and lo <= 0xDFFF) {
+                const cp: u21 = 0x10000 + ((@as(u21, c - 0xD800) << 10) | @as(u21, lo - 0xDC00));
+                return .{ .cp = cp, .width = 2 };
+            }
+        }
+        return .{ .cp = c, .width = 1 };
+    }
+
+    fn isWordAt(self: *const Matcher, i: isize) bool {
         if (i < 0 or i >= @as(isize, @intCast(self.s.len))) return false;
         const c = self.s[@intCast(i)];
         return (c >= 'a' and c <= 'z') or (c >= 'A' and c <= 'Z') or (c >= '0' and c <= '9') or c == '_';
     }
 
-    fn run(self: Matcher, f: ?*const Frame, pos: usize) bool {
+    fn run(self: *Matcher, f: ?*const Frame, pos: usize) bool {
+        if (self.budget_exceeded) return false;
+        self.steps += 1;
+        if (self.steps > max_match_steps or self.depth >= max_match_depth) {
+            self.budget_exceeded = true;
+            return false;
+        }
         const fr = f orelse return true;
         if (!fr.repeat) return self.seqAt(fr.seq, fr.idx, pos, fr.next);
         // One more iteration of fr.seq[fr.idx] just finished; an optional one
@@ -325,12 +378,21 @@ const Matcher = struct {
         return self.rep(fr.seq, fr.idx, pos, fr.count, fr.next);
     }
 
-    fn seqAt(self: Matcher, seq: []const Item, idx: usize, pos: usize, next: ?*const Frame) bool {
+    fn seqAt(self: *Matcher, seq: []const Item, idx: usize, pos: usize, next: ?*const Frame) bool {
         if (idx == seq.len) return self.run(next, pos);
         return self.rep(seq, idx, pos, 0, next);
     }
 
-    fn rep(self: Matcher, seq: []const Item, idx: usize, pos: usize, count: u32, next: ?*const Frame) bool {
+    fn rep(self: *Matcher, seq: []const Item, idx: usize, pos: usize, count: u32, next: ?*const Frame) bool {
+        if (self.budget_exceeded) return false;
+        self.steps += 1;
+        if (self.steps > max_match_steps or self.depth >= max_match_depth) {
+            self.budget_exceeded = true;
+            return false;
+        }
+        self.depth += 1;
+        defer self.depth -= 1;
+
         const item = seq[idx];
         const again: Frame = .{ .repeat = true, .seq = seq, .idx = idx, .count = count + 1, .start = pos, .next = next };
         const after: Frame = .{ .repeat = false, .seq = seq, .idx = idx + 1, .next = next };
@@ -340,20 +402,25 @@ const Matcher = struct {
         return self.run(&after, pos) or self.one(item.node, pos, &again);
     }
 
-    fn one(self: Matcher, node: Node, pos: usize, k: *const Frame) bool {
+    fn one(self: *Matcher, node: Node, pos: usize, k: *const Frame) bool {
         const s = self.s;
         switch (node) {
-            .char => |c| return pos < s.len and s[pos] == c and self.run(k, pos + 1),
+            .char => |c| {
+                if (pos >= s.len) return false;
+                const d = decodeAt(s, pos);
+                return d.cp == c and self.run(k, pos + d.width);
+            },
             .any => {
                 if (pos >= s.len) return false;
-                const c = s[pos];
-                if (c == '\n' or c == '\r' or c == 0x2028 or c == 0x2029) return false;
-                return self.run(k, pos + 1);
+                const d = decodeAt(s, pos);
+                if (d.cp == '\n' or d.cp == '\r' or d.cp == 0x2028 or d.cp == 0x2029) return false;
+                return self.run(k, pos + d.width);
             },
             .class => |cls| {
                 if (pos >= s.len) return false;
-                if (classHas(cls.items, s[pos]) == cls.negated) return false;
-                return self.run(k, pos + 1);
+                const d = decodeAt(s, pos);
+                if (classHas(cls.items, d.cp) == cls.negated) return false;
+                return self.run(k, pos + d.width);
             },
             .start => return pos == 0 and self.run(k, pos),
             .end => return pos == s.len and self.run(k, pos),
@@ -365,13 +432,14 @@ const Matcher = struct {
             .group => |alts| {
                 for (alts) |alt| {
                     if (self.seqAt(alt, 0, pos, k)) return true;
+                    if (self.budget_exceeded) return false;
                 }
                 return false;
             },
         }
     }
 
-    fn classHas(items: []const ClassItem, c: u16) bool {
+    fn classHas(items: []const ClassItem, c: u21) bool {
         for (items) |item| {
             const hit = switch (item) {
                 .range => |r| c >= r.lo and c <= r.hi,
@@ -384,7 +452,7 @@ const Matcher = struct {
         return false;
     }
 
-    fn isSpace(c: u16) bool {
+    fn isSpace(c: u21) bool {
         return switch (c) {
             0x09...0x0D, 0x20, 0xA0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF => true,
             else => false,
@@ -413,4 +481,10 @@ test "ignore patterns" {
     try std.testing.expectError(error.UnsupportedPattern, Pattern.compile(a, "\\-"));
     try std.testing.expectError(error.UnsupportedPattern, Pattern.compile(a, "(?=x)"));
     try std.testing.expectError(error.UnsupportedPattern, Pattern.compile(a, "\\1"));
+    try std.testing.expectError(error.UnsupportedPattern, Pattern.compile(a, "(?:^){10000000}"));
+    try std.testing.expectError(error.UnsupportedPattern, Pattern.compile(a, "a{5000}"));
+    // Astral Unicode surrogate pair matching
+    const astral = try Pattern.compile(a, "^😀$");
+    try std.testing.expect(astral.matches(u("😀")));
+    try std.testing.expect(!astral.matches(u("x")));
 }

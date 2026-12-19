@@ -23,6 +23,7 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
         while (std.mem.indexOfPos(u8, line, from, "var")) |pos| {
             from = pos + 3;
             if (pos > 0 and text.isWordByte(line[pos - 1])) continue;
+            if (pos + 3 >= line.len) continue;
             const ws = text.whitespaceLenAt(line, pos + 3);
             if (ws == 0) continue;
 
@@ -56,4 +57,14 @@ test "no-var flags code var declarations and ignores comments and strings" {
     try std.testing.expectEqual(@as(usize, 1), issues.items.len);
     try std.testing.expectEqual(@as(u32, 3), issues.items[0].line);
     try std.testing.expectEqual(@as(u32, 1), issues.items[0].column);
+}
+
+test "no-var handles trailing var at EOL without OOB" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const settings: types.Settings = .{};
+    const ctx: types.RuleContext = .{ .file_path = "a.ts", .content = "obj.var\n", .options = null, .settings = &settings, .allocator = arena.allocator() };
+    var issues: std.ArrayList(types.Issue) = .empty;
+    try check(&ctx, &issues);
+    try std.testing.expectEqual(@as(usize, 0), issues.items.len);
 }

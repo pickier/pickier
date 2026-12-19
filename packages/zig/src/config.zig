@@ -330,7 +330,9 @@ pub fn parseJsonValue(value: std.json.Value, allocator: Allocator) !PickierConfi
         if (fmt == .object) {
             const f = fmt.object;
             if (f.get("indent")) |v| {
-                if (v == .integer) cfg.format.indent = @intCast(v.integer);
+                if (v == .integer) {
+                    if (std.math.cast(u8, v.integer)) |val| cfg.format.indent = val;
+                }
             }
             if (f.get("quotes")) |v| {
                 if (v == .string) {
@@ -349,7 +351,9 @@ pub fn parseJsonValue(value: std.json.Value, allocator: Allocator) !PickierConfi
                 if (v == .bool) cfg.format.trim_trailing_whitespace = v.bool;
             }
             if (f.get("maxConsecutiveBlankLines")) |v| {
-                if (v == .integer) cfg.format.max_consecutive_blank_lines = @intCast(v.integer);
+                if (v == .integer) {
+                    if (std.math.cast(u8, v.integer)) |val| cfg.format.max_consecutive_blank_lines = val;
+                }
             }
             if (f.get("finalNewline")) |v| {
                 if (v == .string) {
@@ -403,7 +407,9 @@ pub fn parseJsonValue(value: std.json.Value, allocator: Allocator) !PickierConfi
                 }
             }
             if (l.get("maxWarnings")) |v| {
-                if (v == .integer) cfg.lint.max_warnings = @intCast(v.integer);
+                if (v == .integer) {
+                    if (std.math.cast(i32, v.integer)) |val| cfg.lint.max_warnings = val;
+                }
             }
         }
     }
@@ -436,24 +442,8 @@ pub fn parseJsonValue(value: std.json.Value, allocator: Allocator) !PickierConfi
         }
     }
 
-    // If tailwind.enabled=true, auto-enable the sort-tailwind-classes rule (unless user explicitly set it)
-    if (cfg.tailwind.enabled) {
-        var found_tw_rule = false;
-        for (cfg.plugin_rules) |entry| {
-            if (std.mem.eql(u8, entry.rule_id, "pickier/sort-tailwind-classes")) {
-                found_tw_rule = true;
-                break;
-            }
-        }
-        if (!found_tw_rule) {
-            var list: std.ArrayList(PluginRuleEntry) = .empty;
-            for (cfg.plugin_rules) |entry| try list.append(allocator, entry);
-            try list.append(allocator, .{ .rule_id = "pickier/sort-tailwind-classes", .severity = .warn });
-            cfg.plugin_rules = try list.toOwnedSlice(allocator);
-        }
-    }
-
     // Parse pluginRules — merge with defaults (user overrides take precedence)
+    var user_set_tw_rule = false;
     if (root.get("pluginRules")) |pr_val| {
         if (pr_val == .object) {
             var list: std.ArrayList(PluginRuleEntry) = .empty;
@@ -468,8 +458,14 @@ pub fn parseJsonValue(value: std.json.Value, allocator: Allocator) !PickierConfi
                 const val = kv.value_ptr.*;
                 const sev = if (val == .string)
                     RuleSeverity.fromString(val.string)
+                else if (val == .array and val.array.items.len > 0 and val.array.items[0] == .string)
+                    RuleSeverity.fromString(val.array.items[0].string)
                 else
                     continue;
+
+                if (std.mem.eql(u8, key, "pickier/sort-tailwind-classes") or std.mem.eql(u8, key, "sort-tailwind-classes")) {
+                    user_set_tw_rule = true;
+                }
 
                 // Update existing entry or add new one
                 var found = false;
@@ -489,6 +485,24 @@ pub fn parseJsonValue(value: std.json.Value, allocator: Allocator) !PickierConfi
             }
             cfg.plugin_rules = try list.toOwnedSlice(allocator);
         }
+    }
+
+    // If tailwind.enabled=true, auto-enable pickier/sort-tailwind-classes unless user explicitly configured it
+    if (cfg.tailwind.enabled and !user_set_tw_rule) {
+        var list: std.ArrayList(PluginRuleEntry) = .empty;
+        var updated = false;
+        for (cfg.plugin_rules) |entry| {
+            if (std.mem.eql(u8, entry.rule_id, "pickier/sort-tailwind-classes")) {
+                try list.append(allocator, .{ .rule_id = entry.rule_id, .severity = .warn });
+                updated = true;
+            } else {
+                try list.append(allocator, entry);
+            }
+        }
+        if (!updated) {
+            try list.append(allocator, .{ .rule_id = "pickier/sort-tailwind-classes", .severity = .warn });
+        }
+        cfg.plugin_rules = try list.toOwnedSlice(allocator);
     }
 
     return cfg;

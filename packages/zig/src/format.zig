@@ -1081,7 +1081,15 @@ fn fixQuotesInto(line: []const u8, preferred: Config.QuoteStyle, output: *std.Ar
 
         switch (in_string) {
             .none => {
-                if (ch == '"') {
+                if (ch == '/' and i + 1 < line.len and line[i + 1] == '/') {
+                    // Rest of line is a line comment; leave verbatim
+                    break;
+                } else if (ch == '/' and i + 1 < line.len and line[i + 1] == '*') {
+                    // Skip inline block comment
+                    i += 2;
+                    while (i + 1 < line.len and !(line[i] == '*' and line[i + 1] == '/')) : (i += 1) {}
+                    if (i + 1 < line.len) i += 2 else i = line.len;
+                } else if (ch == '"') {
                     in_string = .double;
                     string_start = i;
                     i += 1;
@@ -1111,15 +1119,16 @@ fn fixQuotesInto(line: []const u8, preferred: Config.QuoteStyle, output: *std.Ar
                 }
                 const close_char: u8 = if (in_string == .single) '\'' else '"';
                 if (ch == close_char) {
-                    // Found closing quote - convert if needed
+                    // Found closing quote - convert only if safe (no unescaped target quote inside)
                     const need_convert = (in_string == .double and want_single) or
                         (in_string == .single and !want_single);
-                    if (need_convert) {
+                    const string_inner = line[string_start + 1 .. i];
+                    const target_quote: u8 = if (want_single) '\'' else '"';
+                    if (need_convert and !hasUnescapedChar(string_inner, target_quote)) {
                         // Flush segment before string
                         if (string_start > seg_start) {
                             try output.appendSlice(allocator, line[seg_start..string_start]);
                         }
-                        const string_inner = line[string_start + 1 .. i];
                         if (in_string == .double) {
                             try convertDoubleToSingle(string_inner, output, allocator);
                         } else {
@@ -1148,24 +1157,36 @@ fn fixQuotesInto(line: []const u8, preferred: Config.QuoteStyle, output: *std.Ar
     }
 }
 
+fn hasUnescapedChar(inner: []const u8, target: u8) bool {
+    var i: usize = 0;
+    while (i < inner.len) {
+        if (inner[i] == '\\') {
+            i += 2;
+            continue;
+        }
+        if (inner[i] == target) return true;
+        i += 1;
+    }
+    return false;
+}
+
 fn convertDoubleToSingle(inner: []const u8, output: *std.ArrayList(u8), allocator: Allocator) !void {
     try output.append(allocator, '\'');
     var i: usize = 0;
     while (i < inner.len) {
-        // Batch copy runs of characters that don't need conversion
-        if (inner[i] != '\\' and inner[i] != '\'') {
+        if (inner[i] != '\\') {
             const run_start = i;
             i += 1;
-            while (i < inner.len and inner[i] != '\\' and inner[i] != '\'') : (i += 1) {}
+            while (i < inner.len and inner[i] != '\\') : (i += 1) {}
             try output.appendSlice(allocator, inner[run_start..i]);
             continue;
         }
-        if (i + 1 < inner.len and inner[i] == '\\' and inner[i + 1] == '"') {
+        if (i + 1 < inner.len and inner[i + 1] == '"') {
             try output.append(allocator, '"');
             i += 2;
-        } else if (inner[i] == '\'') {
-            try output.append(allocator, '"');
-            i += 1;
+        } else if (i + 1 < inner.len) {
+            try output.appendSlice(allocator, inner[i .. i + 2]);
+            i += 2;
         } else {
             try output.append(allocator, inner[i]);
             i += 1;
@@ -1178,20 +1199,19 @@ fn convertSingleToDouble(inner: []const u8, output: *std.ArrayList(u8), allocato
     try output.append(allocator, '"');
     var i: usize = 0;
     while (i < inner.len) {
-        // Batch copy runs of characters that don't need conversion
-        if (inner[i] != '\\' and inner[i] != '"') {
+        if (inner[i] != '\\') {
             const run_start = i;
             i += 1;
-            while (i < inner.len and inner[i] != '\\' and inner[i] != '"') : (i += 1) {}
+            while (i < inner.len and inner[i] != '\\') : (i += 1) {}
             try output.appendSlice(allocator, inner[run_start..i]);
             continue;
         }
-        if (i + 1 < inner.len and inner[i] == '\\' and inner[i + 1] == '\'') {
+        if (i + 1 < inner.len and inner[i + 1] == '\'') {
             try output.append(allocator, '\'');
             i += 2;
-        } else if (inner[i] == '"') {
-            try output.append(allocator, '\'');
-            i += 1;
+        } else if (i + 1 < inner.len) {
+            try output.appendSlice(allocator, inner[i .. i + 2]);
+            i += 2;
         } else {
             try output.append(allocator, inner[i]);
             i += 1;
@@ -1260,8 +1280,10 @@ fn normalizeSpacingLine(line: []const u8, output: *std.ArrayList(u8), allocator:
                 }
                 i += 1;
             }
-            try output.appendSlice(allocator, line[str_start..i]);
-            seg_start = i;
+            const str_end = @min(i, line.len);
+            try output.appendSlice(allocator, line[str_start..str_end]);
+            seg_start = str_end;
+            i = str_end;
             continue;
         }
         i += 1;
@@ -3025,4 +3047,23 @@ test "isCodeFile - .tsx is NOT code (matches TS CODE_EXTS)" {
 
 test "isCodeFile - .jsx is NOT code (matches TS CODE_EXTS)" {
     try std.testing.expect(!isCodeFile("app.jsx"));
+}
+
+test "quotes - preserves strings with inner quotes and comments without corruption" {
+    const allocator = std.testing.allocator;
+    const cfg = Config{ .quotes = .single };
+    const src = "const a = \"it's fine\" // \"keep comment\"\n";
+    const result = try formatCodeWithConfig(src, "test.ts", cfg, allocator);
+    defer allocator.free(result);
+    try std.testing.expect(std.mem.indexOf(u8, result, "\"it's fine\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, result, "\"keep comment\"") != null);
+}
+
+test "normalizeSpacingLine - unclosed string with trailing backslash does not OOB" {
+    const allocator = std.testing.allocator;
+    const cfg = Config{ .quotes = .single };
+    const src = "const s = 'foo\\\n";
+    const result = try formatCodeWithConfig(src, "test.ts", cfg, allocator);
+    defer allocator.free(result);
+    try std.testing.expect(std.mem.indexOf(u8, result, "const s = 'foo\\") != null);
 }

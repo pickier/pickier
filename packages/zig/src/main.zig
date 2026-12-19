@@ -9,7 +9,7 @@ const rules = @import("rules.zig");
 const native_batch = @import("native/batch.zig");
 const zig_config = @import("zig-config");
 
-const version = "0.1.0";
+const version = "0.2.7";
 const max_file_size = 50 * 1024 * 1024; // 50 MB
 
 // ---------------------------------------------------------------------------
@@ -203,8 +203,13 @@ fn runCommandSlice(args: []const []const u8, allocator: std.mem.Allocator, io: s
     };
 
     // Determine extensions to use
-    const extensions = if (opts.ext) |ext_csv|
+    const parsed_extensions = if (opts.ext) |ext_csv|
         try parseExtensions(ext_csv, allocator)
+    else
+        null;
+    defer if (parsed_extensions) |exts| allocator.free(exts);
+    const extensions = if (parsed_extensions) |exts|
+        exts
     else if (effective_mode == .lint)
         cfg.lint.extensions
     else
@@ -321,7 +326,9 @@ fn walkFiles(
         for (stack.items) |item| allocator.free(item);
         stack.deinit(allocator);
     }
-    try stack.append(allocator, try allocator.dupe(u8, path));
+    const clean_path = std.mem.trimEnd(u8, path, "/");
+    const root_path = if (clean_path.len > 0) clean_path else path;
+    try stack.append(allocator, try allocator.dupe(u8, root_path));
 
     while (stack.items.len > 0) {
         const current_dir = stack.pop() orelse break;
@@ -332,8 +339,14 @@ fn walkFiles(
 
         var iter = iter_dir.iterate();
         while (try iter.next(io)) |entry| {
-            const full_path = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ current_dir, entry.name });
-            const descendant = full_path[path.len + 1 ..];
+            const full_path = if (std.mem.eql(u8, current_dir, "/"))
+                try std.fmt.allocPrint(allocator, "/{s}", .{entry.name})
+            else
+                try std.fmt.allocPrint(allocator, "{s}/{s}", .{ current_dir, entry.name });
+            const descendant = if (root_path.len + 1 <= full_path.len and std.mem.startsWith(u8, full_path, root_path) and full_path[root_path.len] == '/')
+                full_path[root_path.len + 1 ..]
+            else
+                full_path;
             const relative = if (root_scope.len == 0 or std.mem.eql(u8, root_scope, "."))
                 try allocator.dupe(u8, descendant)
             else
@@ -487,10 +500,10 @@ fn runLintMode(
         // If fix mode, apply fixes and re-scan
         if (opts.fix) {
             const fixed = try applyBuiltinFixes(content, file_path, cfg, allocator);
-            defer if (!std.mem.eql(u8, fixed, content)) allocator.free(fixed);
+            defer if (fixed.ptr != content.ptr) allocator.free(fixed);
 
             const formatted = format.formatCodeWithConfig(fixed, file_path, format_cfg, allocator) catch fixed;
-            const should_free_formatted = !std.mem.eql(u8, formatted, fixed) and !std.mem.eql(u8, formatted, content);
+            const should_free_formatted = formatted.ptr != fixed.ptr and formatted.ptr != content.ptr;
             defer if (should_free_formatted) allocator.free(formatted);
 
             if (!std.mem.eql(u8, formatted, content)) {
@@ -498,7 +511,7 @@ fn runLintMode(
                     writeFileContent(file_path, formatted, io) catch {};
                 }
 
-                // Re-scan after fixing
+                // Re-scan both built-in and plugin rules after fixing
                 var new_suppress = try dir_mod.parseDisableDirectives(formatted, allocator);
                 defer new_suppress.deinit(allocator);
                 var new_comment_lines = try dir_mod.getCommentLines(formatted, allocator);
@@ -506,6 +519,8 @@ fn runLintMode(
 
                 allocator.free(file_issues);
                 file_issues = try scanner.scanContent(file_path, formatted, cfg, &new_suppress, &new_comment_lines, allocator);
+                plugin_issues.clearRetainingCapacity();
+                try rules.runPluginRules(file_path, formatted, cfg, &new_suppress, &plugin_issues, allocator);
             }
         }
 

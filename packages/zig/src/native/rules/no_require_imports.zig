@@ -29,6 +29,7 @@ fn hasDynamicImport(s: []const u8) bool {
 fn isImportEqualsRequire(trimmed: []const u8) bool {
     if (!std.mem.startsWith(u8, trimmed, "import")) return false;
     var i: usize = "import".len;
+    if (i >= trimmed.len) return false;
     const ws1 = text.whitespaceLenAt(trimmed, i);
     if (ws1 == 0) return false;
     while (i < trimmed.len) {
@@ -147,4 +148,15 @@ test "no-require-imports flags require() and import = require() in .ts files" {
     try std.testing.expectEqual(@as(u32, 11), issues.items[0].column);
     try std.testing.expectEqual(@as(u32, 3), issues.items[1].line);
     try std.testing.expectEqual(@as(u32, 1), issues.items[1].column);
+}
+
+test "no-require-imports handles bare import line without OOB" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const settings: types.Settings = .{};
+    const src = "import // require\n";
+    const ctx: types.RuleContext = .{ .file_path = "a.ts", .content = src, .options = null, .settings = &settings, .allocator = arena.allocator() };
+    var issues: std.ArrayList(types.Issue) = .empty;
+    try check(&ctx, &issues);
+    try std.testing.expectEqual(@as(usize, 0), issues.items.len);
 }

@@ -12,23 +12,30 @@
 
 const std = @import("std");
 
-// The last file split on this thread. Several rules split the same file;
-// the pipeline clears this as each file starts (`resetLineCache`).
-threadlocal var cached_text: ?[]const u8 = null;
-threadlocal var cached_lines: []const []const u8 = &.{};
+// The last two texts split on this thread (typically raw content + masked
+// content). Keeping 2 slots prevents masked-code rules from evicting raw
+// content's cached lines; the pipeline clears this as each file starts.
+threadlocal var cached_texts: [2]?[]const u8 = .{ null, null };
+threadlocal var cached_lines: [2][]const []const u8 = .{ &.{}, &.{} };
+threadlocal var cache_next_slot: usize = 0;
 
 pub fn resetLineCache() void {
-    cached_text = null;
+    cached_texts = .{ null, null };
+    cache_next_slot = 0;
 }
 
 /// `text.split(/\r?\n/)`, shared by every rule linting the same file.
 pub fn splitLines(allocator: std.mem.Allocator, text: []const u8) ![]const []const u8 {
-    if (cached_text) |t| {
-        if (t.ptr == text.ptr and t.len == text.len) return cached_lines;
+    for (cached_texts, 0..) |maybe_t, idx| {
+        if (maybe_t) |t| {
+            if (t.ptr == text.ptr and t.len == text.len) return cached_lines[idx];
+        }
     }
     const lines = try splitLinesUncached(allocator, text);
-    cached_text = text;
-    cached_lines = lines;
+    const slot = cache_next_slot;
+    cache_next_slot = (slot + 1) % cached_texts.len;
+    cached_texts[slot] = text;
+    cached_lines[slot] = lines;
     return lines;
 }
 
@@ -75,12 +82,12 @@ pub fn utf16Len(bytes: []const u8) usize {
     return n;
 }
 
-const Step = struct { len: usize, units: usize };
+pub const Step = struct { len: usize, units: usize };
 
 /// One step of the WHATWG UTF-8 decoder at a non-ASCII byte: a whole
 /// character (2 units outside the BMP), or one U+FFFD for the bytes up to
 /// where the sequence went wrong.
-fn decodeStep(bytes: []const u8, i: usize) Step {
+pub fn decodeStep(bytes: []const u8, i: usize) Step {
     const b = bytes[i];
     var need: usize = 0;
     var lo: u8 = 0x80;
@@ -176,6 +183,7 @@ pub fn trimEnd(s: []const u8) []const u8 {
 
 /// Byte length of the whitespace character at `i`, or 0 if it is not one.
 pub fn whitespaceLenAt(s: []const u8, i: usize) usize {
+    if (i >= s.len) return 0;
     const b = s[i];
     if (b < 0x80) return if (isAsciiSpace(b)) 1 else 0;
     const len = std.unicode.utf8ByteSequenceLength(b) catch return 0;

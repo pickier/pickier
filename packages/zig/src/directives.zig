@@ -91,6 +91,7 @@ pub fn parseDisableDirectives(content: []const u8, allocator: Allocator) !Disabl
         .sorted_disable_lines = &.{},
         .sorted_enable_lines = &.{},
     };
+    errdefer directives.deinit(allocator);
 
     var line_no: u32 = 1;
     var pos: usize = 0;
@@ -274,29 +275,27 @@ pub fn isSuppressed(rule_id: []const u8, line: u32, d: *const DisableDirectives)
         if (matchesRule(rule_id, &set)) return true;
     }
 
-    // 2. Range-based (binary search) — use <= by searching for values < line+1
-    const last_disable = binarySearchLargestLessThan(d.sorted_disable_lines, line + 1);
-    const last_enable = binarySearchLargestLessThan(d.sorted_enable_lines, line + 1);
-
-    // If there's a disable and it's more recent than any enable, rule is suppressed
-    if (last_disable != 0) {
-        if (last_disable > last_enable) {
-            if (d.range_disable.get(last_disable)) |set| {
-                if (matchesRule(rule_id, &set)) return true;
-            }
+    // 2. Range-based per-rule tracking: find the latest disable and latest enable matching `rule_id`
+    var last_rule_disable: u32 = 0;
+    for (d.sorted_disable_lines) |dl| {
+        if (dl > line) break;
+        if (d.range_disable.get(dl)) |set| {
+            if (matchesRule(rule_id, &set)) last_rule_disable = dl;
         }
     }
+    var last_rule_enable: u32 = 0;
+    for (d.sorted_enable_lines) |el| {
+        if (el > line) break;
+        if (d.range_enable.get(el)) |set| {
+            if (matchesRule(rule_id, &set)) last_rule_enable = el;
+        }
+    }
+    if (last_rule_disable != 0 and last_rule_disable > last_rule_enable) return true;
 
-    // 3. File-level disable (only if no range enable has cancelled it)
+    // 3. File-level disable (only if no range enable for this rule cancelled it)
     if (!d.file_level.isEmpty()) {
         if (matchesRule(rule_id, &d.file_level)) {
-            // File-level disable is cancelled if a range-enable exists before this line
-            if (last_enable == 0) return true;
-            if (d.range_enable.get(last_enable)) |enable_set| {
-                if (!matchesRule(rule_id, &enable_set)) return true;
-            } else {
-                return true;
-            }
+            if (last_rule_enable == 0) return true;
         }
     }
 
@@ -450,13 +449,28 @@ pub fn getCommentLines(content: []const u8, allocator: Allocator) !std.AutoHashM
                 }
             },
             .string_single => {
-                if (ch == '\'' and prev != '\\') state = .code;
+                if (ch == '\\') {
+                    if (i + 1 < content.len and content[i + 1] != '\n') i += 1;
+                    prev = 0;
+                    continue;
+                }
+                if (ch == '\'') state = .code;
             },
             .string_double => {
-                if (ch == '"' and prev != '\\') state = .code;
+                if (ch == '\\') {
+                    if (i + 1 < content.len and content[i + 1] != '\n') i += 1;
+                    prev = 0;
+                    continue;
+                }
+                if (ch == '"') state = .code;
             },
             .string_template => {
-                if (ch == '`' and prev != '\\') state = .code;
+                if (ch == '\\') {
+                    if (i + 1 < content.len and content[i + 1] != '\n') i += 1;
+                    prev = 0;
+                    continue;
+                }
+                if (ch == '`') state = .code;
             },
             .line_comment => {
                 // Keep consuming until newline (handled above)

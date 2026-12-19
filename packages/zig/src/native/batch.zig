@@ -28,6 +28,8 @@ const gpa = std.heap.smp_allocator;
 pub const protocol_version = 2;
 
 const empty_issues_json: []const u8 = "{\"s\":[],\"i\":[]}";
+const max_file_size: u64 = 50 * 1024 * 1024;
+const scratch_retain_limit: usize = 8 * 1024 * 1024;
 
 const Job = struct {
     io: std.Io,
@@ -42,16 +44,36 @@ pub fn run(io: std.Io, arena: Allocator) !u8 {
     var stdin_buf: [65536]u8 = undefined;
     var reader = std.Io.File.stdin().readerStreaming(io, &stdin_buf);
     const raw = try reader.interface.allocRemaining(arena, .unlimited);
-    const request = try std.json.parseFromSliceLeaky(std.json.Value, arena, raw, .{});
+    const request = std.json.parseFromSliceLeaky(std.json.Value, arena, raw, .{}) catch {
+        writeStderr(io, "lint-batch: invalid JSON request\n");
+        return 1;
+    };
+    if (request != .object) {
+        writeStderr(io, "lint-batch: request root must be a JSON object\n");
+        return 1;
+    }
 
     var settings: types.Settings = .{};
     const root = request.object;
     if (root.get("format")) |fmt| {
-        if (fmt.object.get("quotes")) |q| settings.quotes = if (std.mem.eql(u8, q.string, "double")) .double else .single;
-        if (fmt.object.get("indent")) |n| settings.indent = @intCast(n.integer);
-        if (fmt.object.get("indentStyle")) |s| settings.indent_style = if (std.mem.eql(u8, s.string, "tabs")) .tabs else .spaces;
+        if (fmt != .object) return 1;
+        if (fmt.object.get("quotes")) |q| {
+            if (q == .string) settings.quotes = if (std.mem.eql(u8, q.string, "double")) .double else .single;
+        }
+        if (fmt.object.get("indent")) |n| {
+            if (n == .integer) {
+                settings.indent = std.math.cast(u8, n.integer) orelse {
+                    writeStderr(io, "lint-batch: format.indent out of range\n");
+                    return 1;
+                };
+            }
+        }
+        if (fmt.object.get("indentStyle")) |s| {
+            if (s == .string) settings.indent_style = if (std.mem.eql(u8, s.string, "tabs")) .tabs else .spaces;
+        }
     }
     if (root.get("builtins")) |b| {
+        if (b != .object) return 1;
         const sev = struct {
             fn of(v: ?std.json.Value) ?types.Severity {
                 const value = v orelse return null;
@@ -69,8 +91,12 @@ pub fn run(io: std.Io, arena: Allocator) !u8 {
     }
     var rules: std.ArrayList(types.RuleSetting) = .empty;
     if (root.get("rules")) |list| {
+        if (list != .array) return 1;
         for (list.array.items) |item| {
-            const id = item.object.get("id").?.string;
+            if (item != .object) return 1;
+            const id_val = item.object.get("id") orelse return 1;
+            if (id_val != .string) return 1;
+            const id = id_val.string;
             const check_fn = registry.lookup(id) orelse {
                 writeStderr(io, "lint-batch: rule not implemented natively: ");
                 writeStderr(io, id);
@@ -89,60 +115,75 @@ pub fn run(io: std.Io, arena: Allocator) !u8 {
     }
     settings.rules = rules.items;
 
+    const files_val = root.get("files") orelse {
+        writeStderr(io, "lint-batch: missing files array\n");
+        return 1;
+    };
+    if (files_val != .array) return 1;
     var files: std.ArrayList([]const u8) = .empty;
-    for (root.get("files").?.array.items) |f| try files.append(arena, f.string);
+    for (files_val.array.items) |f| {
+        if (f != .string) return 1;
+        try files.append(arena, f.string);
+    }
 
     const results = try arena.alloc(?[]const u8, files.items.len);
     @memset(results, null);
     var job: Job = .{ .io = io, .files = files.items, .settings = &settings, .results = results };
 
     const cpus = std.Thread.getCpuCount() catch 1;
-    const wanted: usize = if (root.get("threads")) |t| @intCast(@max(1, t.integer)) else cpus;
-    const threads = @max(1, @min(wanted, files.items.len));
+    const wanted: usize = blk: {
+        if (root.get("threads")) |t| {
+            if (t == .integer) {
+                const clamped = @max(@as(i64, 1), @min(t.integer, @as(i64, 256)));
+                break :blk @intCast(clamped);
+            }
+        }
+        break :blk cpus;
+    };
+    const threads = @max(1, @min(wanted, @max(@as(usize, 1), files.items.len)));
+
+    // Own per-worker result arenas so they are cleanly released after stdout flush.
+    const result_arenas = try arena.alloc(std.heap.ArenaAllocator, threads);
+    for (result_arenas) |*ra| ra.* = std.heap.ArenaAllocator.init(gpa);
+    defer for (result_arenas) |*ra| ra.deinit();
 
     // Spawn `threads - 1` helper threads and run one worker on the main thread
     // so total active workers equals `threads` without oversubscription.
     const extra = threads - 1;
     const pool = try arena.alloc(?std.Thread, extra);
-    for (pool) |*t| t.* = std.Thread.spawn(.{ .stack_size = 16 << 20 }, worker, .{&job}) catch null;
-    worker(&job);
+    for (pool, 0..) |*t, idx| {
+        t.* = std.Thread.spawn(.{ .stack_size = 16 << 20 }, worker, .{ &job, &result_arenas[idx + 1] }) catch null;
+    }
+    worker(&job, &result_arenas[0]);
     for (pool) |t| {
         if (t) |thread| thread.join();
     }
 
     if (job.failed.load(.acquire)) return 1;
 
-    // Pre-calculate exact output byte length for a single allocation.
-    var total_len: usize = 32;
-    for (results) |r| {
-        total_len += (if (r) |s| s.len else 4) + 1;
-    }
-    var out: std.ArrayList(u8) = .empty;
-    try out.ensureTotalCapacity(arena, total_len);
-    try out.print(arena, "{{\"v\":{d},\"f\":[", .{protocol_version});
-    for (results, 0..) |r, i| {
-        if (i > 0) try out.append(arena, ',');
-        try out.appendSlice(arena, r orelse "null");
-    }
-    try out.appendSlice(arena, "]}\n");
+    // Stream output directly without duplicating all results in a second buffer.
     var stdout_buf: [65536]u8 = undefined;
     var w = std.Io.File.stdout().writerStreaming(io, &stdout_buf);
-    try w.interface.writeAll(out.items);
+    var hdr_buf: [64]u8 = undefined;
+    const hdr = try std.fmt.bufPrint(&hdr_buf, "{{\"v\":{d},\"f\":[", .{protocol_version});
+    try w.interface.writeAll(hdr);
+    for (results, 0..) |r, i| {
+        if (i > 0) try w.interface.writeAll(",");
+        try w.interface.writeAll(r orelse "null");
+    }
+    try w.interface.writeAll("]}\n");
     try w.interface.flush();
     return 0;
 }
 
 const worker_chunk_size: usize = 8;
 
-fn worker(job: *Job) void {
+fn worker(job: *Job, result_arena: *std.heap.ArenaAllocator) void {
     // Reuse a single ArenaAllocator across all files processed by this thread,
-    // retaining its backing capacity so we avoid thousands of mmap/munmap cycles.
+    // capping retained capacity so one huge minified file doesn't pin RAM forever.
     var scratch_arena = std.heap.ArenaAllocator.init(gpa);
     defer scratch_arena.deinit();
 
-    // Persistent thread-local arena for non-empty JSON slices written into job.results.
-    // Freed when the process exits (batch.run returns immediately after writing stdout).
-    var result_arena = std.heap.ArenaAllocator.init(gpa);
     const result_alloc = result_arena.allocator();
 
     while (true) {
@@ -150,7 +191,7 @@ fn worker(job: *Job) void {
         if (start >= job.files.len) return;
         const end = @min(start + worker_chunk_size, job.files.len);
         for (start..end) |i| {
-            _ = scratch_arena.reset(.retain_capacity);
+            _ = scratch_arena.reset(.{ .retain_with_limit = scratch_retain_limit });
             job.results[i] = lintOne(job, job.files[i], scratch_arena.allocator(), result_alloc) catch |err| blk: {
                 if (err == error.UnsupportedRule) job.failed.store(true, .release);
                 break :blk null;
@@ -163,11 +204,11 @@ fn worker(job: *Job) void {
 fn lintOne(job: *Job, path: []const u8, arena: Allocator, result_alloc: Allocator) ![]const u8 {
     const file = try std.Io.Dir.cwd().openFile(job.io, path, .{});
     defer file.close(job.io);
-    // One read at the file's size; a streaming reader grows its buffer and
-    // reads in small pieces, which was a quarter of the run.
-    const size: usize = @intCast((try file.stat(job.io)).size);
+    const stat = try file.stat(job.io);
+    if (stat.kind != .file or stat.size > max_file_size) return error.Declined;
+    const size: usize = @intCast(stat.size);
     const buf = try arena.alloc(u8, size);
-    const n = try file.readPositionalAll(job.io, buf, 0);
+    const n = if (size == 0) 0 else try file.readPositionalAll(job.io, buf, 0);
     const content = buf[0..n];
 
     const issues = try pipeline.lintFile(arena, path, content, job.settings);

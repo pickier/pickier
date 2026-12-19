@@ -18,6 +18,10 @@ pub fn reportIssues(
     allocator: Allocator,
 ) !void {
     if (issues.len == 0) {
+        if (reporter == .json) {
+            try reportJson(issues, 0, 0, io, allocator);
+            return;
+        }
         if (verbose) {
             writeStderr(io, "No issues found.\n");
         }
@@ -26,8 +30,8 @@ pub fn reportIssues(
 
     switch (reporter) {
         .json => try reportJson(issues, total_errors, total_warnings, io, allocator),
-        .compact => reportCompact(issues, io),
-        .stylish => reportStylish(issues, io),
+        .compact => try reportCompact(issues, io, allocator),
+        .stylish => try reportStylish(issues, io, allocator),
     }
 
     // Summary line (matching TS: ✖ N problems (X errors, Y warnings))
@@ -55,57 +59,61 @@ pub fn reportIssues(
 }
 
 /// ESLint-style stylish reporter: grouped by file
-fn reportStylish(issues: []const scanner.LintIssue, io: std.Io) void {
+fn reportStylish(issues: []const scanner.LintIssue, io: std.Io, allocator: Allocator) !void {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(allocator);
     var current_file: []const u8 = "";
 
     for (issues) |issue| {
         if (!std.mem.eql(u8, issue.file_path, current_file)) {
             current_file = issue.file_path;
-            writeStdout(io, "\n\x1b[4m");
-            writeStdout(io, current_file);
-            writeStdout(io, "\x1b[0m\n");
+            try out.appendSlice(allocator, "\n\x1b[4m");
+            try out.appendSlice(allocator, current_file);
+            try out.appendSlice(allocator, "\x1b[0m\n");
         }
 
         var line_buf: [32]u8 = undefined;
         const line_str = std.fmt.bufPrint(&line_buf, "  {d}:{d}", .{ issue.line, issue.column }) catch "  ?:?";
-        writeStdout(io, line_str);
+        try out.appendSlice(allocator, line_str);
 
         // Pad to column 12 for alignment
-        var pad: usize = if (line_str.len < 12) 12 - line_str.len else 1;
-        while (pad > 0) : (pad -= 1) writeStdout(io, " ");
+        const pad: usize = if (line_str.len < 12) 12 - line_str.len else 1;
+        try out.appendNTimes(allocator, ' ', pad);
 
         // Severity with color
         if (issue.severity == .@"error") {
-            writeStdout(io, "\x1b[31merror\x1b[0m");
-            writeStdout(io, "    ");
+            try out.appendSlice(allocator, "\x1b[31merror\x1b[0m    ");
         } else {
-            writeStdout(io, "\x1b[33mwarning\x1b[0m");
-            writeStdout(io, "  ");
+            try out.appendSlice(allocator, "\x1b[33mwarning\x1b[0m  ");
         }
 
-        writeStdout(io, issue.message);
-        writeStdout(io, "  \x1b[90m");
-        writeStdout(io, issue.rule_id);
-        writeStdout(io, "\x1b[0m\n");
+        try out.appendSlice(allocator, issue.message);
+        try out.appendSlice(allocator, "  \x1b[90m");
+        try out.appendSlice(allocator, issue.rule_id);
+        try out.appendSlice(allocator, "\x1b[0m\n");
     }
+    writeStdout(io, out.items);
 }
 
 /// Compact reporter: file:line:col severity ruleId message
-fn reportCompact(issues: []const scanner.LintIssue, io: std.Io) void {
+fn reportCompact(issues: []const scanner.LintIssue, io: std.Io, allocator: Allocator) !void {
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(allocator);
     for (issues) |issue| {
-        writeStdout(io, issue.file_path);
-        writeStdout(io, ":");
+        try out.appendSlice(allocator, issue.file_path);
+        try out.append(allocator, ':');
         var buf: [32]u8 = undefined;
         const pos_str = std.fmt.bufPrint(&buf, "{d}:{d}", .{ issue.line, issue.column }) catch "?:?";
-        writeStdout(io, pos_str);
-        writeStdout(io, " ");
-        writeStdout(io, issue.severity.toString());
-        writeStdout(io, " ");
-        writeStdout(io, issue.rule_id);
-        writeStdout(io, " ");
-        writeStdout(io, issue.message);
-        writeStdout(io, "\n");
+        try out.appendSlice(allocator, pos_str);
+        try out.append(allocator, ' ');
+        try out.appendSlice(allocator, issue.severity.toString());
+        try out.append(allocator, ' ');
+        try out.appendSlice(allocator, issue.rule_id);
+        try out.append(allocator, ' ');
+        try out.appendSlice(allocator, issue.message);
+        try out.append(allocator, '\n');
     }
+    writeStdout(io, out.items);
 }
 
 /// JSON reporter: structured output
@@ -139,7 +147,7 @@ fn reportJson(
         num = std.fmt.bufPrint(&num_buf, "{d}", .{issue.column}) catch "0";
         try buf.appendSlice(allocator, num);
         try buf.appendSlice(allocator, ",\n      \"ruleId\": \"");
-        try buf.appendSlice(allocator, issue.rule_id);
+        try appendJsonEscaped(&buf, issue.rule_id, allocator);
         try buf.appendSlice(allocator, "\",\n      \"message\": \"");
         try appendJsonEscaped(&buf, issue.message, allocator);
         try buf.appendSlice(allocator, "\",\n      \"severity\": \"");
@@ -165,6 +173,7 @@ fn appendJsonEscaped(buf: *std.ArrayList(u8), s: []const u8, allocator: Allocato
             '\n' => try buf.appendSlice(allocator, "\\n"),
             '\r' => try buf.appendSlice(allocator, "\\r"),
             '\t' => try buf.appendSlice(allocator, "\\t"),
+            0...8, 11, 12, 14...0x1f => try buf.print(allocator, "\\u{x:0>4}", .{c}),
             else => try buf.append(allocator, c),
         }
     }

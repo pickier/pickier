@@ -32,6 +32,7 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
             if (pos > 0 and text.isWordByte(line[pos - 1])) continue;
 
             var j = pos + 3;
+            if (j >= line.len) continue;
             const ws1 = text.whitespaceLenAt(line, j);
             if (ws1 == 0) continue;
             while (j < line.len) {
@@ -92,4 +93,14 @@ test "no-new-wrappers flags new String/Number/Boolean in code only" {
     try std.testing.expectEqual(@as(u32, 3), issues.items[0].line);
     try std.testing.expectEqualStrings("Do not use String as a constructor", issues.items[0].message);
     try std.testing.expectEqual(@as(u32, 4), issues.items[1].line);
+}
+
+test "no-new-wrappers handles trailing new at EOL without OOB" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const settings: types.Settings = .{};
+    const ctx: types.RuleContext = .{ .file_path = "a.ts", .content = "const x = new\nString('a')\n", .options = null, .settings = &settings, .allocator = arena.allocator() };
+    var issues: std.ArrayList(types.Issue) = .empty;
+    try check(&ctx, &issues);
+    try std.testing.expectEqual(@as(usize, 0), issues.items.len);
 }
