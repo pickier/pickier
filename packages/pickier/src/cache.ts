@@ -1,7 +1,9 @@
 import type { LintIssue, LintOptions, PickierConfig } from './types'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, relative, resolve, sep } from 'node:path'
+import { createHash } from 'node:crypto'
+import { mkdirSync, readFileSync } from 'node:fs'
+import { basename, dirname, relative, resolve, sep } from 'node:path'
 import { version } from '../package.json'
+import { writeFileAtomic } from './utils'
 
 /**
  * Lint results kept between runs (`--cache`, or `lint.cache` in the config).
@@ -31,12 +33,16 @@ const SAME_FILE = ''
 export interface FileStatStamp {
   mtimeMs: number
   size: number
+  ctimeMs?: number
+  ino?: number
 }
 
 interface CacheEntry {
   hash: string
   mtimeMs?: number
   size?: number
+  ctimeMs?: number
+  ino?: number
   issues: LintIssue[]
 }
 
@@ -47,25 +53,58 @@ interface CacheFile {
 
 export interface LintCache {
   /** Fast-path hit when file mtimeMs and size match the stored stamp without reading file contents. */
-  getByStat: (file: string, mtimeMs: number, size: number) => LintIssue[] | undefined
+  getByStat: (file: string, mtimeMs: number, size: number, ctimeMs?: number, ino?: number) => LintIssue[] | undefined
   /** The cached issues for `file`, if its content is what they were computed from. */
   get: (file: string, content: string, stat?: FileStatStamp) => LintIssue[] | undefined
   set: (file: string, content: string, issues: LintIssue[], stat?: FileStatStamp) => void
-  /** Write the cache if anything changed, keeping only the files linted in this run. */
+  /** Write the cache if anything changed, preserving unvisited entries for incremental runs. */
   save: () => void
 }
 
 export function hashContent(content: string): string {
-  return Bun.hash(content).toString(36)
+  const bunHash = (globalThis as any).Bun?.hash
+  if (typeof bunHash === 'function')
+    return bunHash(content).toString(36)
+  return createHash('sha256').update(content).digest('base64url').slice(0, 16)
+}
+
+/** Rules whose findings depend on sibling files on disk (e.g. dist/ or bin/ mode) rather than only the linted file. */
+const CROSS_FILE_RULES = new Set([
+  'publint/file-does-not-exist',
+  'publint/file-invalid-format',
+  'publint/bin-file-not-executable',
+  'publint/module-should-be-esm',
+  'publint/exports-module-should-be-esm',
+  'pickier/import-no-unresolved',
+  'pickier/import-no-cycle',
+  'pickier/import-named',
+  'import/no-unresolved',
+  'import/no-cycle',
+  'import/named',
+])
+
+function isCacheableFile(file: string): boolean {
+  // package.json publint rules inspect sibling dist/ and bin/ files on disk
+  return basename(file) !== 'package.json'
 }
 
 function completedChecks(issues: LintIssue[]): boolean {
-  return !issues.some(issue => issue.ruleId.endsWith('-internal'))
+  return !issues.some(issue => issue.ruleId.endsWith('-internal') || CROSS_FILE_RULES.has(issue.ruleId))
 }
 
 /** The parts of a run that decide its results, as one string. */
 function runKey(cfg: PickierConfig, options: LintOptions): string {
-  const fingerprint = JSON.stringify({ cfg, options: { formatOnly: !!options._formatOnly, fix: !!options.fix, dryRun: !!options.dryRun, ext: options.ext, reportUnusedDisableDirectives: !!options.reportUnusedDisableDirectives } }, (_key, value) =>
+  // Exclude presentation-only config fields so changing reporter/verbose/maxWarnings doesn't bust the cache
+  const effectiveCfg = {
+    ignores: cfg.ignores,
+    lint: { extensions: cfg.lint?.extensions },
+    format: cfg.format,
+    rules: cfg.rules,
+    tailwind: cfg.tailwind,
+    plugins: cfg.plugins,
+    pluginRules: cfg.pluginRules,
+  }
+  const fingerprint = JSON.stringify({ cfg: effectiveCfg, options: { formatOnly: !!options._formatOnly, fix: !!options.fix, dryRun: !!options.dryRun, ext: options.ext, reportUnusedDisableDirectives: !!options.reportUnusedDisableDirectives } }, (_key, value) =>
     typeof value === 'function' ? `fn:${value.toString()}` : value instanceof RegExp ? `re:${value}` : value)
   return `${version}:${hashContent(fingerprint)}`
 }
@@ -90,20 +129,18 @@ export function openLintCache(cfg: PickierConfig, options: LintOptions, location
   const key = runKey(cfg, options)
   let previous: CacheFile['files'] = {}
   let hadValidCache = false
-  let prevCount = 0
   try {
     const stored = JSON.parse(readFileSync(path, 'utf8')) as CacheFile
     if (stored.key === key && stored.files && typeof stored.files === 'object') {
       previous = stored.files
       hadValidCache = true
-      prevCount = Object.keys(previous).length
     }
   }
   catch {
     // No cache yet, or unreadable: start empty
   }
-  const next: CacheFile['files'] = {}
-  let nextCount = 0
+  // Preserve unvisited entries from previous cache so targeted/staged runs do not wipe the cache
+  const next: CacheFile['files'] = { ...previous }
   let dirty = !hadValidCache
 
   const hydrate = (entry: CacheEntry, file: string): LintIssue[] => {
@@ -113,25 +150,27 @@ export function openLintCache(cfg: PickierConfig, options: LintOptions, location
   }
 
   return {
-    getByStat(file, mtimeMs, size) {
+    getByStat(file, mtimeMs, size, ctimeMs, ino) {
+      if (!isCacheableFile(file))
+        return undefined
       const k = entryKey(file)
       const entry = previous[k]
-      if (entry && entry.mtimeMs === mtimeMs && entry.size === size && completedChecks(entry.issues)) {
-        if (!Object.prototype.hasOwnProperty.call(next, k))
-          nextCount++
+      const ctimeOk = ctimeMs === undefined || entry?.ctimeMs === undefined || entry.ctimeMs === ctimeMs
+      const inoOk = ino === undefined || entry?.ino === undefined || entry.ino === ino
+      if (entry && entry.mtimeMs === mtimeMs && entry.size === size && ctimeOk && inoOk && completedChecks(entry.issues)) {
         next[k] = entry
         return hydrate(entry, file)
       }
       return undefined
     },
     get(file, content, stat) {
+      if (!isCacheableFile(file))
+        return undefined
       const k = entryKey(file)
       const entry = previous[k]
       if (entry && entry.hash === hashContent(content) && completedChecks(entry.issues)) {
-        if (!Object.prototype.hasOwnProperty.call(next, k))
-          nextCount++
-        if (stat && (entry.mtimeMs !== stat.mtimeMs || entry.size !== stat.size)) {
-          next[k] = { ...entry, mtimeMs: stat.mtimeMs, size: stat.size }
+        if (stat && (entry.mtimeMs !== stat.mtimeMs || entry.size !== stat.size || entry.ctimeMs !== stat.ctimeMs || entry.ino !== stat.ino)) {
+          next[k] = { ...entry, mtimeMs: stat.mtimeMs, size: stat.size, ...(stat.ctimeMs !== undefined ? { ctimeMs: stat.ctimeMs } : {}), ...(stat.ino !== undefined ? { ino: stat.ino } : {}) }
           dirty = true
         }
         else {
@@ -143,29 +182,33 @@ export function openLintCache(cfg: PickierConfig, options: LintOptions, location
     },
     set(file, content, issues, stat) {
       const k = entryKey(file)
-      if (!completedChecks(issues)) {
+      if (!isCacheableFile(file) || !completedChecks(issues)) {
         if (Object.prototype.hasOwnProperty.call(next, k)) {
           delete next[k]
-          nextCount--
+          dirty = true
         }
-        dirty = true
         return
       }
-      if (!Object.prototype.hasOwnProperty.call(next, k))
-        nextCount++
       next[k] = {
         hash: hashContent(content),
-        ...(stat ? { mtimeMs: stat.mtimeMs, size: stat.size } : {}),
+        ...(stat
+          ? {
+              mtimeMs: stat.mtimeMs,
+              size: stat.size,
+              ...(stat.ctimeMs !== undefined ? { ctimeMs: stat.ctimeMs } : {}),
+              ...(stat.ino !== undefined ? { ino: stat.ino } : {}),
+            }
+          : {}),
         issues: issues.map(issue => issue.filePath === file ? { ...issue, filePath: SAME_FILE } : issue),
       }
       dirty = true
     },
     save() {
-      if (!dirty && hadValidCache && nextCount === prevCount)
+      if (!dirty && hadValidCache)
         return
       try {
         mkdirSync(dirname(path), { recursive: true })
-        writeFileSync(path, JSON.stringify({ key, files: next } satisfies CacheFile))
+        writeFileAtomic(path, JSON.stringify({ key, files: next } satisfies CacheFile))
       }
       catch {
         // A cache that cannot be written only costs the next run time

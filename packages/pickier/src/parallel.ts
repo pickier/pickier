@@ -13,6 +13,9 @@ const FILES_PER_FORMAT_WORKER = 64
 const BATCH_SIZE = 8
 const FORMAT_BATCH_SIZE = 16
 
+/** Never start more workers than this upper cap to avoid oversubscribing memory/VMs. */
+const MAX_WORKERS = 8
+
 /**
  * How many worker threads to lint `fileCount` files with; 0 or 1 means the
  * main thread alone. PICKIER_WORKERS overrides the choice.
@@ -25,7 +28,7 @@ export function workerThreadsFor(fileCount: number, formatOnly = false): number 
   if (fileCount < minFiles)
     return 0
   const filesPerWorker = formatOnly ? FILES_PER_FORMAT_WORKER : FILES_PER_WORKER
-  return Math.min(Math.max(1, availableParallelism() - 1), Math.ceil(fileCount / filesPerWorker))
+  return Math.min(MAX_WORKERS, Math.max(1, availableParallelism() - 1), Math.ceil(fileCount / filesPerWorker))
 }
 
 /**
@@ -40,7 +43,7 @@ export function workerThreadsFor(fileCount: number, formatOnly = false): number 
 const parked = new Map<string, Worker[]>()
 
 /** Never park more than this many workers; the rest are left to the process. */
-const MAX_PARKED = Math.max(1, availableParallelism() - 1)
+const MAX_PARKED = Math.min(MAX_WORKERS, Math.max(1, availableParallelism() - 1))
 
 /** A worker for `entry`: one a previous run parked, or a new one. */
 function takeWorker(entry: string): Worker {
@@ -79,11 +82,18 @@ function parkWorker(entry: string, worker: Worker): void {
  * exists - a standalone compiled binary - and the run stays on one thread.
  */
 function workerEntry(): string | null {
+  if (typeof Worker === 'undefined')
+    return null
+  const bunFileURLToPath = (globalThis as any).Bun?.fileURLToPath
   for (const candidate of ['./lint-worker.ts', './lint-worker.js', './src/lint-worker.js']) {
     const url = new URL(candidate, import.meta.url)
     try {
-      // Bun.fileURLToPath: node:url costs ~6 ms to load, on every run
-      if (url.protocol === 'file:' && existsSync(Bun.fileURLToPath(url)))
+      if (url.protocol !== 'file:')
+        continue
+      const fsPath = typeof bunFileURLToPath === 'function'
+        ? bunFileURLToPath(url)
+        : decodeURIComponent(url.pathname)
+      if (existsSync(fsPath))
         return url.href
     }
     catch {
@@ -189,10 +199,11 @@ export async function lintInWorkers(
               send()
             }
             else if (message.type === 'error') {
-              // Hand out no more files and let the other workers come to
-              // rest; the error is raised once they have.
+              // Hand out no more files (including retries) and let sibling workers
+              // come to rest; the error is raised once they have.
               failure ??= new Error(message.message)
               next = files.length
+              retryQueue.length = 0
               inFlight = []
               finished(false)
             }
@@ -226,7 +237,7 @@ export async function lintInWorkers(
           send()
         }
 
-        for (let k = 0; k < count; k++)
+        for (let k = 0; k < count && (next < files.length || retryQueue.length > 0); k++)
           start()
         if (live === 0)
           settle()

@@ -40,6 +40,9 @@ export function buildSourceMap(text: string): SourceMap {
   return { lineStarts, indexToLoc }
 }
 
+const WORD_CHAR_RE = new RegExp('[^\\s(){}[\\]' + ';' + ':,.<>+\\-*%&|^!?=~\'"`/]')
+const REGEX_START_RE = new RegExp('[(:[{' + ';' + '?,=!&|^~+\\-*%<>]')
+
 // Structural tokens share the lexical regions used by the rule scanners.
 // Opaque templates and regexes retain their complete source span.
 export function tokenize(text: string): Token[] {
@@ -48,7 +51,6 @@ export function tokenize(text: string): Token[] {
     tokens.push({ type, value: text.slice(start, end), start, end })
   }
   const lexed = lexSource(text)
-  const wordCharRe = new RegExp('[^\\s(){}[\\]' + ';' + ':,.<>+\\-*%&|^!?=~\'"`/]')
   let regionIndex = 0
   let templateIndex = 0
   let i = 0
@@ -102,7 +104,7 @@ export function tokenize(text: string): Token[] {
       continue
     }
     const start = i
-    while (i < n && wordCharRe.test(text[i])) i++
+    while (i < n && WORD_CHAR_RE.test(text[i])) i++
     if (i === start)
       i++
     push('Word', start, i)
@@ -150,17 +152,24 @@ export function findMatching(text: string, start: number, open: string, close: s
           i++
           continue
         }
-        if (ch === '"' || ch === '\'') {
-          i = skipString(i, ch as '"' | '\'')
-          continue
-        }
-        if (ch === '/' && text[i + 1] === '/') {
-          i = skipLineComment(i + 2)
-          continue
-        }
-        if (ch === '/' && text[i + 1] === '*') {
-          i = skipBlockComment(i)
-          continue
+        if (tplDepth > 0) {
+          if (ch === '{') {
+            tplDepth++
+            i++
+            continue
+          }
+          if (ch === '"' || ch === '\'' || ch === '`') {
+            i = skipString(i, ch as '"' | '\'' | '`')
+            continue
+          }
+          if (ch === '/' && text[i + 1] === '/') {
+            i = skipLineComment(i + 2)
+            continue
+          }
+          if (ch === '/' && text[i + 1] === '*') {
+            i = skipBlockComment(i)
+            continue
+          }
         }
         i++
       }
@@ -190,8 +199,7 @@ export function findMatching(text: string, start: number, open: string, close: s
     }
     const prev = j >= 0 ? text[j] : ''
     // After these, a regex can start
-    const regexStartRe = new RegExp('[(:[{' + ';' + '?,=!&|^~+\\-*%<>]')
-    if (regexStartRe.test(prev))
+    if (REGEX_START_RE.test(prev))
       return true
     // Start of input
     if (prev === '')
@@ -202,16 +210,29 @@ export function findMatching(text: string, start: number, open: string, close: s
     // i points at '/'
     i++
     const n = text.length
+    let inCharClass = false
     while (i < n) {
       const ch = text[i]
       if (ch === '\\') {
         i += 2
         continue
       }
-      if (ch === '/') {
+      if (ch === '[' && !inCharClass) {
+        inCharClass = true
+        i++
+        continue
+      }
+      if (ch === ']' && inCharClass) {
+        inCharClass = false
+        i++
+        continue
+      }
+      if (ch === '/' && !inCharClass) {
         i++
         break
       }
+      if (ch === '\n')
+        break
       i++
     }
     // flags

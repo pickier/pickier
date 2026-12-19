@@ -6,9 +6,10 @@
  * the same lintFileForRun, posting each batch's issues back by file index.
  */
 import type { LintIssue, LintOptions, PickierConfig } from './types'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
+import { resetConfigCache } from './config'
 import { flushLogs } from './logger'
-import { applyRuleOverrides, loadConfigFromPath } from './utils'
+import { applyRuleOverrides, loadConfigFromPath, writeFileAtomic } from './utils'
 
 declare const self: Worker
 
@@ -26,7 +27,7 @@ async function runFormatOnly(file: string, cfg: PickierConfig, opts: LintOptions
   const fixed = formatFn(src, cfg, file)
   if (fixed !== src) {
     if (!opts.dryRun && !opts.diff) {
-      writeFileSync(file, fixed, 'utf8')
+      writeFileAtomic(file, fixed)
     }
     else {
       return [{
@@ -47,7 +48,11 @@ self.onmessage = async (event: MessageEvent) => {
   const message = event.data
   if (message.type === 'init') {
     options = message.options
+    // Reset cached config so parked workers pick up config changes or cwd changes between runs
+    resetConfigCache()
     config = loadConfigFromPath(options.config).then(cfg => applyRuleOverrides(cfg, options.ruleOverrides))
+    // Prevent unhandled rejection if init fails before a lint batch arrives; error still surfaces on `await config!`
+    config.catch(() => {})
     return
   }
 

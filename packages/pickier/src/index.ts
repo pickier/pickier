@@ -1,4 +1,4 @@
-export { config, defaultConfig } from './config'
+export { config, defaultConfig, resetConfigCache } from './config'
 export * from './format'
 export { fixText, lintText, runLint, runLintProgrammatic, runLintResult } from './linter'
 export { runFormat } from './formatter'

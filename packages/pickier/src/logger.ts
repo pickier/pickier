@@ -26,6 +26,7 @@ let pending: Promise<void> = Promise.resolve()
 export function createLazyLogger(name: string): LazyLogger {
   let logger: Logger | null = null
   let loading: Promise<Logger> | null = null
+  let queuedCount = 0
   const load = (): Promise<Logger> => {
     loading ??= import('@stacksjs/clarity').then((m) => {
       logger = new m.Logger(name, { showTags: false })
@@ -34,14 +35,24 @@ export function createLazyLogger(name: string): LazyLogger {
     return loading
   }
   const emit = (level: Level, args: unknown[]): void => {
-    if (logger) {
+    // Only bypass the queue when no earlier messages are still pending, preserving order
+    if (logger && queuedCount === 0) {
       void (logger[level] as (...a: unknown[]) => unknown)(...args)
       return
     }
+    queuedCount++
     pending = pending
       .then(load)
       .then((l) => { void (l[level] as (...a: unknown[]) => unknown)(...args) })
-      .catch(() => {})
+      .catch(() => {
+        if (level === 'error') {
+          // eslint-disable-next-line no-console
+          console.error(...args)
+        }
+      })
+      .finally(() => {
+        queuedCount = Math.max(0, queuedCount - 1)
+      })
   }
   return {
     debug: (...args) => emit('debug', args),

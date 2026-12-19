@@ -2,6 +2,7 @@ import type { PickierConfig } from './types'
 import { readdirSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 // Aliases pickier probes for — bunfig walks them in order until one matches.
 // `code-style` is the documented brand alias; `lint` plays nicely with
@@ -358,7 +359,8 @@ const RUNTIME_ENV = new Set([
   'PICKIER_CONCURRENCY',
   'PICKIER_DIAGNOSTICS',
   'PICKIER_FAIL_ON_WARNINGS',
-  'PICKIER_NO_NATIVE',
+  'PICKIER_NATIVE',
+  'PICKIER_NATIVE_BINARY',
   'PICKIER_TIMING',
   'PICKIER_NO_AUTO_CONFIG',
   'PICKIER_RULE_TIMEOUT_MS',
@@ -402,6 +404,8 @@ function deepMergeConfig(base: any, over: any): any {
     return over
   const out: Record<string, any> = { ...base }
   for (const k of Object.keys(over)) {
+    if (k === '__proto__' || k === 'constructor' || k === 'prototype')
+      continue
     out[k] = deepMergeConfig(base[k], over[k])
   }
   return out
@@ -479,43 +483,56 @@ function discoverConfigFast(cwd: string): FastConfigDiscovery {
   return { kind: 'file', path: singleMatch.path, isJson: ext === '.json' }
 }
 
-// Lazy-loaded config to avoid top-level await (enables bun --compile)
-let _config: PickierConfig | null = null
+// Lazy-loaded config cached per working directory (enables bun --compile and multi-cwd hosts)
+const _configByCwd = new Map<string, PickierConfig>()
+
+/** Clear the cached auto-discovered config (used when switching directories or reloading config). */
+export function resetConfigCache(cwd?: string): void {
+  if (cwd !== undefined)
+    _configByCwd.delete(cwd)
+  else
+    _configByCwd.clear()
+}
 
 export async function getConfig(): Promise<PickierConfig> {
-  if (!_config) {
-    const found = discoverConfigFast(process.cwd())
-    if (found.kind === 'none') {
-      _config = defaultConfig
-    }
-    else if (found.kind === 'file') {
-      try {
-        let raw: unknown
-        if (found.isJson) {
-          raw = JSON.parse(readFileSync(found.path, 'utf8'))
-        }
-        else {
-          const mod = await import(found.path)
-          raw = mod?.default ?? mod
-        }
-        if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
-          _config = deepMergeConfig(defaultConfig, raw) as PickierConfig
-        }
+  const cwd = process.cwd()
+  const cached = _configByCwd.get(cwd)
+  if (cached)
+    return cached
+
+  let resolved: PickierConfig | null = null
+  const found = discoverConfigFast(cwd)
+  if (found.kind === 'none') {
+    resolved = defaultConfig
+  }
+  else if (found.kind === 'file') {
+    try {
+      let raw: unknown
+      if (found.isJson) {
+        raw = JSON.parse(readFileSync(found.path, 'utf8'))
       }
-      catch {
-        // Fall through to bunfig on any unexpected direct-load issue
+      else {
+        const mod = await import(pathToFileURL(found.path).href)
+        raw = mod?.default ?? mod
+      }
+      if (raw !== null && typeof raw === 'object' && !Array.isArray(raw)) {
+        resolved = deepMergeConfig(defaultConfig, raw) as PickierConfig
       }
     }
-    if (!_config) {
-      const { loadConfig } = await import('bunfig')
-      _config = await loadConfig({
-        name: 'pickier',
-        alias: [...CONFIG_ALIASES],
-        defaultConfig,
-      })
+    catch {
+      // Fall through to bunfig on any unexpected direct-load issue
     }
   }
-  return _config
+  if (!resolved) {
+    const { loadConfig } = await import('bunfig')
+    resolved = await loadConfig({
+      name: 'pickier',
+      alias: [...CONFIG_ALIASES],
+      defaultConfig,
+    })
+  }
+  _configByCwd.set(cwd, resolved)
+  return resolved
 }
 
 // For backwards compatibility - synchronous access with default fallback

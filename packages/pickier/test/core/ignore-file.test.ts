@@ -37,7 +37,7 @@ describe('--ignore-path and .pickierignore support', () => {
     expect(patterns).toContain('**/*.gen.ts')
     expect(patterns).toContain('root-only/file.ts')
     expect(patterns).toContain('vendor/sub')
-    expect(patterns.some(p => p.startsWith('!'))).toBe(false)
+    expect(patterns.some(p => p.startsWith('!'))).toBe(true)
   })
 
   it('loadIgnoreFilePatterns reads explicit ignorePath or .pickierignore in cwd', () => {

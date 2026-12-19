@@ -104,8 +104,14 @@ export function formatUnifiedDiff(
   if (before === after)
     return ''
 
-  const beforeLines = before === '' ? [] : before.replace(/\r\n/g, '\n').split('\n')
-  const afterLines = after === '' ? [] : after.replace(/\r\n/g, '\n').split('\n')
+  const beforeHasTrailingNewline = before.endsWith('\n')
+  const afterHasTrailingNewline = after.endsWith('\n')
+  const beforeHasCrLf = before.includes('\r\n')
+  const afterHasCrLf = after.includes('\r\n')
+  const normBefore = before.replace(/\r\n/g, '\n')
+  const normAfter = after.replace(/\r\n/g, '\n')
+  const beforeLines = normBefore === '' ? [] : normBefore.split('\n')
+  const afterLines = normAfter === '' ? [] : normAfter.split('\n')
   if (beforeLines.length > 0 && beforeLines[beforeLines.length - 1] === '')
     beforeLines.pop()
   if (afterLines.length > 0 && afterLines[afterLines.length - 1] === '')
@@ -117,8 +123,37 @@ export function formatUnifiedDiff(
     if (ops[i]!.type !== 'equal')
       changeIndexes.push(i)
   }
-  if (changeIndexes.length === 0)
-    return ''
+  const trailingNewlineChanged = beforeHasTrailingNewline !== afterHasTrailingNewline
+  const eolStyleChanged = !trailingNewlineChanged && changeIndexes.length === 0 && beforeHasCrLf !== afterHasCrLf
+  if (changeIndexes.length === 0) {
+    if (!trailingNewlineChanged && !eolStyleChanged)
+      return ''
+    const normPath = displayPath.replace(/\\/g, '/')
+    if (trailingNewlineChanged && beforeLines.length > 0) {
+      const lastLineNum = beforeLines.length
+      const lastLine = beforeLines[lastLineNum - 1]!
+      const out = [
+        `--- a/${normPath}`,
+        `+++ b/${normPath}`,
+        `@@ -${lastLineNum},1 +${lastLineNum},1 @@`,
+        `-${lastLine}`,
+        ...(beforeHasTrailingNewline ? [] : ['\\ No newline at end of file']),
+        `+${lastLine}`,
+        ...(afterHasTrailingNewline ? [] : ['\\ No newline at end of file']),
+      ]
+      return `${out.join('\n')}\n`
+    }
+    // Line-ending-only change (CRLF <-> LF)
+    const count = beforeLines.length
+    const out = [
+      `--- a/${normPath}`,
+      `+++ b/${normPath}`,
+      `@@ -1,${count} +1,${count} @@`,
+      ...beforeLines.map(l => `-${l}${beforeHasCrLf ? '\\r' : ''}`),
+      ...afterLines.map(l => `+${l}${afterHasCrLf ? '\\r' : ''}`),
+    ]
+    return `${out.join('\n')}\n`
+  }
 
   // Group changes into hunks separated by more than 2 * contextLines equal lines
   const hunks: Array<{ start: number, end: number }> = []
@@ -159,12 +194,19 @@ export function formatUnifiedDiff(
     const newStart = newCount === 0 ? Math.max(0, firstOp.newLine - 1) : firstOp.newLine
     out.push(`@@ -${oldStart},${oldCount} +${newStart},${newCount} @@`)
     for (const op of slice) {
-      if (op.type === 'equal')
+      if (op.type === 'equal') {
         out.push(` ${op.line}`)
-      else if (op.type === 'delete')
+      }
+      else if (op.type === 'delete') {
         out.push(`-${op.line}`)
-      else
+        if (!beforeHasTrailingNewline && op.oldLine === beforeLines.length)
+          out.push('\\ No newline at end of file')
+      }
+      else {
         out.push(`+${op.line}`)
+        if (!afterHasTrailingNewline && op.newLine === afterLines.length)
+          out.push('\\ No newline at end of file')
+      }
     }
   }
 

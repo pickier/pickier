@@ -1,6 +1,7 @@
 import type { PickierConfig, PickierOptions, RuleSeverity, RulesConfigMap } from './types'
-import { readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
-import { dirname, extname, isAbsolute, join, resolve } from 'node:path'
+import { existsSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname, extname, isAbsolute, join, resolve, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { defaultConfig } from './config'
 
 /**
@@ -62,11 +63,15 @@ function globToRegex(pattern: string): RegExp {
     const ch = pattern[i]
     if (ch === '*') {
       if (pattern[i + 1] === '*') {
-        // ** matches any path segment including slashes
-        src += '.*'
-        i += 2
-        // skip optional trailing slash after **
-        if (pattern[i] === '/') i++
+        // **/ matches zero or more complete path segments (preserving slash boundaries)
+        if (pattern[i + 2] === '/') {
+          src += '(?:.*/)?'
+          i += 3
+        }
+        else {
+          src += '.*'
+          i += 2
+        }
       }
       else {
         // * matches anything except /
@@ -78,14 +83,38 @@ function globToRegex(pattern: string): RegExp {
       src += '[^/]'
       i++
     }
-    else if (ch === '[') {
-      const end = pattern.indexOf(']', i)
+    else if (ch === '{') {
+      const end = pattern.indexOf('}', i + 1)
       if (end === -1) {
+        src += '\\{'
+        i++
+      }
+      else {
+        const inner = pattern.slice(i + 1, end)
+        const parts = inner.split(',').map(p => p.replace(/[.+^${}()|\\[\]*?]/g, '\\$&'))
+        src += `(?:${parts.join('|')})`
+        i = end + 1
+      }
+    }
+    else if (ch === '[') {
+      let end = i + 1
+      if (end < pattern.length && (pattern[end] === '!' || pattern[end] === '^'))
+        end++
+      if (end < pattern.length && pattern[end] === ']')
+        end++
+      while (end < pattern.length && pattern[end] !== ']') {
+        if (pattern[end] === '\\' && end + 1 < pattern.length)
+          end += 2
+        else
+          end++
+      }
+      if (end >= pattern.length) {
         src += '\\['
         i++
       }
       else {
-        src += pattern.slice(i, end + 1)
+        const body = pattern.slice(i + 1, end)
+        src += body.startsWith('!') ? `[^${body.slice(1)}]` : `[${body}]`
         i = end + 1
       }
     }
@@ -98,7 +127,12 @@ function globToRegex(pattern: string): RegExp {
       i++
     }
   }
-  return new RegExp(`^${src}$`)
+  try {
+    return new RegExp(`^${src}$`)
+  }
+  catch {
+    return new RegExp(`^${pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`)
+  }
 }
 
 /**
@@ -164,9 +198,18 @@ type IgnoreMatcher = (absPath: string) => boolean
 
 /**
  * Walk a directory recursively, yielding file paths.
- * Skips directories matching ignore patterns.
+ * Skips directories matching ignore patterns and guards against symlink cycles.
  */
-function* walkDirWithMatcher(dir: string, ignoreMatcher: IgnoreMatcher, dot: boolean): Generator<string> {
+function* walkDirWithMatcher(dir: string, ignoreMatcher: IgnoreMatcher, dot: boolean, visited: Set<string> = new Set()): Generator<string> {
+  try {
+    const real = realpathSync(dir)
+    if (visited.has(real))
+      return
+    visited.add(real)
+  }
+  catch {
+    return
+  }
   let entries
   try {
     entries = readdirSync(dir, { withFileTypes: true })
@@ -180,7 +223,7 @@ function* walkDirWithMatcher(dir: string, ignoreMatcher: IgnoreMatcher, dot: boo
     const full = join(dir, name)
     if (ignoreMatcher(full)) continue
     if (ent.isDirectory()) {
-      yield* walkDirWithMatcher(full, ignoreMatcher, dot)
+      yield* walkDirWithMatcher(full, ignoreMatcher, dot, visited)
     }
     else if (ent.isFile()) {
       yield full
@@ -189,7 +232,7 @@ function* walkDirWithMatcher(dir: string, ignoreMatcher: IgnoreMatcher, dot: boo
       try {
         const st = statSync(full)
         if (st.isDirectory())
-          yield* walkDirWithMatcher(full, ignoreMatcher, dot)
+          yield* walkDirWithMatcher(full, ignoreMatcher, dot, visited)
         else if (st.isFile())
           yield full
       }
@@ -204,10 +247,19 @@ function* walkDir(dir: string, ignore: string[], dot: boolean, cwd: string): Gen
   yield* walkDirWithMatcher(dir, createIgnoreMatcher(ignore, cwd), dot)
 }
 
+function toRelativeFromCwd(full: string, cwd: string): string {
+  const prefix = cwd.endsWith(sep) ? cwd : `${cwd}${sep}`
+  if (full.startsWith(prefix))
+    return full.slice(prefix.length)
+  if (full.startsWith(`${cwd}/`))
+    return full.slice(cwd.length + 1)
+  return full
+}
+
 /**
  * Glob files matching the given patterns.
- * Uses Bun.Glob when running under Bun for maximum performance,
- * falls back to a pure Node fs recursive walk otherwise.
+ * Prunes ignored directories during traversal so large dependency trees
+ * (`node_modules`, `.git`, etc.) are never enumerated, and deduplicates matches.
  */
 export async function glob(patterns: string[], opts: GlobOptions = {}): Promise<string[]> {
   const cwd = resolve(opts.cwd ?? process.cwd())
@@ -216,61 +268,59 @@ export async function glob(patterns: string[], opts: GlobOptions = {}): Promise<
   const absolute = opts.absolute ?? true
   const ignoreMatcher = createIgnoreMatcher(ignore, cwd)
 
-  // Fast path: Bun.Glob (available in Bun runtime)
-  if (typeof (globalThis as any).Bun?.Glob !== 'undefined') {
-    const BunGlob = (globalThis as any).Bun.Glob
-    const results: string[] = []
-    for (const pattern of patterns) {
-      // An existing path names that literal file, even with glob characters
-      // (for example a dynamic route such as [slug].stx). Bun.Glob
-      // matches from `cwd`, so an absolute path, or one outside it, would
-      // otherwise find nothing - and the file would silently go unlinted.
-      const literal = isAbsolute(pattern) ? pattern : join(cwd, pattern)
-      const target = statSync(literal, { throwIfNoEntry: false })
-      if (target?.isFile()) {
-        if (!ignoreMatcher(literal))
-          results.push(absolute ? literal : (literal.startsWith(`${cwd}/`) ? literal.slice(cwd.length + 1) : literal))
-        continue
-      }
-      const scanCwd = target?.isDirectory() ? literal : cwd
-      const g = new BunGlob(target?.isDirectory() ? '**/*' : pattern)
-      for await (const file of g.scan({ cwd: scanCwd, dot, onlyFiles: opts.onlyFiles ?? true, followSymlinks: false })) {
-        const full = isAbsolute(file) ? file : join(scanCwd, file)
-        const rel = full.startsWith(`${cwd}/`) ? full.slice(cwd.length + 1) : full
-        if (ignoreMatcher(full)) continue
-        results.push(absolute ? full : rel)
-      }
+  const results: string[] = []
+  const seen = new Set<string>()
+  const pushResult = (full: string): void => {
+    const out = absolute ? full : toRelativeFromCwd(full, cwd)
+    if (!seen.has(out)) {
+      seen.add(out)
+      results.push(out)
     }
-    return results
   }
 
-  // Fallback: Node fs recursive walk
-  const results: string[] = []
   for (const pattern of patterns) {
-    const full = isAbsolute(pattern) ? pattern : join(cwd, pattern)
-    const target = statSync(full, { throwIfNoEntry: false })
-    // Existing files and directories take precedence over glob syntax here too.
-    if (target || !/[*?[{]/.test(pattern)) {
-      try {
-        const st = statSync(full)
-        if (!st.isDirectory()) {
-          const rel = full.startsWith(`${cwd}/`) ? full.slice(cwd.length + 1) : full
-          if (!ignoreMatcher(full))
-            results.push(absolute ? full : rel)
-        }
-        else {
-          for (const f of walkDir(full, ignore, dot, cwd))
-            results.push(absolute ? f : (f.startsWith(`${cwd}/`) ? f.slice(cwd.length + 1) : f))
-        }
-      }
-      catch { /* skip missing */ }
+    // An existing literal path takes precedence over glob syntax (e.g. [slug].stx)
+    const literal = isAbsolute(pattern) ? pattern : join(cwd, pattern)
+    const target = statSync(literal, { throwIfNoEntry: false })
+    if (target?.isFile()) {
+      if (!ignoreMatcher(literal))
+        pushResult(literal)
       continue
     }
-    const re = globToRegex(pattern)
-    for (const f of walkDir(cwd, ignore, dot, cwd)) {
-      const rel = f.startsWith(`${cwd}/`) ? f.slice(cwd.length + 1) : f
-      if (re.test(rel) || re.test(rel.replace(/\\/g, '/')))
-        results.push(absolute ? f : rel)
+    if (target?.isDirectory()) {
+      for (const f of walkDirWithMatcher(literal, ignoreMatcher, dot))
+        pushResult(f)
+      continue
+    }
+    if (!/[*?[{]/.test(pattern))
+      continue
+
+    // Extract the longest static directory prefix before any glob metacharacter so
+    // absolute globs outside `cwd` (e.g. `/tmp/dir/*.ts`) and scoped globs (`src/**/*.ts`)
+    // walk only the target subtree while still pruning ignored directories.
+    const posixPattern = toPosixPath(pattern)
+    const magicIdx = posixPattern.search(/[*?[{]/)
+    let walkRoot = cwd
+    let matchPattern = posixPattern
+    if (magicIdx > 0) {
+      const slashBeforeMagic = posixPattern.lastIndexOf('/', magicIdx)
+      if (slashBeforeMagic >= 0) {
+        const prefixDir = slashBeforeMagic === 0 ? '/' : posixPattern.slice(0, slashBeforeMagic)
+        const resolvedPrefix = isAbsolute(prefixDir) ? prefixDir : join(cwd, prefixDir)
+        if (statSync(resolvedPrefix, { throwIfNoEntry: false })?.isDirectory()) {
+          walkRoot = resolvedPrefix
+          matchPattern = posixPattern.slice(slashBeforeMagic + 1)
+        }
+      }
+    }
+
+    const re = globToRegex(matchPattern)
+    const walkRootPrefix = walkRoot.endsWith(sep) ? walkRoot : `${walkRoot}${sep}`
+    for (const f of walkDirWithMatcher(walkRoot, ignoreMatcher, dot)) {
+      const relToRoot = f.startsWith(walkRootPrefix) ? f.slice(walkRootPrefix.length) : toRelativeFromCwd(f, cwd)
+      const relToCwd = toRelativeFromCwd(f, cwd)
+      if (re.test(relToRoot) || re.test(toPosixPath(relToRoot)) || re.test(toPosixPath(relToCwd)) || re.test(toPosixPath(f)))
+        pushResult(f)
     }
   }
   return results
@@ -283,20 +333,37 @@ export async function glob(patterns: string[], opts: GlobOptions = {}): Promise<
  *   await Promise.all(items.map(x => limit(() => process(x))))
  */
 export function createLimiter(concurrency: number): <T>(fn: () => Promise<T>) => Promise<T> {
+  const maxConcurrent = Number.isFinite(concurrency) && concurrency >= 1 ? Math.floor(concurrency) : 1
   let active = 0
   const queue: Array<() => void> = []
+  let head = 0
 
   const next = () => {
-    if (queue.length > 0 && active < concurrency) {
+    if (head < queue.length && active < maxConcurrent) {
       active++
-      queue.shift()!()
+      const task = queue[head++]!
+      if (head > 64 && head * 2 >= queue.length) {
+        queue.splice(0, head)
+        head = 0
+      }
+      task()
     }
   }
 
   return <T>(fn: () => Promise<T>): Promise<T> => {
     return new Promise<T>((resolve, reject) => {
       const run = () => {
-        fn().then(
+        let p: Promise<T>
+        try {
+          p = fn()
+        }
+        catch (err) {
+          active--
+          reject(err)
+          next()
+          return
+        }
+        Promise.resolve(p).then(
           (val) => {
             active--
             resolve(val)
@@ -309,7 +376,7 @@ export function createLimiter(concurrency: number): <T>(fn: () => Promise<T>) =>
           },
         )
       }
-      if (active < concurrency) {
+      if (active < maxConcurrent) {
         active++
         run()
       }
@@ -335,6 +402,13 @@ export interface EnvConfig {
   readonly WORKERS: number | null
 }
 
+function parsePositiveIntEnv(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw === '')
+    return fallback
+  const n = Number(raw)
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback
+}
+
 export const ENV: EnvConfig = {
   /** Enable verbose trace logging. Set PICKIER_TRACE=1 to enable. */
   get TRACE(): boolean {
@@ -342,15 +416,15 @@ export const ENV: EnvConfig = {
   },
   /** Glob timeout in milliseconds. Default: 8000ms */
   get TIMEOUT_MS(): number {
-    return Number(process.env.PICKIER_TIMEOUT_MS || '8000')
+    return parsePositiveIntEnv(process.env.PICKIER_TIMEOUT_MS, 8000)
   },
   /** Per-rule timeout in milliseconds. Default: 5000ms */
   get RULE_TIMEOUT_MS(): number {
-    return Number(process.env.PICKIER_RULE_TIMEOUT_MS || '5000')
+    return parsePositiveIntEnv(process.env.PICKIER_RULE_TIMEOUT_MS, 5000)
   },
   /** Parallel file processing concurrency. Default: 8 */
   get CONCURRENCY(): number {
-    return Number(process.env.PICKIER_CONCURRENCY) || 8
+    return parsePositiveIntEnv(process.env.PICKIER_CONCURRENCY, 8)
   },
   /** Enable diagnostics mode. Set PICKIER_DIAGNOSTICS=1 to enable. */
   get DIAGNOSTICS(): boolean {
@@ -667,8 +741,47 @@ export function mergeConfig(base: PickierConfig, override: PickierOptions): Pick
   } as PickierConfig
 }
 
+function stripJsonc(raw: string): string {
+  // Strip // and /* */ comments outside strings, plus trailing commas before } or ]
+  let out = ''
+  let i = 0
+  let inStr = false
+  while (i < raw.length) {
+    const ch = raw[i]!
+    if (inStr) {
+      out += ch
+      if (ch === '\\' && i + 1 < raw.length) {
+        out += raw[++i]!
+      }
+      else if (ch === '"') {
+        inStr = false
+      }
+      i++
+      continue
+    }
+    if (ch === '"') {
+      inStr = true
+      out += ch
+      i++
+      continue
+    }
+    if (ch === '/' && raw[i + 1] === '/') {
+      while (i < raw.length && raw[i] !== '\n') i++
+      continue
+    }
+    if (ch === '/' && raw[i + 1] === '*') {
+      i += 2
+      while (i + 1 < raw.length && !(raw[i] === '*' && raw[i + 1] === '/')) i++
+      i = Math.min(raw.length, i + 2)
+      continue
+    }
+    out += ch
+    i++
+  }
+  return out.replace(/,(\s*[}\]])/g, '$1')
+}
+
 // Cached copy of defaultConfig for NO_AUTO_CONFIG fast path
-// Avoids re-allocating mergeConfig({}) on every call
 let _cachedDefaultConfig: PickierConfig | null = null
 
 export async function loadConfigFromPath(pathLike: string | undefined): Promise<PickierConfig> {
@@ -694,25 +807,30 @@ export async function loadConfigFromPath(pathLike: string | undefined): Promise<
   }
 
   const abs = isAbsolute(pathLike) ? pathLike : resolve(process.cwd(), pathLike)
+  if (!existsSync(abs)) {
+    console.error(`[pickier:warn] Config file not found: ${abs}. Using default config values.`)
+    return mergeConfig(defaultConfig, {})
+  }
   const ext = extname(abs).toLowerCase()
 
-  if (ext === '.json') {
+  if (ext === '.json' || ext === '.jsonc') {
     try {
       const raw = readFileSync(abs, 'utf8')
-      return mergeConfig(defaultConfig, JSON.parse(raw) as PickierOptions)
+      const parsed = JSON.parse(ext === '.jsonc' ? stripJsonc(raw) : raw) as PickierOptions
+      return mergeConfig(defaultConfig, parsed)
     }
-    catch {
-      console.warn(`[pickier:warn] Config file not found: ${abs}. Using default config values.`)
+    catch (err: any) {
+      console.error(`[pickier:warn] Failed to parse config file ${abs}: ${err?.message || err}. Using default config values.`)
       return mergeConfig(defaultConfig, {})
     }
   }
 
   try {
-    const mod = await import(abs)
+    const mod = await import(pathToFileURL(abs).href)
     return mergeConfig(defaultConfig, (mod.default || mod) as PickierOptions)
   }
-  catch {
-    console.warn(`[pickier:warn] Config file not found: ${abs}. Using default config values.`)
+  catch (err: any) {
+    console.error(`[pickier:warn] Failed to load config file ${abs}: ${err?.message || err}. Using default config values.`)
     return mergeConfig(defaultConfig, {})
   }
 }
@@ -721,6 +839,13 @@ export function expandPatterns(patterns: string[]): string[] {
   return patterns.map((p) => {
     const hasMagic = /[*?[\]{}()!]/.test(p)
     if (hasMagic)
+      return p
+    // Check filesystem first so directories containing dots (e.g. `packages/v1.0`) are treated as directories
+    const abs = isAbsolute(p) ? p : resolve(process.cwd(), p)
+    const st = statSync(abs, { throwIfNoEntry: false })
+    if (st?.isDirectory())
+      return `${p.replace(/\/$/, '')}/**/*`
+    if (st?.isFile())
       return p
     // If it's a file-like input with extension, keep as-is
     if (/\.[A-Z0-9]+$/i.test(p))
@@ -733,7 +858,7 @@ export function isCodeFile(file: string, allowedExts: Set<string>): boolean {
   const idx = file.lastIndexOf('.')
   if (idx < 0)
     return false
-  const ext = file.slice(idx)
+  const ext = file.slice(idx).toLowerCase()
   return allowedExts.has(ext)
 }
 
@@ -747,6 +872,7 @@ function toPosixPath(p: string): string {
 
 interface CompiledIgnorePattern {
   raw: string
+  negated: boolean
   kind: 'extension' | 'segment' | 'suffix' | 'path' | 'regex'
   value: string
   regex?: RegExp
@@ -755,34 +881,41 @@ interface CompiledIgnorePattern {
 function compileIgnoreGlobs(ignoreGlobs: readonly string[]): CompiledIgnorePattern[] {
   const compiled: CompiledIgnorePattern[] = []
   for (const g of ignoreGlobs) {
-    const gg = toPosixPath(g.trim())
-    if (!gg || gg.startsWith('!'))
+    let gg = toPosixPath(g.trim())
+    if (!gg)
       continue
+    let negated = false
+    if (gg.startsWith('!') && !gg.startsWith('!(')) {
+      negated = true
+      gg = gg.slice(1).trim()
+      if (!gg)
+        continue
+    }
 
     // Literal files and directories are relative to the project root unless absolute.
     if (!/[*?[\]{}]|[+@!]\(/.test(gg)) {
-      compiled.push({ raw: gg, kind: 'path', value: gg.replace(/\/$/, '') })
+      compiled.push({ raw: g.trim(), negated, kind: 'path', value: gg.replace(/\/$/, '') })
       continue
     }
 
     // handle file extension patterns like **/*.test.ts or **/*.spec.ts
     const filePattern = gg.match(/^\*\*\/\*\.([^/*?[\]{}]+)$/)
     if (filePattern) {
-      compiled.push({ raw: gg, kind: 'extension', value: filePattern[1] })
+      compiled.push({ raw: g.trim(), negated, kind: 'extension', value: filePattern[1] })
       continue
     }
 
     // handle patterns like any-depth/name/any-depth (including dot-prefixed names)
     const m = gg.match(/^\*\*\/([^/*?[\]{}]+)\/\*\*$/)
     if (m) {
-      compiled.push({ raw: gg, kind: 'segment', value: m[1] })
+      compiled.push({ raw: g.trim(), negated, kind: 'segment', value: m[1] })
       continue
     }
 
     // handle any-depth/name (no trailing any-depth)
     const m2 = gg.match(/^\*\*\/([^/*?[\]{}]+)\/?$/)
     if (m2) {
-      compiled.push({ raw: gg, kind: 'suffix', value: m2[1].replace(/\/$/, '') })
+      compiled.push({ raw: g.trim(), negated, kind: 'suffix', value: m2[1].replace(/\/$/, '') })
       continue
     }
 
@@ -790,8 +923,8 @@ function compileIgnoreGlobs(ignoreGlobs: readonly string[]): CompiledIgnorePatte
     if (/[+@!]\(/.test(gg))
       continue
 
-    // General wildcard fallback (e.g. `src/*.gen.ts`, `**/foo-*.ts`)
-    compiled.push({ raw: gg, kind: 'regex', value: gg, regex: globToRegex(gg) })
+    // General wildcard fallback (e.g. `src/*.gen.ts`, `**/foo-*.ts`, `**/*.{ts,js}`)
+    compiled.push({ raw: g.trim(), negated, kind: 'regex', value: gg, regex: globToRegex(gg) })
   }
   return compiled
 }
@@ -803,32 +936,37 @@ export function parseIgnoreFileContent(content: string): string[] {
   const patterns: string[] = []
   for (const rawLine of content.split(/\r?\n/)) {
     const line = rawLine.trim()
-    if (!line || line.startsWith('#') || line.startsWith('!'))
+    if (!line || line.startsWith('#'))
       continue
-    const normalized = toPosixPath(line)
+    const isNegated = line.startsWith('!')
+    const body = isNegated ? line.slice(1).trim() : line
+    if (!body)
+      continue
+    const prefix = isNegated ? '!' : ''
+    const normalized = toPosixPath(body)
     // Root-anchored pattern like `/dist/` or `/src/generated.ts`
     if (normalized.startsWith('/')) {
-      patterns.push(normalized.slice(1).replace(/\/$/, ''))
+      patterns.push(`${prefix}${normalized.slice(1).replace(/\/$/, '')}`)
       continue
     }
     // Directory-only pattern like `generated/` or `foo/bar/`
     if (normalized.endsWith('/')) {
       const stripped = normalized.slice(0, -1)
-      patterns.push(stripped.includes('/') ? stripped : `**/${stripped}/**`)
+      patterns.push(`${prefix}${stripped.includes('/') ? stripped : `**/${stripped}/**`}`)
       continue
     }
     // Wildcard without path separator like `*.min.js` or `*.gen.ts`
-    if (!normalized.includes('/') && /[*?[\]]/.test(normalized)) {
-      patterns.push(`**/${normalized}`)
+    if (!normalized.includes('/') && /[*?[\]{}]/.test(normalized)) {
+      patterns.push(`${prefix}**/${normalized}`)
       continue
     }
     // Bare directory/file name without path separator
     if (!normalized.includes('/')) {
-      patterns.push(`**/${normalized}`)
-      patterns.push(`**/${normalized}/**`)
+      patterns.push(`${prefix}**/${normalized}`)
+      patterns.push(`${prefix}**/${normalized}/**`)
       continue
     }
-    patterns.push(normalized)
+    patterns.push(`${prefix}${normalized}`)
   }
   return patterns
 }
@@ -843,8 +981,11 @@ export function loadIgnoreFilePatterns(ignorePath?: string, cwd: string = proces
     : resolve(cwd, '.pickierignore')
   try {
     const st = statSync(target, { throwIfNoEntry: false })
-    if (!st?.isFile())
+    if (!st?.isFile()) {
+      if (ignorePath)
+        console.error(`[pickier:warn] Ignore file not found: ${target}`)
       return []
+    }
     return parseIgnoreFileContent(readFileSync(target, 'utf8'))
   }
   catch {
@@ -882,6 +1023,7 @@ export function createIgnoreMatcher(
 
   // Patterns that survive an outside-the-project scan, where a project's own
   // `docs/**` or test globs must not be applied to arbitrary external paths.
+  const alwaysRaw = new Set<string>(ALWAYS_IGNORES)
   const universalRaw = new Set<string>([...UNIVERSAL_IGNORES, ...ALWAYS_IGNORES, ...alwaysApplyGlobs])
   const absoluteCwd = resolve(cwd)
   const normalizedCwd = toPosixPath(absoluteCwd).replace(/\/$/, '')
@@ -889,6 +1031,7 @@ export function createIgnoreMatcher(
   // The strings each pattern tests for, built once rather than per path
   const tests = compiled.map(pattern => ({
     pattern,
+    always: alwaysRaw.has(pattern.raw) && !pattern.negated,
     universal: universalRaw.has(pattern.raw),
     suffix: pattern.kind === 'extension' ? `.${pattern.value}` : `/${pattern.value}`,
     inner: `/${pattern.value}/`,
@@ -910,35 +1053,33 @@ export function createIgnoreMatcher(
       : normalizedAbs.slice(normalizedCwd.length)
     const activeTests = isOutsideProject ? outsideTests : tests
 
+    let ignored = false
     for (let i = 0; i < activeTests.length; i++) {
-      const { pattern, suffix, inner, path } = activeTests[i]!
+      const { pattern, always, suffix, inner, path } = activeTests[i]!
+      let matched = false
 
       if (pattern.kind === 'path') {
-        if (normalizedAbs === path || normalizedAbs.startsWith(`${path}/`))
-          return true
-        continue
+        matched = normalizedAbs === path || normalizedAbs.startsWith(`${path}/`)
       }
-
-      if (pattern.kind === 'extension') {
-        if (rel.endsWith(suffix))
-          return true
-        continue
+      else if (pattern.kind === 'extension') {
+        matched = rel.endsWith(suffix)
       }
-
-      if (pattern.kind === 'segment' || pattern.kind === 'suffix') {
-        if (rel.includes(inner) || rel.endsWith(suffix))
-          return true
-        continue
+      else if (pattern.kind === 'segment' || pattern.kind === 'suffix') {
+        matched = rel.includes(inner) || rel.endsWith(suffix)
       }
-
-      if (pattern.kind === 'regex' && pattern.regex) {
+      else if (pattern.kind === 'regex' && pattern.regex) {
         const relWithoutLeadingSlash = rel.startsWith('/') ? rel.slice(1) : rel
-        if (pattern.regex.test(relWithoutLeadingSlash) || pattern.regex.test(normalizedAbs))
+        matched = pattern.regex.test(relWithoutLeadingSlash) || pattern.regex.test(normalizedAbs)
+      }
+
+      if (matched) {
+        if (always)
           return true
+        ignored = !pattern.negated
       }
     }
 
-    return false
+    return ignored
   }
 }
 
@@ -956,6 +1097,10 @@ const CORE_RULE_OVERRIDE_MAP: Record<string, keyof PickierConfig['rules']> = {
   'noDebugger': 'noDebugger',
   'no-console': 'noConsole',
   'noConsole': 'noConsole',
+  'indent': 'indent',
+  'style/indent': 'indent',
+  'quotes': 'quotes',
+  'style/quotes': 'quotes',
   'curly': 'curly',
   'no-unused-capturing-group': 'noUnusedCapturingGroup',
   'noUnusedCapturingGroup': 'noUnusedCapturingGroup',

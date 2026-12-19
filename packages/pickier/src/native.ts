@@ -3,7 +3,7 @@ import { chmodSync, existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { plannedCheckRules } from './linter'
 import { hasBrowserGlobs } from './rules/stx/reactivity'
-import { resolveRuleSeverity } from './utils'
+import { ENV, resolveRuleSeverity } from './utils'
 
 /**
  * The native lint engine: `pickier-zig lint-batch` (packages/zig), which
@@ -109,7 +109,10 @@ export interface NativeRequest {
  * the engine is sent what the TypeScript rule reads.
  */
 const CONFIG_OPTIONS: Record<string, (cfg: PickierConfig) => unknown> = {
-  'pickier/sort-exports': cfg => (cfg.pluginRules?.['pickier/sort-exports'] as any)?.[1] || {},
+  'pickier/sort-exports': (cfg) => {
+    const entry = (cfg.pluginRules?.['pickier/sort-exports'] ?? cfg.pluginRules?.['sort-exports']) as any
+    return (Array.isArray(entry) ? entry[1] : undefined) || {}
+  },
 }
 
 function ruleSetting(cfg: PickierConfig, r: { id: string, severity?: 'error' | 'warning', options?: unknown }): NativeRequest['rules'][number] {
@@ -177,11 +180,19 @@ export function nativePlan(cfg: PickierConfig, options: LintOptions): NativePlan
   if (!binary)
     return null
 
+  const hasCustomTailwind = Boolean(
+    (cfg.tailwind?.callees && cfg.tailwind.callees.length > 0)
+    || (cfg.tailwind?.attributes && cfg.tailwind.attributes.length > 0),
+  )
   const builtins = builtinSeverities(cfg)
   const rules: NativeRequest['rules'] = []
   const positions: number[] = []
   let hybrid = false
   plannedCheckRules(cfg).forEach((r, position) => {
+    if (r.id === 'pickier/sort-tailwind-classes' && hasCustomTailwind) {
+      hybrid = true
+      return
+    }
     if (CODE_PLUGINS.has(r.plugin) && NATIVE_RULES.has(r.id)) {
       rules.push(ruleSetting(cfg, r))
       positions.push(position)
@@ -218,11 +229,12 @@ export function nativeBinary(): string | null {
     return existsSync(process.env.PICKIER_NATIVE_BINARY) ? process.env.PICKIER_NATIVE_BINARY : null
   const platform = `${process.platform}-${process.arch}`
   const exe = process.platform === 'win32' ? 'pickier-native.exe' : 'pickier-native'
+  const zigDevExe = process.platform === 'win32' ? 'pickier-zig.exe' : 'pickier-zig'
   const candidates = [
     // from the bundle (dist/*.js) and from source (src/*.ts)
     resolve(__dirname, 'native', platform, exe),
     resolve(__dirname, '../dist/native', platform, exe),
-    resolve(__dirname, '../../zig/zig-out/bin/pickier-zig'),
+    resolve(__dirname, '../../zig/zig-out/bin', zigDevExe),
   ]
   return candidates.find(p => existsSync(p)) ?? null
 }
@@ -235,24 +247,56 @@ export function nativeBinary(): string | null {
  * With `positions`, each issue also carries `pos`: its rule's position in the
  * run's plan (-1 for a built-in check), for mergeIssues.
  */
+function nativeTimeoutMs(): number {
+  return Math.max(30_000, ENV.TIMEOUT_MS * 4)
+}
+
 export function lintNative(files: string[], request: NativeRequest, binary: string, threads?: number, positions?: number[]): Array<LintIssue[] | null> | null {
+  const bunSpawnSync = (globalThis as any).Bun?.spawnSync
+  if (typeof bunSpawnSync !== 'function')
+    return null
   const input = Buffer.from(nativeInput(files, request, threads))
-  const r = startable(binary, () => Bun.spawnSync([binary, 'lint-batch'], { stdin: input, stdout: 'pipe', stderr: 'pipe' }))
+  const r = startable(binary, () => bunSpawnSync([binary, 'lint-batch'], { stdin: input, stdout: 'pipe', stderr: 'pipe', timeout: nativeTimeoutMs() }))
   if (!r || r.exitCode !== 0)
     return null
   return decodeNative(r.stdout.toString(), files, positions)
 }
 
 /** lintNative, leaving this thread free while the engine runs. */
-export async function lintNativeAsync(files: string[], request: NativeRequest, binary: string, positions?: number[]): Promise<Array<LintIssue[] | null> | null> {
-  const input = Buffer.from(nativeInput(files, request))
-  const proc = startable(binary, () => Bun.spawn([binary, 'lint-batch'], { stdin: input, stdout: 'pipe', stderr: 'ignore' }))
+export async function lintNativeAsync(files: string[], request: NativeRequest, binary: string, positions?: number[], threads?: number): Promise<Array<LintIssue[] | null> | null> {
+  const bunSpawn = (globalThis as any).Bun?.spawn
+  if (typeof bunSpawn !== 'function')
+    return null
+  const input = Buffer.from(nativeInput(files, request, threads))
+  const proc = startable(binary, () => bunSpawn([binary, 'lint-batch'], { stdin: input, stdout: 'pipe', stderr: 'pipe' }))
   if (!proc)
     return null
-  const [out, exitCode] = await Promise.all([new Response(proc.stdout).text(), proc.exited])
-  if (exitCode !== 0)
-    return null
-  return decodeNative(out, files, positions)
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    try {
+      proc.kill()
+    }
+    catch {
+      // Process may have already exited
+    }
+  }, nativeTimeoutMs())
+  try {
+    const outPromise = new Response(proc.stdout).text()
+    const errPromise = new Response(proc.stderr).text()
+    const [out, errText, exitCode] = await Promise.all([outPromise, errPromise, proc.exited])
+    if (timedOut || exitCode !== 0) {
+      if (ENV.TRACE && errText) {
+        // eslint-disable-next-line no-console
+        console.error(`[pickier:native] exit=${exitCode} timedOut=${timedOut} stderr=${errText.trim()}`)
+      }
+      return null
+    }
+    return decodeNative(out, files, positions)
+  }
+  finally {
+    clearTimeout(timer)
+  }
 }
 
 /**
@@ -302,29 +346,47 @@ function decodeNative(json: string, files: string[], positions?: number[]): Arra
   // strings for ruleId and message, severity (0 error, 1 warning), help (-1
   // for none) and the rule's index in the request (-1 for a built-in check) -
   // built back into the issue objects the linter makes.
-  return out.map((file, f) => {
-    if (file === null)
+  const decoded: Array<LintIssue[] | null> = new Array(out.length)
+  for (let f = 0; f < out.length; f++) {
+    const file = out[f]
+    if (file === null) {
+      decoded[f] = null
+      continue
+    }
+    if (typeof file !== 'object' || !Array.isArray(file.s) || !Array.isArray(file.i) || file.i.length % 7 !== 0)
       return null
     const { s: strings, i: n } = file
     const filePath = files[f]!
     const issues: LintIssue[] = []
     for (let k = 0; k < n.length; k += 7) {
+      const ruleStrIdx = n[k + 2]!
+      const msgStrIdx = n[k + 3]!
+      const helpStrIdx = n[k + 5]!
+      const posIdx = n[k + 6]!
+      if (ruleStrIdx < 0 || ruleStrIdx >= strings.length || msgStrIdx < 0 || msgStrIdx >= strings.length)
+        return null
+      if (helpStrIdx >= strings.length)
+        return null
       const issue: LintIssue = {
         filePath,
         line: n[k]!,
         column: n[k + 1]!,
-        ruleId: strings[n[k + 2]!]!,
-        message: strings[n[k + 3]!]!,
+        ruleId: strings[ruleStrIdx]!,
+        message: strings[msgStrIdx]!,
         severity: n[k + 4] === 0 ? 'error' : 'warning',
       }
-      if (n[k + 5]! >= 0)
-        issue.help = strings[n[k + 5]!]
-      if (positions)
-        (issue as PlannedIssue).pos = n[k + 6]! < 0 ? -1 : positions[n[k + 6]!]!
+      if (helpStrIdx >= 0)
+        issue.help = strings[helpStrIdx]
+      if (positions) {
+        if (posIdx >= positions.length)
+          return null
+        ;(issue as PlannedIssue).pos = posIdx < 0 ? -1 : positions[posIdx]!
+      }
       issues.push(issue)
     }
-    return issues
-  })
+    decoded[f] = issues
+  }
+  return decoded
 }
 
 /** An issue with its rule's position in the run's plan (-1: a built-in check). */
