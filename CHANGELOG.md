@@ -1,3 +1,13 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.4.1...v0.4.2)
+
+## 🐛 Bug Fixes
+
+- **style**: handle arrow block callbacks inside multi-line if conditions ([32f4b1e](https://github.com/pickier/pickier/commit/32f4b1e)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.4.0...v0.4.1)
 
 ## ✨ Features
