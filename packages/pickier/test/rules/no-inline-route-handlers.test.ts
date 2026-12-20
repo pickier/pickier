@@ -74,6 +74,51 @@ describe('pickier/no-inline-route-handlers', () => {
       relativeFilePath: 'app/Actions/Projects/SearchAction.ts',
       actionName: 'SearchAction',
     })
+    // Acronyms & webhooks must not be mangled by singularization (e.g. `ses` -> `SesWebhookAction`, never `CreateSAction`)
+    expect(deriveActionTarget('routes/email.ts', 'POST', '/webhooks/email/ses')).toEqual({
+      actionSpecifier: 'Actions/Email/SesWebhookAction',
+      relativeFilePath: 'app/Actions/Email/SesWebhookAction.ts',
+      actionName: 'SesWebhookAction',
+    })
+    // File-extension routes should not get a `List` prefix
+    expect(deriveActionTarget('routes/api.ts', 'GET', '/robots.txt')).toEqual({
+      actionSpecifier: 'Actions/RobotsTxtAction',
+      relativeFilePath: 'app/Actions/RobotsTxtAction.ts',
+      actionName: 'RobotsTxtAction',
+    })
+  })
+
+  it('inherits enclosing route.group({ prefix }) when deriving Action paths and preserves import blank lines', async () => {
+    const root = makeTempRepo(true)
+    const routePath = join(root, 'routes', 'api.ts')
+    writeFileSync(join(root, 'app', 'Support', 'cards.ts'), 'export async function searchCards(_q: string) { return [] }\n')
+
+    const source = `import { route } from '@stacksjs/router'
+import { searchCards } from '../app/Support/cards'
+
+route.group({ prefix: '/cards', middleware: ['auth'] }, () => {
+  route.get('/search', async (request: any) => {
+    const q = request.string('q')
+    return { cards: await searchCards(q) }
+  })
+})
+`
+    writeFileSync(routePath, source)
+    const result = await runLintProgrammatic([routePath], { fix: true, reporter: 'json' })
+    expect(result.issues.filter(i => i.ruleId === 'pickier/no-inline-route-handlers')).toEqual([])
+
+    const rewrittenRoute = readFileSync(routePath, 'utf8')
+    expect(rewrittenRoute).toBe(`import { route } from '@stacksjs/router'
+
+route.group({ prefix: '/cards', middleware: ['auth'] }, () => {
+  route.get('/search', 'Actions/Cards/SearchAction')
+})
+`)
+    const actionPath = join(root, 'app', 'Actions', 'Cards', 'SearchAction.ts')
+    expect(existsSync(actionPath)).toBe(true)
+    const actionSource = readFileSync(actionPath, 'utf8')
+    expect(actionSource).toContain(`import { searchCards } from '../../Support/cards'`)
+    expect(actionSource).toContain('async handle(request) {')
   })
 
   it('flags multi-line inline handlers in Stacks projects and allows 1-line handlers and Action strings', async () => {
@@ -248,6 +293,40 @@ export default new Action({
     const fixed = stacksRouteHygieneRule.fix!(source, { filePath: actionPath, config: defaultConfig })
     expect(fixed).toContain('async handle(request) {')
     expect(fixed).not.toContain('request: any')
+    // Ensure diagnostic message has no duplicated parentheses
+    expect(issues.some(i => i.message.includes('))(...)'))).toBe(false)
+  })
+
+  it('auto-fixes inline new URL(request.url).searchParams.get, relative defaults imports, and prunes unused RequestInstance imports', () => {
+    const root = makeTempRepo(true)
+    const actionPath = join(root, 'app', 'Actions', 'ResumeAction.ts')
+    const source = `import type { RequestInstance } from '@stacksjs/types'
+import { Action } from '@stacksjs/actions/runtime'
+import { helper } from '../../storage/framework/defaults/app/Actions/helper'
+
+export default new Action({
+  name: 'ResumeAction',
+  method: 'GET',
+  async handle(request: RequestInstance) {
+    const token = new URL(request.url, 'http://localhost').searchParams.get('token')
+    const query = \`SELECT id FROM items
+WHERE token = \${token} AND active = 1\`
+    return { token, query, helper }
+  },
+})
+`
+    const issues = stacksRouteHygieneRule.check(source, { filePath: actionPath, config: defaultConfig })
+    // Multi-line SQL template coalesces to a single interpolated SQL diagnostic
+    const sqlIssues = issues.filter(i => i.message.includes('SQL'))
+    expect(sqlIssues.length).toBe(1)
+    expect(sqlIssues[0]!.message).toContain('interpolated raw SQL')
+    expect(issues.some(i => i.message.includes('@stacksjs/defaults/app/Actions/helper'))).toBe(true)
+
+    const fixed = stacksRouteHygieneRule.fix!(source, { filePath: actionPath, config: defaultConfig })
+    expect(fixed).not.toContain('RequestInstance')
+    expect(fixed).toContain(`import { helper } from '@stacksjs/defaults/app/Actions/helper'`)
+    expect(fixed).toContain(`const token = request.get('token')`)
+    expect(fixed).toContain('async handle(request) {')
   })
 
   it('passes cleanly on idiomatic Stacks Actions without false positives', () => {
