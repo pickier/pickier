@@ -2,6 +2,7 @@ import type { PickierConfig, RuleContext } from './types'
 import { maskNonCode } from './lexer'
 import { ShellContinuation } from './rules/shell/_continuation'
 import { shellSourceLines } from './rules/shell/_shared'
+import { formatPaddingLinesBetweenStatements } from './rules/style/padding-line-between-statements'
 import { applyTextEdits, parseStx } from './rules/stx/_parser'
 import {
   attributeQuotesRule,
@@ -1589,6 +1590,13 @@ export function formatCode(src: string, cfg: PickierConfig, filePath: string): s
       lines = lines.slice(first)
     lines = formatImportLines(lines) ?? lines
     joined = processCodeLinesFused(lines, cfg).join('\n')
+    const paddingCfg = cfg.pluginRules?.['style/padding-line-between-statements']
+      ?? cfg.pluginRules?.['padding-line-between-statements']
+    const paddingSeverity = Array.isArray(paddingCfg) ? paddingCfg[0] : paddingCfg
+    if (paddingSeverity && paddingSeverity !== 'off') {
+      const paddingOpts = Array.isArray(paddingCfg) ? paddingCfg[1] : undefined
+      joined = formatPaddingLinesBetweenStatements(joined, paddingOpts)
+    }
     return applyFinalNewline(joined, cfg)
   }
 

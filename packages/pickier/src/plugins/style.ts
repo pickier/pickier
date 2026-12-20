@@ -35,6 +35,7 @@ import { noTrailingSpaces } from '../rules/style/no-trailing-spaces'
 import { objectCurlySpacingRule } from '../rules/style/object-curly-spacing'
 import { operatorLinebreakRule } from '../rules/style/operator-linebreak'
 import { paddedBlocksRule } from '../rules/style/padded-blocks'
+import { paddingLineBetweenStatementsRule } from '../rules/style/padding-line-between-statements'
 import { quotePropsRule } from '../rules/style/quote-props'
 import { restSpreadSpacingRule } from '../rules/style/rest-spread-spacing'
 import { semiSpacingRule } from '../rules/style/semi-spacing'
@@ -103,6 +104,7 @@ export const stylePlugin: PickierPlugin = {
     'operator-linebreak': codeOnly(operatorLinebreakRule),
     'multiline-ternary': codeOnly(multilineTernaryRule),
     'padded-blocks': codeOnly(paddedBlocksRule),
+    'padding-line-between-statements': codeOnly(paddingLineBetweenStatementsRule),
     'lines-between-class-members': codeOnly(linesBetweenClassMembersRule),
     // Expression rules
     'no-mixed-operators': codeOnly(noMixedOperatorsRule),
