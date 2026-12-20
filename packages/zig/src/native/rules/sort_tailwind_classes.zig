@@ -38,7 +38,7 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
         for (classes.items) |cls| try keyed.append(a, .{
             .cls = cls,
             .group = groupIndex(cls),
-            .variant = variantPriority(cls) orelse return error.Declined,
+            .variant = variantPriority(cls),
         });
         try requireAsciiOrder(keyed.items);
         std.sort.block(Keyed, keyed.items, {}, lessThan);
@@ -106,6 +106,9 @@ const Prefixes = struct { words: []const []const u8, exact: bool, group: u32 };
 
 /// GROUP_ORDER: `^(a|b|...)$` (exact) or `^(a|b|...)` (prefix), first match wins.
 const group_order = [_]Prefixes{
+    .{ .exact = false, .group = 5, .words = &.{ "overflow-ellipsis", "overflow-clip" } },
+    .{ .exact = false, .group = 8, .words = &.{"bg-blend"} },
+    .{ .exact = false, .group = 10, .words = &.{ "border-collapse", "border-separate", "border-spacing" } },
     .{ .exact = true, .group = 0, .words = &.{ "block", "inline", "inline-block", "flex", "inline-flex", "grid", "inline-grid", "flow-root", "contents", "hidden", "table", "table-caption", "table-cell", "table-column", "table-column-group", "table-footer-group", "table-header-group", "table-row-group", "table-row", "list-item", "subgrid" } },
     .{ .exact = false, .group = 1, .words = &.{ "container", "columns", "break-after", "break-before", "break-inside", "box-decoration", "box-border", "box-content", "float", "clear", "isolation", "object", "overflow", "overscroll", "position", "inset", "top", "right", "bottom", "left", "start", "end", "z-", "aspect", "order" } },
     .{ .exact = true, .group = 1, .words = &.{ "static", "fixed", "absolute", "relative", "sticky" } },
@@ -174,16 +177,12 @@ fn isVariantChar(c: u8) bool {
     return (c >= 'a' and c <= 'z') or (c >= '0' and c <= '9');
 }
 
-/// `getVariantPriority`: from `/^([a-z0-9][-a-z0-9]{0,50}:)+(?!\[)/`. Null for
-/// a `constructor` variant, which the TypeScript lookup table finds on
-/// `Object.prototype` and turns the priority into a string.
-fn variantPriority(cls: []const u8) ?u32 {
+/// `getVariantPriority`: from `/^([a-z0-9][-a-z0-9]{0,50}:)+(?!\[)/`.
+fn variantPriority(cls: []const u8) u32 {
     var total: u32 = 10;
     var count: usize = 0;
-    var constructors: usize = 0;
     // The last segment, which `(?!\[)` may give back
     var last_add: u32 = 0;
-    var last_constructor = false;
     var i: usize = 0;
     while (i < cls.len and isVariantChar(cls[i])) {
         var j = i + 1;
@@ -191,8 +190,6 @@ fn variantPriority(cls: []const u8) ?u32 {
         if (j >= cls.len or cls[j] != ':') break;
         const seg = cls[i..j];
         last_add = if (std.mem.eql(u8, seg, "sm")) 1 else if (std.mem.eql(u8, seg, "md")) 2 else if (std.mem.eql(u8, seg, "lg")) 3 else if (std.mem.eql(u8, seg, "xl")) 4 else if (std.mem.eql(u8, seg, "2xl")) 5 else 20;
-        last_constructor = std.mem.eql(u8, seg, "constructor");
-        if (last_constructor) constructors += 1;
         total += last_add;
         count += 1;
         i = j + 1;
@@ -200,10 +197,8 @@ fn variantPriority(cls: []const u8) ?u32 {
     if (i < cls.len and cls[i] == '[' and count > 0) {
         count -= 1;
         total -= last_add;
-        if (last_constructor) constructors -= 1;
     }
     if (count == 0) return 0;
-    if (constructors > 0) return null;
     return total;
 }
 

@@ -44,12 +44,7 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
         // An opening brace alone on its line
         if (line_has_open and std.mem.eql(u8, trimmed, "{") and i > 0) {
             const prev = text.trim(lines[i - 1]);
-            // Standalone block scopes: the previous line is empty or a comment
-            if (prev.len == 0 or std.mem.startsWith(u8, prev, "//") or std.mem.startsWith(u8, prev, "/*") or std.mem.endsWith(u8, prev, "*/"))
-                continue;
-            const last = prev[prev.len - 1];
-            // `prevLine.match(/[=:]\s*$/)` - the line is trimmed, so its last character
-            if (last != '{' and last != ',' and last != '(' and last != '=' and last != ':' and last != '[') {
+            if (isBlockHeaderLine(prev)) {
                 try out.append(a, .{
                     .line = @intCast(i + 1),
                     .column = 1,
@@ -60,6 +55,78 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
             }
         }
     }
+}
+
+fn skipWs(s: []const u8, start: usize) usize {
+    var i = start;
+    while (i < s.len) {
+        const n = text.whitespaceLenAt(s, i);
+        if (n == 0) break;
+        i += n;
+    }
+    return i;
+}
+
+fn matchWordPrefix(s: []const u8, kw: []const u8) bool {
+    return std.mem.startsWith(u8, s, kw) and (s.len == kw.len or !text.isWordByte(s[kw.len]));
+}
+
+fn stripLeadingWord(s: []const u8, kw: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, s, kw)) return null;
+    const after = skipWs(s, kw.len);
+    if (after == kw.len) return null;
+    return s[after..];
+}
+
+fn isBlockHeaderLine(prev: []const u8) bool {
+    if (prev.len == 0 or std.mem.startsWith(u8, prev, "//") or std.mem.startsWith(u8, prev, "/*") or std.mem.endsWith(u8, prev, "*/"))
+        return false;
+    const last = prev[prev.len - 1];
+    if (last == '{' or last == ',' or last == '(' or last == '=' or last == ':' or last == '[' or last == ';')
+        return false;
+    if (std.mem.endsWith(u8, prev, "=>")) return true;
+    for ([_][]const u8{ "else", "try", "finally", "do", "catch", "static" }) |kw| {
+        if (std.mem.endsWith(u8, prev, kw)) {
+            if (prev.len == kw.len or !text.isWordByte(prev[prev.len - kw.len - 1]))
+                return true;
+        }
+    }
+    var cur = prev;
+    if (stripLeadingWord(cur, "export")) |r| cur = r;
+    if (stripLeadingWord(cur, "default")) |r| cur = r;
+    if (stripLeadingWord(cur, "declare")) |r| cur = r;
+    if (stripLeadingWord(cur, "abstract")) |r| cur = r;
+    if (stripLeadingWord(cur, "async")) |r| cur = r;
+    for ([_][]const u8{ "function", "class", "interface", "namespace", "module", "enum", "if", "else", "for", "while", "switch", "catch", "with" }) |kw| {
+        if (matchWordPrefix(cur, kw)) return true;
+    }
+    // Method modifiers: (public|private|protected|static|readonly|override|async|get|set)+ ident (<...>)? (
+    var mod = prev;
+    var had_mod = false;
+    while (true) {
+        var matched = false;
+        for ([_][]const u8{ "public", "private", "protected", "static", "readonly", "override", "async", "get", "set" }) |m| {
+            if (stripLeadingWord(mod, m)) |r| {
+                mod = r;
+                had_mod = true;
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) break;
+    }
+    if (had_mod and mod.len > 0 and (std.ascii.isAlphabetic(mod[0]) or mod[0] == '_' or mod[0] == '$')) {
+        var k: usize = 1;
+        while (k < mod.len and text.isIdentByte(mod[k])) k += 1;
+        k = skipWs(mod, k);
+        if (k < mod.len and mod[k] == '<') {
+            if (std.mem.indexOfScalarPos(u8, mod, k + 1, '>')) |gt| {
+                k = skipWs(mod, gt + 1);
+            } else return false;
+        }
+        if (k < mod.len and mod[k] == '(') return true;
+    }
+    return false;
 }
 
 /// `/\}\s+(?:else|catch|finally)\b/.test(s)`

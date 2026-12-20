@@ -91,13 +91,13 @@ describe('markdown/no-space-in-links fixer', () => {
 })
 
 describe('regexp/no-useless-lazy fixer', () => {
-  it('removes useless lazy quantifiers at pattern end or before $ while ignoring strings', () => {
+  it('removes useless lazy quantifiers before $ while preserving trailing lazy quantifiers without $', () => {
     const src = 'const a = /foo+?$/\nconst b = /bar*?/\n'
     const fixed = noUselessLazy.fix!(src, ctx)
-    expect(fixed).toBe('const a = /foo+$/\nconst b = /bar*/\n')
-    expect(noUselessLazy.check(fixed, ctx)).toEqual([])
+    expect(fixed).toBe('const a = /foo+$/\nconst b = /bar*?/\n')
+    expect(noUselessLazy.check('const a = /foo+$/\n', ctx)).toEqual([])
     expect(noUselessLazy.fix!(fixed, ctx)).toBe(fixed)
-    expect(noUselessLazy.fix!('const s = \'/not+?/\'\n', ctx)).toBe('const s = \'/not+?/\'\n')
+    expect(noUselessLazy.fix!('const s = \'/not+?$/\'\n', ctx)).toBe('const s = \'/not+?$/\'\n')
   })
 })
 

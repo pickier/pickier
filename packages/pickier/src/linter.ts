@@ -1020,14 +1020,19 @@ function getPluginDefinitions(cfg: PickierConfig): PickierPlugin[] {
     const userPlugins = cfg.plugins.filter(p => typeof p !== 'string') as PickierPlugin[]
     if (userPlugins.length === 0)
       return builtIns
-    // Preserve built-in plugins while allowing user plugins with matching names
-    // to override them (placed ahead so their rules take precedence).
-    const overrideNames = new Set(userPlugins.map(p => p.name))
-    const merged: PickierPlugin[] = [...userPlugins]
-    for (const p of builtIns) {
-      if (!overrideNames.has(p.name))
-        merged.push(p)
+    // Preserve built-in plugins while placing non-empty user plugins ahead so
+    // custom rules with matching names take precedence over built-in ones.
+    // An empty `{ name: 'regexp', rules: {} }` stub referencing a built-in name
+    // simply keeps the built-in plugin intact.
+    const builtInNames = new Set(builtIns.map(p => p.name))
+    const merged: PickierPlugin[] = []
+    for (const p of userPlugins) {
+      const hasRules = p.rules && Object.keys(p.rules).length > 0
+      if (!hasRules && builtInNames.has(p.name))
+        continue
+      merged.push(p)
     }
+    merged.push(...builtIns)
     return merged
   }
 

@@ -27,6 +27,11 @@ const GROUP_ORDER: Array<[RegExp, number]> = [
   // ── Variants / responsive prefixes (always last within their class) ──────
   // handled separately via prefix stripping
 
+  // ── More-specific multi-word prefixes that would otherwise be shadowed ────
+  [/^(overflow-ellipsis|overflow-clip)/, 5],
+  [/^(bg-blend)/, 8],
+  [/^(border-collapse|border-separate|border-spacing)/, 10],
+
   // ── Layout ───────────────────────────────────────────────────────────────
   [/^(block|inline|inline-block|flex|inline-flex|grid|inline-grid|flow-root|contents|hidden|table|table-caption|table-cell|table-column|table-column-group|table-footer-group|table-header-group|table-row-group|table-row|list-item|subgrid)$/, 0],
   [/^(container|columns|break-after|break-before|break-inside|box-decoration|box-border|box-content|float|clear|isolation|object|overflow|overscroll|position|inset|top|right|bottom|left|start|end|z-|aspect|order)/, 1],
@@ -109,19 +114,23 @@ function getGroupIndex(cls: string): number {
   return 99 // unknown — sort last
 }
 
+const RESPONSIVE_ORDER: Record<string, number> = Object.assign(Object.create(null), {
+  sm: 1,
+  md: 2,
+  lg: 3,
+  xl: 4,
+  '2xl': 5,
+})
+
 function getVariantPriority(cls: string): number {
   const match = cls.match(VARIANT_RE)
   if (!match)
     return 0
   const variants = match[0].slice(0, -1).split(':')
-  // Responsive variants get higher priority (sort after base classes)
-  const responsiveOrder: Record<string, number> = {
-    sm: 1, md: 2, lg: 3, xl: 4, '2xl': 5,
-  }
   let priority = 10
   for (const v of variants) {
-    if (responsiveOrder[v] !== undefined)
-      priority += responsiveOrder[v]
+    if (RESPONSIVE_ORDER[v] !== undefined)
+      priority += RESPONSIVE_ORDER[v]
     else
       priority += 20 // state variants (hover, focus, dark, etc.)
   }
@@ -133,6 +142,7 @@ interface ClassSortKey {
   variant: number
 }
 
+const MAX_SORT_KEY_CACHE = 10_000
 const sortKeyCache = new Map<string, ClassSortKey>()
 
 function getClassSortKey(cls: string): ClassSortKey {
@@ -143,6 +153,8 @@ function getClassSortKey(cls: string): ClassSortKey {
     group: getGroupIndex(cls),
     variant: getVariantPriority(cls),
   }
+  if (sortKeyCache.size >= MAX_SORT_KEY_CACHE)
+    sortKeyCache.clear()
   sortKeyCache.set(cls, key)
   return key
 }
@@ -305,11 +317,6 @@ function parseClasses(value: string): string[] {
   return classes
 }
 
-function isSorted(classes: string[]): boolean {
-  const sorted = sortClasses(classes)
-  return classes.every((c, i) => c === sorted[i])
-}
-
 // ---------------------------------------------------------------------------
 // Rule implementation
 // ---------------------------------------------------------------------------
@@ -331,7 +338,8 @@ export const sortTailwindClassesRule: RuleModule = {
       const classes = parseClasses(value)
       if (classes.length < 2)
         continue
-      if (!isSorted(classes)) {
+      const sortedClasses = sortClasses(classes)
+      if (!classes.every((c, i) => c === sortedClasses[i])) {
         // Calculate line/column from start offset
         const before = content.slice(0, start)
         const line = (before.match(/\n/g) ?? []).length + 1
@@ -343,7 +351,7 @@ export const sortTailwindClassesRule: RuleModule = {
           line,
           column,
           ruleId: 'pickier/sort-tailwind-classes',
-          message: `Tailwind classes are not in the recommended order. Expected: "${sortClasses(classes).join(' ')}"`,
+          message: `Tailwind classes are not in the recommended order. Expected: "${sortedClasses.join(' ')}"`,
           severity: 'warning',
           help: 'Run with --fix to automatically sort Tailwind classes, or reorder them manually.',
         })
@@ -364,9 +372,12 @@ export const sortTailwindClassesRule: RuleModule = {
 
     for (const { value, start, end } of sorted) {
       const classes = parseClasses(value)
-      if (classes.length < 2 || isSorted(classes))
+      if (classes.length < 2)
         continue
-      const sortedValue = sortClasses(classes).join(' ')
+      const sortedClasses = sortClasses(classes)
+      if (classes.every((c, i) => c === sortedClasses[i]))
+        continue
+      const sortedValue = sortedClasses.join(' ')
       result = result.slice(0, start) + sortedValue + result.slice(end)
     }
 

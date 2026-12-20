@@ -28,7 +28,15 @@ export const sortHeritageClausesRule: RuleModule = {
 
     const compileCustom = Object.fromEntries(Object.entries(customGroups).map(([g, p]) => {
       const arr = Array.isArray(p) ? p : [p]
-      const regs = arr.map(s => new RegExp(s))
+      const regs: RegExp[] = []
+      for (const s of arr) {
+        try {
+          regs.push(new RegExp(s))
+        }
+        catch {
+          // Ignore invalid user regex pattern
+        }
+      }
       return [g, regs]
     })) as Record<string, RegExp[]>
 
@@ -87,8 +95,10 @@ export const sortHeritageClausesRule: RuleModule = {
       const orderByGroup = names
         .map((n, i) => ({ n, g: groups[i], i }))
         .sort((a, b) => {
-          const gi = flatGroups.indexOf(a.g)
-          const gj = flatGroups.indexOf(b.g)
+          const giRaw = flatGroups.indexOf(a.g)
+          const gjRaw = flatGroups.indexOf(b.g)
+          const gi = giRaw === -1 ? flatGroups.length : giRaw
+          const gj = gjRaw === -1 ? flatGroups.length : gjRaw
           if (gi !== gj)
             return gi - gj
           return cmp(a.n, b.n)

@@ -27,6 +27,7 @@ const Options = struct {
     type: SortType = .alphabetical,
     desc: bool = false,
     ignore_case: bool = false,
+    partition_by_newline: bool = true,
 };
 
 pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) anyerror!void {
@@ -36,6 +37,8 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
     if (opts.type == .unsorted) return;
 
     const lines = try text.splitLines(a, ctx.content);
+    var block_lines: std.ArrayList([]const u8) = .empty;
+    var block_indices: std.ArrayList(usize) = .empty;
     var keys: std.ArrayList(Key) = .empty;
     var order: std.ArrayList(u32) = .empty;
 
@@ -43,10 +46,24 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
     while (i < lines.len) {
         while (i < lines.len and !isExportLine(lines[i])) i += 1;
         if (i >= lines.len) break;
+        block_lines.clearRetainingCapacity();
+        block_indices.clearRetainingCapacity();
         var j = i;
-        while (j < lines.len and isExportLine(lines[j])) j += 1;
+        while (j < lines.len) {
+            if (isExportLine(lines[j])) {
+                try block_lines.append(a, lines[j]);
+                try block_indices.append(a, j);
+                j += 1;
+                continue;
+            }
+            if (!opts.partition_by_newline and text.trim(lines[j]).len == 0) {
+                j += 1;
+                continue;
+            }
+            break;
+        }
 
-        const block = lines[i..j];
+        const block = block_lines.items;
         if (block.len > 1) {
             keys.clearRetainingCapacity();
             order.clearRetainingCapacity();
@@ -58,7 +75,7 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
             for (block, order.items, 0..) |line, s, k| {
                 if (std.mem.eql(u8, line, block[s])) continue;
                 try out.append(a, .{
-                    .line = @intCast(i + k + 1),
+                    .line = @intCast(block_indices.items[k] + 1),
                     .column = 1,
                     .rule_id = rule_id,
                     .message = "Export statements are not sorted.",
@@ -95,6 +112,9 @@ fn parseOptions(value: ?std.json.Value) Options {
         opts.desc = o == .string and std.mem.eql(u8, o.string, "desc");
     }
     if (obj.get("ignoreCase")) |c| opts.ignore_case = truthy(c);
+    if (obj.get("partitionByNewLine")) |p| {
+        opts.partition_by_newline = !(p == .bool and !p.bool);
+    }
     return opts;
 }
 

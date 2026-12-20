@@ -24,7 +24,8 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
         while (parts.next()) |part| {
             const spec = text.trim(part);
             if (spec.len == 0) continue;
-            const name = text.trim(beforeAs(spec));
+            const name = localName(spec);
+            if (name.len == 0) continue;
             const gop = try seen.getOrPut(name);
             if (gop.found_existing) {
                 const at = std.mem.indexOf(u8, line, name).?;
@@ -51,11 +52,22 @@ fn skipSpace(s: []const u8, start: usize) usize {
     return i;
 }
 
-/// `/^\s*import\s*\{([^}]*)\}\s*from\s*['"][^'"]+['"]/`: the capture.
+/// `/^\s*import(?:\s+type)?\s*\{([^}]*)\}\s*from\s*['"][^'"]+['"]/`: the capture.
 fn namedImports(line: []const u8) ?[]const u8 {
     var i = skipSpace(line, 0);
     if (!std.mem.startsWith(u8, line[i..], "import")) return null;
-    i = skipSpace(line, i + "import".len);
+    i += "import".len;
+    const after_import = skipSpace(line, i);
+    if (after_import > i and std.mem.startsWith(u8, line[after_import..], "type")) {
+        const after_type = skipSpace(line, after_import + "type".len);
+        if (after_type > after_import + "type".len or (after_type < line.len and line[after_type] == '{')) {
+            i = after_type;
+        } else {
+            i = after_import;
+        }
+    } else {
+        i = after_import;
+    }
     if (i >= line.len or line[i] != '{') return null;
     const close = std.mem.indexOfScalarPos(u8, line, i + 1, '}') orelse return null;
     const j = skipSpace(line, close + 1);
@@ -64,9 +76,13 @@ fn namedImports(line: []const u8) ?[]const u8 {
     return line[i + 1 .. close];
 }
 
-/// `s.split(/\s+as\s+/i)[0]`: up to the first whitespace run that is
-/// followed by `as` and more whitespace.
-fn beforeAs(s: []const u8) []const u8 {
+/// Local binding name of a specifier (strips leading `type `, takes alias after ` as ` if any).
+fn localName(spec: []const u8) []const u8 {
+    var s = text.trim(spec);
+    if (std.mem.startsWith(u8, s, "type") and s.len > 4 and text.whitespaceLenAt(s, 4) > 0) {
+        s = text.trim(s[4..]);
+    }
+    var last_after_as: ?[]const u8 = null;
     var i: usize = 0;
     while (i < s.len) {
         const n = text.whitespaceLenAt(s, i);
@@ -74,12 +90,14 @@ fn beforeAs(s: []const u8) []const u8 {
             i += 1;
             continue;
         }
-        const run = i;
         const end = skipSpace(s, i);
-        if (end + 2 < s.len and (s[end] == 'a' or s[end] == 'A') and (s[end + 1] == 's' or s[end + 1] == 'S') and
-            text.whitespaceLenAt(s, end + 2) > 0)
-            return s[0..run];
+        if (end + 2 < s.len and (s[end] == 'a' or s[end] == 'A') and (s[end + 1] == 's' or s[end + 1] == 'S')) {
+            const ws_after = text.whitespaceLenAt(s, end + 2);
+            if (ws_after > 0) {
+                last_after_as = text.trim(s[end + 2 + ws_after ..]);
+            }
+        }
         i = end;
     }
-    return s;
+    return last_after_as orelse s;
 }

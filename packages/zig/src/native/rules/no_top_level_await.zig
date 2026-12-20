@@ -34,11 +34,57 @@ fn nextInteresting(code: []const u16, from: usize) ?usize {
     return null;
 }
 
+fn isInsideExpressionAsyncArrow(code: []const u16, await_pos: usize) bool {
+    var p_depth: usize = 0;
+    var b_depth: usize = 0;
+    var k = await_pos;
+    while (k > 1) {
+        k -= 1;
+        const ch = code[k];
+        if (ch == ';' or ch == '{' or ch == '}') return false;
+        if (ch == ')') {
+            p_depth += 1;
+        } else if (ch == '(') {
+            if (p_depth > 0) p_depth -= 1;
+        } else if (ch == ']') {
+            b_depth += 1;
+        } else if (ch == '[') {
+            if (b_depth > 0) b_depth -= 1;
+        } else if (ch == '>' and code[k - 1] == '=' and p_depth == 0 and b_depth == 0) {
+            var h_paren: usize = 0;
+            var h_angle: usize = 0;
+            var j = k - 1;
+            while (j > 0) {
+                j -= 1;
+                const hc = code[j];
+                if (hc == ';' or hc == '{' or hc == '}') return false;
+                if (hc == ')') {
+                    h_paren += 1;
+                } else if (hc == '(') {
+                    if (h_paren > 0) h_paren -= 1 else return false;
+                } else if (hc == '>') {
+                    h_angle += 1;
+                } else if (hc == '<') {
+                    if (h_angle > 0) h_angle -= 1;
+                } else if (h_paren == 0 and h_angle == 0 and hc == 'c' and j >= 4 and
+                    code[j - 4] == 'a' and code[j - 3] == 's' and code[j - 2] == 'y' and code[j - 1] == 'n')
+                {
+                    const before_ok = j - 4 == 0 or !js.isIdent(code[j - 5]);
+                    const after_ok = j + 1 >= code.len or !js.isIdent(code[j + 1]);
+                    if (before_ok and after_ok) return true;
+                }
+            }
+            return false;
+        }
+    }
+    return false;
+}
+
 pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) anyerror!void {
     // `ctx.filePath.split('.').pop()`: the text after the last dot
     const path = ctx.file_path;
     const ext = if (std.mem.lastIndexOfScalar(u8, path, '.')) |dot| path[dot + 1 ..] else path;
-    const exts = [_][]const u8{ "ts", "tsx", "mts", "cts", "js", "mjs", "cjs" };
+    const exts = [_][]const u8{ "ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs" };
     for (exts) |e| {
         if (std.mem.eql(u8, ext, e)) break;
     } else return;
@@ -66,27 +112,31 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
                 if (!js.startsWith(code[at..], "await")) continue;
                 i = at + 5;
                 if (depth != 0) continue;
-                const before = code[at -| 6..at];
-                const trimmed = js.trimEnd(before);
-                // `/for\s+$/` on the six units before
-                const for_await = trimmed.len < before.len and js.endsWith(trimmed, "for");
                 const boundary_before = at == 0 or !js.isIdent(code[at - 1]);
                 const boundary_after = at + 5 >= code.len or !js.isIdent(code[at + 5]);
-                if (!for_await and boundary_before and boundary_after) {
-                    var k = counted_to;
-                    while (js.indexOfScalarFrom(code[0..at], k, '\n')) |nl| {
-                        line += 1;
-                        line_start = nl + 1;
-                        k = nl + 1;
+                if (boundary_before and boundary_after) {
+                    var prev = at;
+                    while (prev > 0 and js.isWs(code[prev - 1])) prev -= 1;
+                    const is_property = prev > 0 and code[prev - 1] == '.';
+                    const is_for_await = prev < at and prev >= 3 and
+                        code[prev - 3] == 'f' and code[prev - 2] == 'o' and code[prev - 1] == 'r' and
+                        (prev == 3 or !js.isIdent(code[prev - 4]));
+                    if (!is_property and !is_for_await and !isInsideExpressionAsyncArrow(code, at)) {
+                        var k = counted_to;
+                        while (js.indexOfScalarFrom(code[0..at], k, '\n')) |nl| {
+                            line += 1;
+                            line_start = nl + 1;
+                            k = nl + 1;
+                        }
+                        counted_to = at;
+                        try out.append(ctx.allocator, .{
+                            .line = line,
+                            .column = @intCast(at - line_start + 1),
+                            .rule_id = "ts/no-top-level-await",
+                            .message = "Do not use top-level await",
+                            .severity = .@"error",
+                        });
                     }
-                    counted_to = at;
-                    try out.append(ctx.allocator, .{
-                        .line = line,
-                        .column = @intCast(at - line_start + 1),
-                        .rule_id = "ts/no-top-level-await",
-                        .message = "Do not use top-level await",
-                        .severity = .@"error",
-                    });
                 }
             },
         }

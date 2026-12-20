@@ -35,7 +35,11 @@ export const sortExportsRule: RuleModule = {
   meta: { docs: 'Ensure contiguous export statements are sorted consistently.' },
   check: (text, ctx) => {
     const issues: ReturnType<RuleModule['check']> = []
-    const opts: Options = ((ctx.config.pluginRules?.['pickier/sort-exports'] as any)?.[1]) || {}
+    const opts: Options = (ctx.options as Options | undefined)
+      || ((ctx.config.pluginRules?.['pickier/sort-exports'] as any)?.[1])
+      || ((ctx.config.pluginRules?.['sort-exports'] as any)?.[1])
+      || {}
+    const partitionByNewLine = opts.partitionByNewLine !== false
 
     const lines = text.split(/\r?\n/)
     let i = 0
@@ -54,11 +58,12 @@ export const sortExportsRule: RuleModule = {
           j++
           continue
         }
-        // Non-export line
-        if (opts.partitionByNewLine && ln.trim() === '')
-          break // end this block due to blank line
-        else
-          break // contiguous block ends on first non-export
+        // Blank line only continues the block when partitionByNewLine is explicitly false
+        if (!partitionByNewLine && ln.trim() === '') {
+          j++
+          continue
+        }
+        break
       }
 
       if (block.length > 1) {
@@ -86,7 +91,12 @@ export const sortExportsRule: RuleModule = {
     return issues
   },
   fix: (text, ctx) => {
-    const opts: Options = ((ctx.config.pluginRules?.['pickier/sort-exports'] as any)?.[1]) || {}
+    const opts: Options = (ctx.options as Options | undefined)
+      || ((ctx.config.pluginRules?.['pickier/sort-exports'] as any)?.[1])
+      || ((ctx.config.pluginRules?.['sort-exports'] as any)?.[1])
+      || {}
+    const partitionByNewLine = opts.partitionByNewLine !== false
+    const eol = text.includes('\r\n') ? '\r\n' : '\n'
     const lines = text.split(/\r?\n/)
     const out = [...lines]
 
@@ -96,7 +106,6 @@ export const sortExportsRule: RuleModule = {
       if (i >= out.length)
         break
 
-      // const start = i
       const blockIdx: number[] = []
       let j = i
       while (j < out.length) {
@@ -106,10 +115,11 @@ export const sortExportsRule: RuleModule = {
           j++
           continue
         }
-        if (opts.partitionByNewLine && ln.trim() === '')
-          break
-        else
-          break
+        if (!partitionByNewLine && ln.trim() === '') {
+          j++
+          continue
+        }
+        break
       }
 
       if (blockIdx.length > 1) {
@@ -127,6 +137,6 @@ export const sortExportsRule: RuleModule = {
       i = j + 1
     }
 
-    return out.join('\n')
+    return out.join(eol)
   },
 }

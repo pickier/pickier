@@ -23,7 +23,6 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
     const lexed = try lexer.lexSource(a, s);
     var lines: re.Lines = .{ .content = s };
     var flat: std.ArrayList(u8) = .empty;
-    var collapsed: std.ArrayList(u8) = .empty;
     var atoms: std.ArrayList(u8) = .empty;
 
     for (lexed.regions) |region| {
@@ -31,9 +30,9 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
         const idx = region.start - 1;
         const patt = s[region.start..region.end];
 
-        // flat = patt.replace(/\[.*?\]/g, '')
+        // flat = patt.replace(/\[(?:\\.|[^\]\\])*\]/g, '_')
         flat.clearRetainingCapacity();
-        try removeClasses(a, patt, &flat);
+        try replaceClassesWithUnderscore(a, patt, &flat);
         const f = flat.items;
         if (std.mem.indexOf(u8, f, ".+?\\s*") != null or std.mem.indexOf(u8, f, "\\s*.+?") != null or
             std.mem.indexOf(u8, f, ".*\\s*") != null or std.mem.indexOf(u8, f, "\\s*.*") != null)
@@ -42,19 +41,8 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
             continue;
         }
 
-        // collapsed = flat.replace(/\s+/g, '')
-        collapsed.clearRetainingCapacity();
-        var k: usize = 0;
-        while (k < f.len) {
-            const w = text.whitespaceLenAt(f, k);
-            if (w > 0) {
-                k += w;
-            } else {
-                try collapsed.append(a, f[k]);
-                k += 1;
-            }
-        }
-        if (hasAdjacentWildcards(collapsed.items)) {
+        // Preserve literal spaces (do not strip whitespace before adjacent wildcard check)
+        if (hasAdjacentWildcards(f)) {
             try report(out, a, &lines, idx, msg_adjacent);
             continue;
         }
@@ -74,22 +62,31 @@ fn report(out: *std.ArrayList(types.Issue), a: std.mem.Allocator, lines: *re.Lin
     try out.append(a, .{ .line = p.line, .column = p.column, .rule_id = rule_id, .message = message, .severity = .@"error" });
 }
 
-/// `s.replace(/\[.*?\]/g, '')`: a `[` through the first `]` after it, unless
-/// a line terminator comes first.
-fn removeClasses(a: std.mem.Allocator, s: []const u8, out: *std.ArrayList(u8)) !void {
-    // A `[` before this index already failed to find its `]`, and so does
-    // every `[` up to the same line terminator
-    var no_close_before: usize = 0;
+/// `s.replace(/\[(?:\\.|[^\]\\])*\]/g, '_')`: a character class respecting escapes.
+fn replaceClassesWithUnderscore(a: std.mem.Allocator, s: []const u8, out: *std.ArrayList(u8)) !void {
     var i: usize = 0;
     while (i < s.len) {
-        if (s[i] == '[' and i >= no_close_before) {
+        if (s[i] == '[') {
             var j = i + 1;
-            while (j < s.len and s[j] != ']' and !re.isLineTerminatorAt(s, j)) j += 1;
-            if (j < s.len and s[j] == ']') {
+            var closed = false;
+            while (j < s.len) {
+                if (s[j] == '\\') {
+                    const n = re.dotLenAt(s, j + 1);
+                    if (n == 0) break;
+                    j += 1 + n;
+                    continue;
+                }
+                if (s[j] == ']') {
+                    closed = true;
+                    break;
+                }
+                j += 1;
+            }
+            if (closed) {
+                try out.append(a, '_');
                 i = j + 1;
                 continue;
             }
-            no_close_before = j;
         }
         try out.append(a, s[i]);
         i += 1;

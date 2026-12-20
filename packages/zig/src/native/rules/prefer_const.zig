@@ -98,9 +98,9 @@ pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) an
     }
 }
 
-/// `/\w/`
+/// `/[$\w]/`
 inline fn isWord(c: u8) bool {
-    return text.isWordByte(c);
+    return text.isIdentByte(c);
 }
 
 /// `\s*` from `i` in a plain string.
@@ -223,37 +223,23 @@ fn parseParts(a: Allocator, body: []const u8) !?[]const Part {
     return parts.items;
 }
 
-/// `line.search(/\bname\b/)` with `$` escaped (a literal `$`, not a word character).
+/// `line.search(/(?<![$\w])name(?![$\w])/)`
 fn wordSearch(line: []const u8, name: []const u8) ?usize {
     var from: usize = 0;
     while (std.mem.indexOfPos(u8, line, from, name)) |p| {
-        if (boundaryAt(line, p) and boundaryAt(line, p + name.len)) return p;
+        const before_ok = p == 0 or !isWord(line[p - 1]);
+        const after_ok = p + name.len >= line.len or !isWord(line[p + name.len]);
+        if (before_ok and after_ok) return p;
         from = p + 1;
     }
     return null;
 }
 
-/// `\b` at offset `i` of `s`.
-fn boundaryAt(s: []const u8, i: usize) bool {
-    const before = i > 0 and isWord(s[i - 1]);
-    const after = i < s.len and isWord(s[i]);
-    return before != after;
-}
-
-/// Whether `s` (a plain string or a `Rest`) has `lit` at `k`.
-fn hasAt(src: anytype, k: usize, lit: []const u8) bool {
-    if (k + lit.len > src.len()) return false;
-    for (lit, 0..) |c, j| {
-        if (src.at(k + j) != c) return false;
-    }
-    return true;
-}
-
-/// One of the assignment operators at `k` (`=` alone covers `==` and `=>`).
+/// One of the assignment operators at `k` (`=` excludes `==` and `=>`).
 fn assignOpAt(src: anytype, k: usize) bool {
     if (k >= src.len()) return false;
     return switch (src.at(k)) {
-        '=' => true,
+        '=' => !(k + 1 < src.len() and (src.at(k + 1) == '=' or src.at(k + 1) == '>')),
         '>' => hasAt(src, k, ">>>=") or hasAt(src, k, ">>="),
         '*' => hasAt(src, k, "**=") or hasAt(src, k, "*="),
         '<' => hasAt(src, k, "<<="),
@@ -263,6 +249,15 @@ fn assignOpAt(src: anytype, k: usize) bool {
         '+', '-', '/', '%', '^' => hasAt(src, k + 1, "="),
         else => false,
     };
+}
+
+/// Whether `s` (a plain string or a `Rest`) has `lit` at `k`.
+fn hasAt(src: anytype, k: usize, lit: []const u8) bool {
+    if (k + lit.len > src.len()) return false;
+    for (lit, 0..) |c, j| {
+        if (src.at(k + j) != c) return false;
+    }
+    return true;
 }
 
 fn incDecAt(src: anytype, k: usize) bool {
@@ -317,9 +312,7 @@ fn restSkipSpaceBack(rest: Rest, from: usize, lo: usize) usize {
     return i;
 }
 
-/// `(?:^|[^$\w])(?:\+\+|--)\s*` ending at rest index `o` - as the rule
-/// builds it, in a template literal, where `\w` is just `w`: the class is
-/// `[^$w]`, so `x++name` counts and `w++name` does not.
+/// `(?:^|[^$\w])(?:\+\+|--)\s*` ending at rest index `o`.
 fn incDecBefore(rest: Rest, o: usize) bool {
     const t0 = restSkipSpaceBack(rest, o, 0);
     if (t0 < 2) return false;
@@ -327,28 +320,18 @@ fn incDecBefore(rest: Rest, o: usize) bool {
     if ((c != '+' and c != '-') or rest.at(t0 - 2) != c) return false;
     if (t0 == 2) return true;
     const before = rest.at(t0 - 3);
-    return before != '$' and before != 'w';
+    return !isWord(before);
 }
 
-/// Offsets of `let` and `var` at the end of a `\w` run that is not the end
-/// of the text, all and by the 8 bytes from there.
-const Keywords = struct {
-    all: std.ArrayList(usize) = .empty,
-    by_prefix: std.AutoHashMap(u64, std.ArrayList(usize)),
-};
-
-/// `/\w/` by byte
+/// `/[$\w]/` by byte
 const word_bytes: [256]bool = blk: {
+    @setEvalBranchQuota(4000);
     var table: [256]bool = @splat(false);
-    for (0..256) |c| table[c] = text.isWordByte(@intCast(c));
+    for (0..256) |c| table[c] = text.isIdentByte(@intCast(c));
     break :blk table;
 };
 
-fn prefixKey(s: []const u8) u64 {
-    return std.mem.readInt(u64, s[0..8], .little);
-}
-
-/// A bit per `/\w/` byte of the 64.
+/// A bit per `/[$\w]/` byte of the 64.
 fn wordMask(block: *const [64]u8) u64 {
     const V = @Vector(64, u8);
     const v: V = block.*;
@@ -358,8 +341,9 @@ fn wordMask(block: *const [64]u8) u64 {
     const alpha = @select(bool, lower >= @as(V, @splat('a')), lower <= @as(V, @splat('z')), none);
     const digit = @select(bool, v >= @as(V, @splat('0')), v <= @as(V, @splat('9')), none);
     const under = v == @as(V, @splat('_'));
-    // alpha or digit or under
-    const word = @select(bool, alpha, alpha, @select(bool, digit, digit, under));
+    const dollar = v == @as(V, @splat('$'));
+    // alpha or digit or under or dollar
+    const word = @select(bool, alpha, alpha, @select(bool, digit, digit, @select(bool, under, under, dollar)));
     return @bitCast(word);
 }
 
@@ -367,7 +351,6 @@ fn wordMask(block: *const [64]u8) u64 {
 const Runs = struct {
     t: []const u8,
     a: Allocator,
-    kw: Keywords,
     map: std.StringHashMap(std.ArrayList(usize)),
     /// The names' first two bytes (the second 0 for a one-byte name), and
     /// lengths (all at least 64 share the top bit), to skip most lookups
@@ -396,20 +379,6 @@ const Runs = struct {
     fn add(self: *Runs, s: usize, e: usize) !void {
         const t = self.t;
         const n = e - s;
-        // A declaration line has whitespace right after its keyword, so
-        // wherever its text occurs the keyword ends a run
-        if (n >= 3 and e < t.len) {
-            const x = e - 3;
-            const c = t[x];
-            if ((c == 'l' and t[x + 1] == 'e' and t[x + 2] == 't') or (c == 'v' and t[x + 1] == 'a' and t[x + 2] == 'r')) {
-                try self.kw.all.append(self.a, x);
-                if (x + 8 <= t.len) {
-                    const gop = try self.kw.by_prefix.getOrPut(prefixKey(t[x..]));
-                    if (!gop.found_existing) gop.value_ptr.* = .empty;
-                    try gop.value_ptr.append(self.a, x);
-                }
-            }
-        }
         if (self.lengths & lengthBit(n) == 0 or !self.hasPair(t[s..e])) return;
         if (self.map.getPtr(t[s..e])) |list| try list.append(self.a, s);
     }
@@ -419,23 +388,19 @@ const File = struct {
     t: []const u8,
     a: Allocator,
     decls: []const Decl,
-    /// Text offsets of the `\w` runs equal to each declared name
+    /// Text offsets of the `[$\w]` runs equal to each declared name
     index: ?std.StringHashMap(std.ArrayList(usize)) = null,
     walk: ?rw.TextWalk = null,
     groups: std.AutoHashMap([2]usize, rw.RestGroups) = undefined,
     groups_ready: bool = false,
-    keywords: ?Keywords = null,
-    /// The names of one line share their rest
-    last_rest: ?struct { pos: usize, rest: Rest } = null,
 
     fn reassigned(self: *File, p: Part, d: Decl) !bool {
         const name = p.name;
-        if (std.mem.indexOfScalar(u8, name, '$')) |dollar| return self.reassignedDollar(name, dollar, d);
 
         // 1. In the initializer
         if (assignedIn(p.init, name)) return true;
 
-        const rest = try self.restOf(d);
+        const rest: Rest = .{ .t = self.t, .r = d.pos, .l = d.line.len };
         const occ = try self.restOccurrences(name, rest);
 
         // 2. and 3. over rest
@@ -481,78 +446,7 @@ const File = struct {
         return false;
     }
 
-    /// A name with `$`: only `P$...$` (P all `\w`) can match anything, and
-    /// only at the end of rest or of a pattern's inside.
-    fn reassignedDollar(self: *File, name: []const u8, dollar: usize, d: Decl) !bool {
-        for (name[dollar..]) |c| {
-            if (c != '$') return false;
-        }
-        const prefix = name[0..dollar];
-        const rest = try self.restOf(d);
-        const len = rest.len();
-
-        // 3. `(?:^|[^$\w])(?:\+\+|--)\s*P$\b`: rest ends with ++P / --P
-        if (prefix.len > 0 and len >= prefix.len and hasAt(rest, len - prefix.len, prefix)) {
-            if (incDecBefore(rest, len - prefix.len)) return true;
-        }
-
-        // 4. `\bP$\b` at the end of a pattern's inside; the key-only test
-        // needs input after the `$`, so it never refutes
-        const rg = try self.restGroups(rest);
-        const Ctx = struct { rest: Rest, prefix: []const u8 };
-        return rg.each(Ctx{ .rest = rest, .prefix = prefix }, struct {
-            fn f(c: Ctx, g: rw.Group) bool {
-                const lo = g.start + 1;
-                const hi = g.end;
-                if (c.prefix.len == 0) return hi > lo and isWord(c.rest.at(hi - 1));
-                if (hi - lo < c.prefix.len) return false;
-                const at = hi - c.prefix.len;
-                if (!hasAt(c.rest, at, c.prefix)) return false;
-                return at == lo or !isWord(c.rest.at(at - 1));
-            }
-        }.f);
-    }
-
-    /// `rest` for a declaration line: `text.indexOf(line)` is its first occurrence.
-    ///
-    /// The line is `\s*` then `let` or `var`, so any occurrence has that
-    /// keyword after the same leading whitespace. The keyword's offsets in
-    /// the text are bucketed by the 8 bytes from there; only those whose
-    /// bytes match the line's are compared.
-    fn restOf(self: *File, d: Decl) !Rest {
-        if (self.last_rest) |last| {
-            if (last.pos == d.pos) return last.rest;
-        }
-        const t = self.t;
-        const line = d.line;
-        const lead = skipSpace(line, 0);
-        const core = line[lead..];
-        const kw = try self.getKeywords();
-        const candidates = if (core.len >= 8)
-            (if (kw.by_prefix.getPtr(prefixKey(core))) |l| l.items else &[_]usize{})
-        else
-            kw.all.items;
-        var r = d.pos;
-        for (candidates) |q| {
-            if (q < lead) continue;
-            const at = q - lead;
-            if (at >= d.pos) break;
-            if (std.mem.eql(u8, t[at .. at + line.len], line)) {
-                r = at;
-                break;
-            }
-        }
-        const rest: Rest = .{ .t = t, .r = r, .l = line.len };
-        self.last_rest = .{ .pos = d.pos, .rest = rest };
-        return rest;
-    }
-
-    fn getKeywords(self: *File) !*Keywords {
-        try self.prepare();
-        return &self.keywords.?;
-    }
-
-    /// The rest offsets of the `\w` runs of rest equal to `name`, in order.
+    /// The rest offsets of the `[$\w]` runs of rest equal to `name`, in order.
     fn restOccurrences(self: *File, name: []const u8, rest: Rest) ![]const usize {
         const t = self.t;
         const index = try self.getIndex();
@@ -585,19 +479,17 @@ const File = struct {
         return &self.index.?;
     }
 
-    /// One pass over the text's `\w` runs: where each declared name is a
-    /// whole run, and where `let` and `var` are (all `\w`, so inside runs).
+    /// One pass over the text's `[$\w]` runs: where each declared name is a
+    /// whole run.
     fn prepare(self: *File) !void {
         if (self.index != null) return;
         var runs: Runs = .{
             .t = self.t,
             .a = self.a,
-            .kw = .{ .by_prefix = std.AutoHashMap(u64, std.ArrayList(usize)).init(self.a) },
             .map = std.StringHashMap(std.ArrayList(usize)).init(self.a),
         };
         for (self.decls) |d| {
             for (d.parts) |p| {
-                if (std.mem.indexOfScalar(u8, p.name, '$') != null) continue;
                 const gop = try runs.map.getOrPut(p.name);
                 if (!gop.found_existing) gop.value_ptr.* = .empty;
                 runs.addName(p.name);
@@ -643,7 +535,6 @@ const File = struct {
             try runs.add(s, i);
         }
         self.index = runs.map;
-        self.keywords = runs.kw;
     }
 
     fn restGroups(self: *File, rest: Rest) !*const rw.RestGroups {

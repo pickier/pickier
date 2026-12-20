@@ -1,12 +1,29 @@
 import type { RuleModule } from '../../types'
 import { formatImports } from '../../format'
 
+const PROLOGUE_RE = /^['"]use [a-z-]+['"];?$/
+
 export const sortImportsRule: RuleModule = {
   meta: { docs: 'Enforce sorted imports (delegates to formatter check only)' },
   check: (text, ctx) => {
     const lines = text.split(/\r?\n/)
     let idx = 0
-    while (idx < lines.length && (/^\s*$/.test(lines[idx]) || /^\s*\/.\/.*/.test(lines[idx]) || /^\s*\/.\*/.test(lines[idx]))) idx++
+    // Skip leading blank lines, shebang, comments (// and /* ... */), and directive prologues
+    while (idx < lines.length) {
+      const trimmed = lines[idx].trim()
+      if (!trimmed || (idx === 0 && trimmed.startsWith('#!')) || trimmed.startsWith('//') || PROLOGUE_RE.test(trimmed)) {
+        idx++
+        continue
+      }
+      if (trimmed.startsWith('/*')) {
+        while (idx < lines.length && !lines[idx].includes('*/'))
+          idx++
+        if (idx < lines.length)
+          idx++
+        continue
+      }
+      break
+    }
     const start = idx
     const imports: string[] = []
     while (idx < lines.length && /^\s*import\b/.test(lines[idx])) {

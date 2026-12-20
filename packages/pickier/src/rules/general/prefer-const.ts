@@ -60,7 +60,8 @@ function findTopLevelEquals(s: string): number {
  * doesn't generate false matches against an unrelated outer binding.
  */
 function destructuringReassignsName(text: string, name: string): boolean {
-  const re = new RegExp(`\\b${name}\\b`)
+  const esc = name.replace(/\$/g, '\\$')
+  const re = new RegExp(`(?<![$\\w])${esc}(?![$\\w])`)
   let i = 0
   let inStr: 'single' | 'double' | 'template' | null = null
   let escaped = false
@@ -132,13 +133,13 @@ function destructuringReassignsName(text: string, name: string): boolean {
             // optional whitespace), it's the binding. If `name` appears
             // before `:`, it's the property key (NOT the binding).
             // We only need to refute the second case.
-            const keyOnly = new RegExp(`\\b${name}\\b\\s*:`)
-            const valueAfterColon = new RegExp(`:\\s*\\b${name}\\b`)
+            const keyOnly = new RegExp(`(?<![$\\w])${esc}(?![$\\w])\\s*:`)
+            const valueAfterColon = new RegExp(`:\\s*(?<![$\\w])${esc}(?![$\\w])`)
             if (open === '{') {
               // For object destructuring: name is binding UNLESS it appears
               // ONLY as `name:` (key) and never as shorthand or `: name`.
               const isKeyOnly = keyOnly.test(inside) && !valueAfterColon.test(inside)
-                && !new RegExp(`(?:^|[\\s,{])\\s*${name}\\s*(?:,|\\s*=|\\s*})`).test(inside)
+                && !new RegExp(`(?:^|[\\s,{])\\s*${esc}(?![$\\w])\\s*(?:,|\\s*=|\\s*})`).test(inside)
               if (!isKeyOnly)
                 return true
             }
@@ -160,7 +161,7 @@ function destructuringReassignsName(text: string, name: string): boolean {
 // Returns the names of variables declared on the line, paired with whether
 // each is "fixable" (initialized AND never reassigned in the rest of the
 // text). Returns null if the line isn't a let/var declaration we understand.
-function analyzeLetDecl(line: string, text: string): Array<{ name: string, fixable: boolean }> | null {
+function analyzeLetDecl(line: string, text: string, lineStart?: number): Array<{ name: string, fixable: boolean }> | null {
   // eslint-disable-next-line regexp/no-super-linear-backtracking
   const declRe = new RegExp('^\\s*(?:let|var)\\s+(.+?)' + ';' + '?\\s*$')
   const decl = line.match(declRe)
@@ -195,15 +196,19 @@ function analyzeLetDecl(line: string, text: string): Array<{ name: string, fixab
       // No initializer — the line can't be turned into `const`.
       return null
     }
-    const restStartIdx = text.indexOf(line)
+    const restStartIdx = lineStart !== undefined ? lineStart : text.indexOf(line)
+    const esc = name.replace(/\$/g, '\\$')
     // Longest first, so an operator that is a prefix of another cannot claim
     // the match: `&=` would otherwise shadow `&&=`. The three logical
     // assignments were missing entirely, and this rule is auto-fixable — so
     // `let cache: T | null = null` followed by `cache ??= build()` was reported
     // as never reassigned and `--fix` rewrote it to `const`, turning working
     // code into a TypeError on the next call.
-    const assignOps = ['>>>=', '**=', '<<=', '>>=', '??=', '||=', '&&=', '+=', '-=', '*=', '/=', '%=', '&=', '^=', '|=', '=']
-    const assignPattern = `\\b${name}\\s*(?:${assignOps.map(op => op.replace(/[|\\^$*+?.(){}[\]]/g, r => `\\${r}`)).join('|')})`
+    // Bare `=` uses `(?![=>])` so comparisons (`==`, `===`) and arrows (`=>`)
+    // are not treated as reassignments.
+    const assignOps = ['>>>=', '**=', '<<=', '>>=', '??=', '||=', '&&=', '+=', '-=', '*=', '/=', '%=', '&=', '^=', '|=']
+    const assignOpPattern = `${assignOps.map(op => op.replace(/[|\\^$*+?.(){}[\]]/g, r => `\\${r}`)).join('|')}|=(?![=>])`
+    const assignPattern = `(?<![$\\w])${esc}\\s*(?:${assignOpPattern})`
 
     // A reassignment on the SAME line, after the initializer:
     // `let x = {}; try { x = f() } catch {}` is one line, so searching only
@@ -231,8 +236,7 @@ function analyzeLetDecl(line: string, text: string): Array<{ name: string, fixab
       // a shadowed name, which is the safe direction for an auto-fix.
       const rest = `${text.slice(0, Math.max(0, restStartIdx))}\n${text.slice(restStartIdx + line.length)}`
       reassigned = new RegExp(assignPattern).test(rest)
-        // eslint-disable-next-line no-useless-escape
-        || new RegExp(`(?:^|[^$\w])(?:\\+\\+|--)\\s*${name}\\b|\\b${name}\\s*(?:\\+\\+|--)`).test(rest)
+        || new RegExp(`(?:^|[^$\\w])(?:\\+\\+|--)\\s*${esc}(?![$\\w])|(?<![$\\w])${esc}\\s*(?:\\+\\+|--)`).test(rest)
         // Destructuring reassignment: `[x, y] = …` or `{ x, y } = …` later
         // in the file (issue #1357). The simple `\bname\s*=` regex above
         // misses these because in destructuring `name` is followed by `,`,
@@ -252,6 +256,11 @@ export const preferConstRule: RuleModule = {
       return []
     const issues: ReturnType<RuleModule['check']> = []
     const lines = text.split(/\r?\n/)
+    const lineOffsets: number[] = [0]
+    for (let p = 0; p < text.length; p++) {
+      if (text[p] === '\n')
+        lineOffsets.push(p + 1)
+    }
     // Skip declarations inside template-literal bodies — they're embedded
     // code (e.g. an injected <script> blob), not real top-level TS that
     // a `let → const` rewrite can reason about safely.
@@ -260,15 +269,15 @@ export const preferConstRule: RuleModule = {
       if (inTemplate?.[i])
         continue
       const line = lines[i]
-      const decls = analyzeLetDecl(line, text)
+      const decls = analyzeLetDecl(line, text, lineOffsets[i])
       if (!decls)
         continue
       for (const { name, fixable } of decls) {
         if (!fixable)
           continue
-        // Word-boundary search — indexOf would match inside a longer
+        // Identifier-boundary search — indexOf would match inside a longer
         // identifier (`tot` inside `total`) and report the wrong column
-        const wordIdx = line.search(new RegExp(`\\b${name.replace(/\$/g, '\\$')}\\b`))
+        const wordIdx = line.search(new RegExp(`(?<![$\\w])${name.replace(/\$/g, '\\$')}(?![$\\w])`))
         const nameIdx = wordIdx !== -1 ? wordIdx : line.indexOf(name)
         issues.push({ filePath: ctx.filePath, line: i + 1, column: Math.max(1, nameIdx + 1), ruleId: 'prefer-const', message: `'${name}' is never reassigned. Use 'const' instead`, severity: 'error', help: `Change 'let ${name}' to 'const ${name}' since the variable is never reassigned. This makes your code more predictable and prevents accidental mutations` })
       }
@@ -279,6 +288,11 @@ export const preferConstRule: RuleModule = {
     if (!text.includes('let') && !text.includes('var'))
       return text
     const lines = text.split(/\r?\n/)
+    const lineOffsets: number[] = [0]
+    for (let p = 0; p < text.length; p++) {
+      if (text[p] === '\n')
+        lineOffsets.push(p + 1)
+    }
     // Same guard the check side has: a `let` inside a template literal is
     // embedded code (an injected script, a shell heredoc, a snippet piped to
     // another runtime), and this rule cannot reason about it. Rewriting it
@@ -326,7 +340,7 @@ export const preferConstRule: RuleModule = {
       // by hand.
       if (!/^\s*let\b/.test(line))
         continue
-      const decls = analyzeLetDecl(line, text)
+      const decls = analyzeLetDecl(line, text, lineOffsets[i])
       if (!decls || decls.length === 0)
         continue
       // Only rewrite the keyword if EVERY declared variable on this line is

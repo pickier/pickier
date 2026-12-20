@@ -1,6 +1,33 @@
 import type { RuleModule } from '../../types'
-import { existsSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { maskSource } from '../../lexer'
+
+const EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.json', '']
+
+function isFile(p: string): boolean {
+  return statSync(p, { throwIfNoEntry: false })?.isFile() ?? false
+}
+
+function canResolveRelative(currentDir: string, importPath: string): boolean {
+  const base = resolve(currentDir, importPath)
+  for (const ext of EXTENSIONS) {
+    if (isFile(base + ext))
+      return true
+  }
+  if (/\.(?:m|c)?js$/.test(importPath)) {
+    const stem = base.replace(/\.(?:m|c)?js$/, '')
+    for (const ext of ['.ts', '.tsx', '.mts', '.cts']) {
+      if (isFile(stem + ext))
+        return true
+    }
+  }
+  for (const ext of EXTENSIONS) {
+    if (ext && isFile(join(base, `index${ext}`)))
+      return true
+  }
+  return false
+}
 
 export const noUnresolvedRule: RuleModule = {
   meta: {
@@ -9,7 +36,7 @@ export const noUnresolvedRule: RuleModule = {
   },
   check: (text, ctx) => {
     const issues: ReturnType<RuleModule['check']> = []
-    const lines = text.split(/\r?\n/)
+    const lines = maskSource(text, { comments: true }).split(/\r?\n/)
 
     const currentDir = dirname(ctx.filePath)
 
@@ -31,22 +58,7 @@ export const noUnresolvedRule: RuleModule = {
           continue
         }
 
-        // Try to resolve the path
-        const possiblePaths = []
-        const extensions = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '']
-
-        for (const ext of extensions) {
-          const fullPath = resolve(currentDir, importPath + ext)
-          possiblePaths.push(fullPath)
-
-          // Also check for index files
-          possiblePaths.push(join(fullPath, `index${ext}`))
-        }
-
-        // Check if any of the possible paths exist
-        const resolved = possiblePaths.some(p => existsSync(p))
-
-        if (!resolved) {
+        if (!canResolveRelative(currentDir, importPath)) {
           issues.push({
             filePath: ctx.filePath,
             line: i + 1,

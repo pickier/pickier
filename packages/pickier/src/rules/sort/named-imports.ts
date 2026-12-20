@@ -24,7 +24,7 @@ export const sortNamedImportsRule: RuleModule = {
     }
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
-      const m = line.match(/^\s*import\s+\{([^}]*)\}\s+from\s+['"][^'"]+['"]/)
+      const m = line.match(/^\s*import(?:\s+type)?\s+\{([^}]*)\}\s+from\s+['"][^'"]+['"]/)
       if (!m)
         continue
       const inner = m[1]
@@ -54,7 +54,8 @@ export const sortNamedImportsRule: RuleModule = {
     const order: 'asc' | 'desc' = opts.order || 'asc'
     const ignoreCase: boolean = opts.ignoreCase !== false
     const ignoreAlias: boolean = Boolean(opts.ignoreAlias)
-    const lines = text.split('\n')
+    const eol = text.includes('\r\n') ? '\r\n' : '\n'
+    const lines = text.split(/\r?\n/)
     let changed = false
 
     const keyFor = (it: string): string => {
@@ -96,6 +97,6 @@ export const sortNamedImportsRule: RuleModule = {
       }
     }
 
-    return changed ? lines.join('\n') : text
+    return changed ? lines.join(eol) : text
   },
 }

@@ -9,17 +9,13 @@ function isEscaped(pattern: string, idx: number): boolean {
 }
 
 function stripUselessLazy(pattern: string): string {
-  // Trailing `+?$` / `*?$` / `??$` (unescaped)
+  // Only trailing `+?$` / `*?$` / `??$` (unescaped) is semantically equivalent
+  // when made greedy, because `$` forces matching to the end.
+  // Trailing `+?` / `*?` / `??` without `$` changes match length and must NOT be auto-rewritten.
   if (pattern.length >= 3 && pattern.endsWith('$') && pattern[pattern.length - 2] === '?' && !isEscaped(pattern, pattern.length - 2)) {
     const q = pattern[pattern.length - 3]
     if ((q === '+' || q === '*' || q === '?') && !isEscaped(pattern, pattern.length - 3))
       return `${pattern.slice(0, -2)}$`
-  }
-  // Trailing `+?` / `*?` / `??` (unescaped)
-  if (pattern.length >= 2 && pattern.endsWith('?') && !isEscaped(pattern, pattern.length - 1)) {
-    const q = pattern[pattern.length - 2]
-    if ((q === '+' || q === '*' || q === '?') && !isEscaped(pattern, pattern.length - 2))
-      return pattern.slice(0, -1)
   }
   return pattern
 }
@@ -37,43 +33,61 @@ export const noUselessLazy: RuleModule = {
     recommended: true,
   },
   check(content: string, context: RuleContext): LintIssue[] {
+    if (!content.includes('?'))
+      return []
     const issues: LintIssue[] = []
-    const lines = content.split(/\r?\n/)
+    const { regions } = lexSource(content)
+    // Precompute line start offsets lazily only when a regex is found
+    let lineStarts: number[] | null = null
+    const lineColAt = (offset: number): { line: number, col0: number } => {
+      if (lineStarts === null) {
+        lineStarts = [0]
+        for (let p = 0; p < content.length; p++) {
+          if (content.charCodeAt(p) === 10)
+            lineStarts.push(p + 1)
+        }
+      }
+      let lo = 0
+      let hi = lineStarts.length - 1
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1
+        if (lineStarts[mid] <= offset) lo = mid
+        else hi = mid - 1
+      }
+      return { line: lo + 1, col0: offset - lineStarts[lo] }
+    }
 
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-
-      // Skip comments
-      if (line.trim().startsWith('//') || line.trim().startsWith('/*') || line.trim().startsWith('*'))
+    for (const r of regions) {
+      if (r.kind !== 'regex')
         continue
+      const pattern = content.slice(r.start, r.end)
+      const p = pattern.length
 
-      // Find regex literals: /pattern/flags
-      const regexPattern = /\/(?![/*])([^/\n\r\\]|\\.)+\/[gimsuvy]*/g
-      let match
-
-      for (match = regexPattern.exec(line); match !== null; match = regexPattern.exec(line)) {
-        const regex = match[0]
-        const pattern = regex.slice(1, regex.lastIndexOf('/'))
-
-        // Check for lazy quantifiers followed by end-of-string anchors
-        // Pattern: any lazy quantifier (+?, *?, ??) followed by $ or end of pattern
-        if (/[+*?]\?\$$/.test(pattern)) {
+      // Trailing unescaped [+*?]?$
+      if (p >= 3 && pattern[p - 1] === '$' && pattern[p - 2] === '?' && !isEscaped(pattern, p - 2)) {
+        const q = pattern[p - 3]
+        if ((q === '+' || q === '*' || q === '?') && !isEscaped(pattern, p - 3)) {
+          const { line, col0 } = lineColAt(r.start - 1)
           issues.push({
             filePath: context.filePath,
-            line: i + 1,
-            column: match.index + pattern.search(/[+*?]\?\$$/) + 2,
+            line,
+            column: col0 + p - 1,
             ruleId: 'regexp/no-useless-lazy',
             message: 'Lazy quantifier is useless before end-of-string anchor',
             severity: 'error',
           })
         }
+      }
 
-        // Check for lazy quantifiers at the end of the pattern
-        if (/[+*?]\?$/.test(pattern)) {
+      // Trailing unescaped [+*?]?
+      if (p >= 2 && pattern[p - 1] === '?' && !isEscaped(pattern, p - 1)) {
+        const q = pattern[p - 2]
+        if ((q === '+' || q === '*' || q === '?') && !isEscaped(pattern, p - 2)) {
+          const { line, col0 } = lineColAt(r.start - 1)
           issues.push({
             filePath: context.filePath,
-            line: i + 1,
-            column: match.index + pattern.length - 1,
+            line,
+            column: col0 + p - 1,
             ruleId: 'regexp/no-useless-lazy',
             message: 'Lazy quantifier is useless at the end of the pattern',
             severity: 'error',

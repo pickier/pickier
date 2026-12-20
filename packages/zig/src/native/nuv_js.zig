@@ -367,26 +367,12 @@ pub const Joined = struct {
 };
 
 /// `new RegExp(`\\b${name}\\b`).test(hay)` for a `name` of `[\w$]` units.
-///
-/// With only word characters this is "some maximal run of `\w` in `hay`
-/// equals `name`". A `$` in the name is an end-of-input anchor, so the
-/// pattern can only match at the very end of `hay` - or never, when a word
-/// character follows the `$`.
+/// `new RegExp('(?<![$\\w])' + escapeRegex(name) + '(?![$\\w])').test(hay)`
 pub fn wordBoundedTest(allocator: std.mem.Allocator, name: Str, hay: Joined) !bool {
-    if (indexOfScalar(name, '$')) |dollar| {
-        for (name[dollar..]) |c| {
-            if (c != '$') return false;
-        }
-        const prefix = name[0..dollar];
-        var stack: [256]u16 = undefined;
-        const buf = if (prefix.len + 1 <= stack.len) stack[0..] else try allocator.alloc(u16, prefix.len + 1);
-        const total = hay.len();
-        const t = hay.tail(buf[0..@min(total, prefix.len + 1)]);
-        return dollarMatch(prefix, t, total);
-    }
-    if (findWordRun(hay.head, name)) return true;
+    _ = allocator;
+    if (searchWholeIdentifier(hay.head, name) != null) return true;
     for (hay.rest) |l| {
-        if (findWordRun(l, name)) return true;
+        if (searchWholeIdentifier(l, name) != null) return true;
     }
     return false;
 }
@@ -451,14 +437,15 @@ test "toUtf16" {
     try std.testing.expectEqualSlices(u16, &.{ 'a', 0xE9, 0xD83D, 0xDE00, 0xFFFD }, s);
 }
 
-test "wordBoundedTest with dollar anchors" {
+test "wordBoundedTest with identifier boundaries" {
     const u = std.unicode.utf8ToUtf16LeStringLiteral;
     try std.testing.expect(try wordBoundedTest(std.testing.allocator, u("foo"), .{ .head = u("a foo b") }));
     try std.testing.expect(!try wordBoundedTest(std.testing.allocator, u("foo"), .{ .head = u("afoo b") }));
-    try std.testing.expect(!try wordBoundedTest(std.testing.allocator, u("$foo"), .{ .head = u("$foo") }));
-    try std.testing.expect(try wordBoundedTest(std.testing.allocator, u("foo$"), .{ .head = u("x\nfoo") }));
-    try std.testing.expect(!try wordBoundedTest(std.testing.allocator, u("foo$"), .{ .head = u("x\nfoo ") }));
-    try std.testing.expect(try wordBoundedTest(std.testing.allocator, u("$"), .{ .head = u("ab") }));
+    try std.testing.expect(try wordBoundedTest(std.testing.allocator, u("$foo"), .{ .head = u("a $foo b") }));
+    try std.testing.expect(!try wordBoundedTest(std.testing.allocator, u("$foo"), .{ .head = u("a$foo b") }));
+    try std.testing.expect(!try wordBoundedTest(std.testing.allocator, u("foo$"), .{ .head = u("x\nfoo") }));
+    try std.testing.expect(try wordBoundedTest(std.testing.allocator, u("foo$"), .{ .head = u("x\nfoo$ ") }));
+    try std.testing.expect(try wordBoundedTest(std.testing.allocator, u("$"), .{ .head = u("a $ b") }));
     try std.testing.expect(!try wordBoundedTest(std.testing.allocator, u("$"), .{ .head = u("a$") }));
-    try std.testing.expect(try wordBoundedTest(std.testing.allocator, u("foo$"), .{ .head = u("x"), .rest = &.{u("foo")} }));
+    try std.testing.expect(try wordBoundedTest(std.testing.allocator, u("foo$"), .{ .head = u("x"), .rest = &.{u("foo$")} }));
 }

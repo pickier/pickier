@@ -9,6 +9,24 @@ import { maskNonCode } from '../../lexer'
  * - Closing brace on same line as next block (else, catch, finally, etc.)
  * - Opening brace on new line instead of same line
  */
+function isBlockHeaderLine(prevTrimmed: string): boolean {
+  if (!prevTrimmed || prevTrimmed.startsWith('//') || prevTrimmed.startsWith('/*') || prevTrimmed.endsWith('*/'))
+    return false
+  if (prevTrimmed.endsWith('{') || prevTrimmed.endsWith(',') || prevTrimmed.endsWith('(') || prevTrimmed.endsWith('[') || prevTrimmed.endsWith(';'))
+    return false
+  if (/[=:]\s*$/.test(prevTrimmed))
+    return false
+  if (prevTrimmed.endsWith('=>'))
+    return true
+  if (/\b(?:else|try|finally|do|catch|static)$/.test(prevTrimmed))
+    return true
+  if (/^(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(?:function|class|interface|namespace|module|enum|if|else|for|while|switch|catch|with)\b/.test(prevTrimmed))
+    return true
+  if (/^(?:(?:public|private|protected|static|readonly|override|async|get|set)\s+)+[$A-Z_][\w$]*\s*(?:<[^>]*>)?\s*\(/i.test(prevTrimmed))
+    return true
+  return false
+}
+
 export const braceStyle: RuleModule = {
   meta: {
     docs: 'Enforce consistent brace style for blocks',
@@ -42,22 +60,15 @@ export const braceStyle: RuleModule = {
       // This detects cases where the opening { is alone on its own line
       if (trimmed === '{' && i > 0) {
         const prevLine = lines[i - 1].trim()
-        // Skip standalone block scopes (previous line is empty or a comment)
-        if (!prevLine || prevLine.startsWith('//') || prevLine.startsWith('/*') || prevLine.endsWith('*/'))
-          continue
-        // Only flag if previous line ends with something that should have { on same line
-        if (prevLine && !prevLine.endsWith('{') && !prevLine.endsWith(',') && !prevLine.endsWith('(')) {
-          // Check if it's not part of an object literal or array
-          if (!prevLine.match(/[=:]\s*$/) && !prevLine.endsWith('[')) {
-            issues.push({
-              filePath: context.filePath,
-              line: i + 1,
-              column: 1,
-              ruleId: 'style/brace-style',
-              message: 'Opening curly brace should be on the same line',
-              severity: 'error',
-            })
-          }
+        if (isBlockHeaderLine(prevLine)) {
+          issues.push({
+            filePath: context.filePath,
+            line: i + 1,
+            column: 1,
+            ruleId: 'style/brace-style',
+            message: 'Opening curly brace should be on the same line',
+            severity: 'error',
+          })
         }
       }
     }
@@ -81,25 +92,14 @@ export const braceStyle: RuleModule = {
         continue
       }
 
-      // 1. Opening `{` alone on its own line -> attach to previous statement line
+      // 1. Opening `{` alone on its own line -> attach to previous block header line
       if (trimmed === '{' && out.length > 0) {
         const prevRaw = out[out.length - 1]!
         const prevTrimmed = prevRaw.trim()
         const prevMasked = maskedLines[i - 1] ?? prevRaw
         // Never move `{` onto a line ending with a line comment
         const prevHasLineComment = prevMasked.includes('//')
-        if (
-          prevTrimmed
-          && !prevHasLineComment
-          && !prevTrimmed.startsWith('//')
-          && !prevTrimmed.startsWith('/*')
-          && !prevTrimmed.endsWith('*/')
-          && !prevTrimmed.endsWith('{')
-          && !prevTrimmed.endsWith(',')
-          && !prevTrimmed.endsWith('(')
-          && !prevTrimmed.endsWith('[')
-          && !/[=:]\s*$/.test(prevTrimmed)
-        ) {
+        if (!prevHasLineComment && isBlockHeaderLine(prevTrimmed)) {
           out[out.length - 1] = `${prevRaw.trimEnd()} {`
           changed = true
           continue

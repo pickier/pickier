@@ -22,14 +22,16 @@ export const noSuperLinearBacktrackingRule: RuleModule = {
       const literal = text.slice(idx, region.end + 1)
 
       const patt = literal.slice(1, literal.lastIndexOf('/'))
-      const flat = patt.replace(/\[.*?\]/g, '')
+      // Replace character classes (respecting escaped `\]`) with a placeholder atom `_`
+      // so delimiters like `[,;]` are preserved instead of collapsing `.*[,;]\s*` into `.*\s*`.
+      const flat = patt.replace(/\[(?:\\.|[^\]\\])*\]/g, '_')
       const exch = flat.includes('.+?\\s*') || flat.includes('\\s*.+?') || flat.includes('.*\\s*') || flat.includes('\\s*.*')
       if (exch) {
         mark(idx, literal.length, 'The combination of \' .*\' or \' .+?\' with \'\\s*\' can cause super-linear backtracking due to exchangeable characters')
         continue
       }
-      const collapsed = flat.replace(/\s+/g, '')
-      if (/(?:\.\*\??){2,}/.test(collapsed) || /(?:\.\+\??){2,}/.test(collapsed) || /\.\*\??\.\+\?|\.\+\??\.\*\?/.test(collapsed)) {
+      // Do NOT strip literal spaces — `/.* .*/` has a space separator between the two wildcards.
+      if (/(?:\.\*\??){2,}/.test(flat) || /(?:\.\+\??){2,}/.test(flat) || /\.\*\??\.\+\?|\.\+\??\.\*\?/.test(flat)) {
         mark(idx, literal.length, 'Multiple adjacent unlimited wildcard quantifiers can cause super-linear backtracking')
         continue
       }

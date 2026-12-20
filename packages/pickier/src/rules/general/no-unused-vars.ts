@@ -156,12 +156,11 @@ export const noUnusedVarsRule: RuleModule = {
     // each kept match are the same in both texts. A `$` in the name is an
     // anchor in this pattern and depends on where the text ends, so those
     // names keep the original construction.
+    const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
     let joined: string | null = null
     let lineStarts: number[] = []
     const referencedOutsideLine = (name: string, i: number): boolean => {
-      const refRe = new RegExp(`\\b${name}\\b`, 'g')
-      if (name.includes('$'))
-        return refRe.test(`${lines.slice(0, i).join('\n')}\n${lines.slice(i + 1).join('\n')}`)
+      const refRe = new RegExp(`(?<![$\\w])${escapeRegex(name)}(?![$\\w])`, 'g')
       if (joined === null) {
         joined = lines.join('\n')
         lineStarts = Array.from({ length: lines.length })
@@ -1444,7 +1443,7 @@ export const noUnusedVarsRule: RuleModule = {
             for (const name of params) {
               if (!name || argIgnoreRe.test(name) || name === 'undefined')
                 continue
-              const re = new RegExp(`\\b${name}\\b`, 'g')
+              const re = new RegExp(`(?<![$\\w])${escapeRegex(name)}(?![$\\w])`, 'g')
               if (!re.test(bodyText)) {
                 issues.push({ filePath: ctx.filePath, line: i + 1, column: Math.max(1, line.indexOf(name) + 1), ruleId: 'pickier/no-unused-vars', message: `'${name}' is defined but never used (function parameter). Allowed unused args must match pattern: ${argsIgnorePattern}`, severity: 'error' })
               }
@@ -1641,7 +1640,7 @@ export const noUnusedVarsRule: RuleModule = {
                       for (const name of params) {
                         if (!name || argIgnoreRe.test(name) || name === 'undefined')
                           continue
-                        const re = new RegExp(`\\b${name}\\b`, 'g')
+                        const re = new RegExp(`(?<![$\\w])${escapeRegex(name)}(?![$\\w])`, 'g')
                         if (!re.test(bodyText)) {
                           issues.push({ filePath: ctx.filePath, line: i + 1, column: Math.max(1, line.indexOf(name) + 1), ruleId: 'pickier/no-unused-vars', message: `'${name}' is defined but never used (function parameter). Allowed unused args must match pattern: ${argsIgnorePattern}`, severity: 'error' })
                         }
@@ -1682,7 +1681,7 @@ export const noUnusedVarsRule: RuleModule = {
                 // The shared lexer preserves offsets while hiding literals.
                 // Validate the existing parameter spelling on this executable
                 // match, rather than finding an earlier quoted arrow in line.
-                const arrowPattern = new RegExp(`\\b${name}\\s*=>`)
+                const arrowPattern = new RegExp(`(?<![$\\w])${escapeRegex(name)}\\s*=>`)
                 if (!arrowPattern.test(match[0]))
                   continue
                 const arrowIdx = match.index + match[0].lastIndexOf('=>')
@@ -1712,7 +1711,7 @@ export const noUnusedVarsRule: RuleModule = {
                 else {
                   bodyText = collectArrowExpressionBody(i, arrowIdx)
                 }
-                const useRe = new RegExp(`\\b${name}\\b`, 'g')
+                const useRe = new RegExp(`(?<![$\\w])${escapeRegex(name)}(?![$\\w])`, 'g')
                 if (!useRe.test(bodyText)) {
                   issues.push({ filePath: ctx.filePath, line: i + 1, column: Math.max(1, line.indexOf(name) + 1), ruleId: 'pickier/no-unused-vars', message: `'${name}' is defined but never used (function parameter). Allowed unused args must match pattern: ${argsIgnorePattern}`, severity: 'error' })
                 }
@@ -1805,6 +1804,41 @@ export const noUnusedVarsRule: RuleModule = {
           const protectedAt = (offset: number): boolean =>
           lexed.templates.some(([open, close]) => offset > open && offset < close)
             || lexed.regions.some(region => region.kind !== 'template' && offset >= region.start && offset < region.end)
+          const findParamSpans = (line: string, lineOffset: number): Array<[number, number]> => {
+            const spans: Array<[number, number]> = []
+            // Match balanced (...) parameter lists belonging to functions, methods, or arrows
+            let i = 0
+            while (i < line.length) {
+              if (line[i] === '(' && !protectedAt(lineOffset + i)) {
+                let depth = 1
+                let j = i + 1
+                while (j < line.length && depth > 0) {
+                  if (!protectedAt(lineOffset + j)) {
+                    if (line[j] === '(') depth++
+                    else if (line[j] === ')') depth--
+                  }
+                  if (depth === 0) break
+                  j++
+                }
+                if (depth === 0) {
+                  const before = line.slice(0, i).trimEnd()
+                  const after = line.slice(j + 1).trimStart()
+                  const isFuncDecl = /\bfunction(?:\s*\*|\s+[$A-Z_][\w$]*)?(?:\s*<[^>]*>)?$/i.test(before)
+                  const isArrow = /^(?::\s*[^=>{]+)?=>/.test(after)
+                  const isMethod = /(?:^|[\s;{])(?:(?:public|private|protected|static|readonly|override|async|get|set)\s+)*[$A-Z_][\w$]*(?:\s*<[^>]*>)?$/i.test(before)
+                    && !/\b(?:if|for|while|switch|catch|with|return|throw|new|typeof|delete|void|await)\s*$/.test(before)
+                    && /^(?::\s*[^{=]+)?\{/.test(after)
+                  if (isFuncDecl || isArrow || isMethod) {
+                    spans.push([i, j + 1])
+                    i = j + 1
+                    continue
+                  }
+                }
+              }
+              i++
+            }
+            return spans
+          }
           let changed = false
           for (const [lineNum, names] of byLine) {
             const lineIdx = lineNum - 1
@@ -1812,16 +1846,35 @@ export const noUnusedVarsRule: RuleModule = {
             if (line === undefined)
               continue
             const lineOffset = lineOffsets[lineIdx] ?? 0
+            const paramSpans = findParamSpans(line, lineOffset)
             const edits: Array<{ start: number, end: number, name: string }> = []
             for (const name of names) {
               const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-              const re = new RegExp(`(?<=[(,]\\s*)\\b${escaped}\\b(?=\\s*[,):=])`, 'g')
-              let m: RegExpExecArray | null
-              // eslint-disable-next-line no-cond-assign
-              while ((m = re.exec(line)) !== null) {
-                if (protectedAt(lineOffset + m.index))
-                  continue
-                edits.push({ start: m.index, end: m.index + name.length, name })
+              const re = new RegExp(`(?<=[(,]\\s*)(?<![$\\w])${escaped}(?![$\\w])(?=\\s*[,):=])`, 'g')
+              let matchedInSpan = false
+              for (const [spanStart, spanEnd] of paramSpans) {
+                const slice = line.slice(spanStart, spanEnd)
+                re.lastIndex = 0
+                let m: RegExpExecArray | null
+                // eslint-disable-next-line no-cond-assign
+                while ((m = re.exec(slice)) !== null) {
+                  const absIdx = spanStart + m.index
+                  if (protectedAt(lineOffset + absIdx))
+                    continue
+                  edits.push({ start: absIdx, end: absIdx + name.length, name })
+                  matchedInSpan = true
+                }
+              }
+              if (!matchedInSpan) {
+                // Single unparenthesized arrow param: `x => ...`
+                const singleRe = new RegExp(`(?<=^|[=,:({\\s])(?<![$\\w])${escaped}(?![$\\w])(?=\\s*=>)`, 'g')
+                let m: RegExpExecArray | null
+                // eslint-disable-next-line no-cond-assign
+                while ((m = singleRe.exec(line)) !== null) {
+                  if (protectedAt(lineOffset + m.index))
+                    continue
+                  edits.push({ start: m.index, end: m.index + name.length, name })
+                }
               }
             }
             if (edits.length === 0)

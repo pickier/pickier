@@ -215,7 +215,6 @@ const Checker = struct {
         // A cheap filter in front of the map: length, first and last unit
         var filter: [64]u64 = @splat(0);
         for (decls) |d| {
-            if (js.contains(d.name, '$')) continue;
             try map.put(self.a, d.name, .{ .first = std.math.maxInt(usize), .other = false });
             const h = filterBit(d.name);
             filter[h >> 6] |= @as(u64, 1) << @intCast(h & 63);
@@ -245,15 +244,11 @@ const Checker = struct {
                 }
             };
             var sc: Scan = .{ .text = self.code, .lines = self.lines, .filter = &filter, .map = &map };
-            try js.forEachWordRun(self.code, &sc, Scan.run);
+            try js.forEachIdentRun(self.code, &sc, Scan.run);
         }
         for (decls, 0..) |d, n| {
             if (self.referencedOnSameLine(d.name, d.line, d.column)) {
                 used[n] = true;
-                continue;
-            }
-            if (js.contains(d.name, '$')) {
-                used[n] = try self.referencedOutsideLineDollar(d.name, d.line);
                 continue;
             }
             const entry = map.get(d.name).?;
@@ -1125,12 +1120,12 @@ const Checker = struct {
     /// arrow, say), long bodies are answered from an index of which lines
     /// each word occurs on instead.
     fn bodyMentions(self: *Checker, name: Str, body: Joined) !bool {
-        if (body.rest.len < 64 or js.contains(name, '$')) return js.wordBoundedTest(self.a, name, body);
+        if (body.rest.len < 64) return js.wordBoundedTest(self.a, name, body);
         if (self.scanned_lines < 8 * self.lines.len + 4096) {
             self.scanned_lines += body.rest.len;
             return js.wordBoundedTest(self.a, name, body);
         }
-        if (js.findWordRun(body.head, name)) return true;
+        if (js.searchWholeIdentifier(body.head, name) != null) return true;
         if (self.word_lines == null) try self.buildWordLines();
         const lines = self.word_lines.?.get(name) orelse return false;
         const first = (@intFromPtr(body.rest.ptr) - @intFromPtr(self.lines.ptr)) / @sizeOf(Str);
@@ -1160,7 +1155,7 @@ const Checker = struct {
             }
         };
         var sc: Scan = .{ .checker = self };
-        try js.forEachWordRun(self.code, &sc, Scan.run);
+        try js.forEachIdentRun(self.code, &sc, Scan.run);
         self.word_lines = sc.map;
     }
 
@@ -1794,9 +1789,6 @@ const Checker = struct {
             if (isTypePredicate(before_match)) continue;
             if (isTsTypeKeyword(name)) continue;
 
-            // `\b${name}\s*=>` in the original line; a `$` in the name is an
-            // anchor there and never matches
-            if (js.contains(name, '$')) continue;
             // The match already carries the actual executable arrow offset;
             // raw strings earlier on this line are not a delimiter source.
             const arrow_idx = m.end - 2;

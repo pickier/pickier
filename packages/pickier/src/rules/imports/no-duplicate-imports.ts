@@ -1,4 +1,5 @@
 import type { RuleModule } from '../../types'
+import { maskSource } from '../../lexer'
 
 export const noDuplicateImportsRule: RuleModule = {
   meta: {
@@ -6,62 +7,27 @@ export const noDuplicateImportsRule: RuleModule = {
   },
   check: (text, ctx) => {
     const issues: ReturnType<RuleModule['check']> = []
-    const lines = text.split(/\r?\n/)
+    const lines = maskSource(text, { comments: true }).split(/\r?\n/)
 
-    // Track imports: Map<modulePath, lineNumbers[]>
+    // Track imports separately for type-only vs value imports so Pickier's own
+    // `import type` + value split does not conflict with this rule.
     const importMap = new Map<string, number[]>()
-    let inBlockComment = false
 
     for (let i = 0; i < lines.length; i++) {
-      let line = lines[i]
-
-      // Handle block comments
-      if (inBlockComment) {
-        const endIdx = line.indexOf('*/')
-        if (endIdx >= 0) {
-          line = line.slice(endIdx + 2)
-          inBlockComment = false
-        }
-        else {
-          continue
-        }
-      }
-
-      const blockStart = line.indexOf('/*')
-      const lineComment = line.indexOf('//')
-
-      if (blockStart >= 0 && (lineComment === -1 || blockStart < lineComment)) {
-        const endIdx = line.indexOf('*/', blockStart + 2)
-        if (endIdx >= 0) {
-          line = line.slice(0, blockStart) + line.slice(endIdx + 2)
-        }
-        else {
-          inBlockComment = true
-          line = line.slice(0, blockStart)
-        }
-      }
-
-      if (lineComment >= 0) {
-        line = line.slice(0, lineComment)
-      }
-
-      const trimmed = line.trim()
+      const trimmed = lines[i].trim()
       if (!trimmed)
         continue
 
       // Match import statements: import ... from 'module'
-      // Handles: import foo from 'bar'
-      //          import { a, b } from 'bar'
-      //          import * as foo from 'bar'
-      //          import type { Foo } from 'bar'
-      const importMatch = trimmed.match(/^import\s+(?:type\s+)?(?:\{[^}]*\}|[\w$]+(?:\s*,\s*\{[^}]*\})?|\*\s+as\s+[\w$]+)\s+from\s+(['"`])(.+?)\1/)
+      const importMatch = trimmed.match(/^import\s+(type\s+)?(?:\{[^}]*\}|[\w$]+(?:\s*,\s*\{[^}]*\})?|\*\s+as\s+[\w$]+)\s+from\s+(['"`])(.+?)\2/)
 
       if (importMatch) {
-        const modulePath = importMatch[2]
+        const isType = Boolean(importMatch[1])
+        const modulePath = importMatch[3]
+        const key = `${isType ? 'import:type:' : 'import:value:'}${modulePath}`
 
-        if (importMap.has(modulePath)) {
-          // Found a duplicate import
-          const previousLines = importMap.get(modulePath)!
+        if (importMap.has(key)) {
+          const previousLines = importMap.get(key)!
           issues.push({
             filePath: ctx.filePath,
             line: i + 1,
@@ -74,16 +40,17 @@ export const noDuplicateImportsRule: RuleModule = {
           previousLines.push(i + 1)
         }
         else {
-          importMap.set(modulePath, [i + 1])
+          importMap.set(key, [i + 1])
         }
       }
 
       // Also check for export ... from statements
-      const exportMatch = trimmed.match(/^export\s+(?:type\s+)?(?:\{[^}]*\}|\*(?:\s+as\s+[\w$]+)?)\s+from\s+(['"`])(.+?)\1/)
+      const exportMatch = trimmed.match(/^export\s+(type\s+)?(?:\{[^}]*\}|\*(?:\s+as\s+[\w$]+)?)\s+from\s+(['"`])(.+?)\2/)
 
       if (exportMatch) {
-        const modulePath = exportMatch[2]
-        const key = `export:${modulePath}`
+        const isType = Boolean(exportMatch[1])
+        const modulePath = exportMatch[3]
+        const key = `${isType ? 'export:type:' : 'export:value:'}${modulePath}`
 
         if (importMap.has(key)) {
           const previousLines = importMap.get(key)!
