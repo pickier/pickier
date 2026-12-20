@@ -1,4 +1,25 @@
 import type { RuleModule } from '../../types'
+import { shellSourceLines } from './_shared'
+
+function findUnnecessaryTrailingSemi(masked: string, raw: string, protectedEnd: boolean): number {
+  if (protectedEnd)
+    return -1
+  const trimmed = masked.trimEnd()
+  if (!trimmed.endsWith(';'))
+    return -1
+  // Skip case terminators (`;;`, `;&`, `;;&`) and control-flow headers
+  if (/;;\s*$/.test(trimmed) || /;\s*&/.test(trimmed))
+    return -1
+  if (/\b(?:for|while|until)\b/.test(trimmed))
+    return -1
+  if (/;\s*(?:then|do|else|elif|fi|done|esac)\s*$/.test(trimmed))
+    return -1
+  const semiIdx = trimmed.length - 1
+  // Skip escaped `\;` (e.g. `find . -exec rm {} \;`)
+  if (semiIdx > 0 && raw[semiIdx - 1] === '\\')
+    return -1
+  return semiIdx
+}
 
 /**
  * Disallow unnecessary trailing semicolons on simple commands.
@@ -11,41 +32,14 @@ export const noTrailingSemicolonsRule: RuleModule = {
   },
   check(content, ctx) {
     const issues: ReturnType<RuleModule['check']> = []
-    const lines = content.split(/\r?\n/)
-    let inHeredoc = false
-    let heredocDelim = ''
+    const lines = shellSourceLines(content)
 
     for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-
-      if (inHeredoc) {
-        if (line.trim() === heredocDelim)
-          inHeredoc = false
+      const { text, masked, heredoc, protectedEnd } = lines[i]
+      if (heredoc)
         continue
-      }
-      const heredocMatch = line.match(/<<-?\s*['"]?(\w+)['"]?/)
-      if (heredocMatch) {
-        inHeredoc = true
-        heredocDelim = heredocMatch[1]
-      }
-
-      const trimmed = line.replace(/^\s+/, '').trimEnd()
-      if (trimmed.startsWith('#'))
-        continue
-
-      // Skip case terminators (;; is valid and necessary)
-      if (/;;\s*$/.test(trimmed))
-        continue
-      // Skip lines where ; is part of for-loop or while-loop syntax
-      if (/\bfor\b/.test(trimmed) || /\bwhile\b/.test(trimmed) || /\buntil\b/.test(trimmed))
-        continue
-      // Skip `; then`, `; do`, `; else` patterns (control flow separators)
-      if (/;\s*(?:then|do|else|elif|fi|done|esac)\s*$/.test(trimmed))
-        continue
-
-      // Check for trailing semicolons
-      if (/;\s*$/.test(trimmed)) {
-        const col = line.lastIndexOf(';')
+      const col = findUnnecessaryTrailingSemi(masked, text, protectedEnd)
+      if (col !== -1) {
         issues.push({
           filePath: ctx.filePath,
           line: i + 1,
@@ -59,35 +53,18 @@ export const noTrailingSemicolonsRule: RuleModule = {
     return issues
   },
   fix(content) {
-    const lines = content.split(/\r?\n/)
-    const result: string[] = []
-    let inHeredoc = false
-    let heredocDelim = ''
-
-    for (const line of lines) {
-      if (inHeredoc) {
-        result.push(line)
-        if (line.trim() === heredocDelim)
-          inHeredoc = false
-        continue
-      }
-      const heredocMatch = line.match(/<<-?\s*['"]?(\w+)['"]?/)
-      if (heredocMatch) {
-        inHeredoc = true
-        heredocDelim = heredocMatch[1]
-      }
-
-      const trimmed = line.replace(/^\s+/, '').trimEnd()
-      if (trimmed.startsWith('#') || /;;\s*$/.test(trimmed)
-        || /\bfor\b/.test(trimmed) || /\bwhile\b/.test(trimmed) || /\buntil\b/.test(trimmed)
-        || /;\s*(?:then|do|else|elif|fi|done|esac)\s*$/.test(trimmed)) {
-        result.push(line)
-        continue
-      }
-
-      // Remove trailing semicolons
-      result.push(line.replace(/;\s*$/, ''))
-    }
-    return result.join('\n')
+    const eol = content.includes('\r\n') ? '\r\n' : '\n'
+    const lines = shellSourceLines(content)
+    let changed = false
+    const result = lines.map(({ text, masked, heredoc, protectedEnd }) => {
+      if (heredoc)
+        return text
+      const col = findUnnecessaryTrailingSemi(masked, text, protectedEnd)
+      if (col === -1)
+        return text
+      changed = true
+      return `${text.slice(0, col)}${text.slice(col + 1)}`
+    })
+    return changed ? result.join(eol) : content
   },
 }

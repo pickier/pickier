@@ -29,6 +29,56 @@ export const operatorSpacingRule: RuleModule = {
   },
 }
 
+function findTestExpressions(masked: string): Array<{ kind: 'single' | 'double', open: number, close: number }> {
+  const exprs: Array<{ kind: 'single' | 'double', open: number, close: number }> = []
+  let i = 0
+  while (i < masked.length) {
+    if (masked[i] === '[' && masked[i + 1] === '[' && isAtCommandPosition(masked, i)) {
+      // Find matching `]]` (skipping POSIX char classes like `[:digit:]` inside `[[ ... ]]`)
+      let j = i + 2
+      let close = -1
+      while (j + 1 < masked.length) {
+        if (masked[j] === '[' && masked[j + 1] === ':') {
+          const endCls = masked.indexOf(':]', j + 2)
+          if (endCls !== -1) {
+            j = endCls + 2
+            continue
+          }
+        }
+        if (masked[j] === ']' && masked[j + 1] === ']') {
+          close = j
+          break
+        }
+        j++
+      }
+      if (close !== -1) {
+        exprs.push({ kind: 'double', open: i, close })
+        i = close + 2
+        continue
+      }
+    }
+    else if (masked[i] === '[' && masked[i + 1] !== '[' && (i === 0 || masked[i - 1] !== '[') && isAtCommandPosition(masked, i)) {
+      // Find matching single `]` at test-close boundary
+      let j = i + 1
+      let close = -1
+      while (j < masked.length) {
+        if (masked[j] === ']' && masked[j + 1] !== ']' && masked[j - 1] !== ']' && isTestCloseBracket(masked, j)) {
+          close = j
+          break
+        }
+        j++
+      }
+      if (close !== -1) {
+        exprs.push({ kind: 'single', open: i, close })
+        i = close + 1
+        continue
+      }
+    }
+    i++
+  }
+  return exprs
+}
+
 function findBracketIssues(
   masked: string,
   lineNo: number,
@@ -36,80 +86,54 @@ function findBracketIssues(
 ): ReturnType<RuleModule['check']> {
   const issues: ReturnType<RuleModule['check']> = []
 
-  // [[ without space after — only when next char is non-space and non-newline
-  // and not a closing bracket (for [[]]).
-  const reDblOpen = /\[\[(?!\s|\]|$)/g
-  for (const m of masked.matchAll(reDblOpen)) {
-    issues.push({
-      filePath,
-      line: lineNo,
-      column: (m.index ?? 0) + 1,
-      ruleId: 'shell/operator-spacing',
-      message: 'Missing space after [[',
-      severity: 'warning',
-    })
-  }
-
-  // ]] without space before
-  const reDblClose = /(?<!\s|\[)\]\]/g
-  for (const m of masked.matchAll(reDblClose)) {
-    issues.push({
-      filePath,
-      line: lineNo,
-      column: (m.index ?? 0) + 1,
-      ruleId: 'shell/operator-spacing',
-      message: 'Missing space before ]]',
-      severity: 'warning',
-    })
-  }
-
-  // [ in command position without space after. Command position here means
-  // either at line start (optionally preceded by whitespace) or preceded by
-  // one of: `;`, `|`, `&`, `!`, `(`. We only look at bare `[` — not `[[`.
-  for (let j = 0; j < masked.length; j++) {
-    if (masked[j] !== '[')
-      continue
-    if (masked[j + 1] === '[')
-      continue // double bracket
-    if (j > 0 && masked[j - 1] === '[')
-      continue // second char of [[
-    if (!isAtCommandPosition(masked, j))
-      continue
-    const next = masked[j + 1]
-    if (next !== undefined && next !== ' ' && next !== '\t') {
-      issues.push({
-        filePath,
-        line: lineNo,
-        column: j + 1,
-        ruleId: 'shell/operator-spacing',
-        message: 'Missing space after [',
-        severity: 'warning',
-      })
+  for (const expr of findTestExpressions(masked)) {
+    if (expr.kind === 'double') {
+      const afterOpen = masked[expr.open + 2]
+      if (afterOpen !== undefined && afterOpen !== ' ' && afterOpen !== '\t' && afterOpen !== ']') {
+        issues.push({
+          filePath,
+          line: lineNo,
+          column: expr.open + 1,
+          ruleId: 'shell/operator-spacing',
+          message: 'Missing space after [[',
+          severity: 'warning',
+        })
+      }
+      const beforeClose = masked[expr.close - 1]
+      if (beforeClose !== undefined && beforeClose !== ' ' && beforeClose !== '\t' && beforeClose !== '[') {
+        issues.push({
+          filePath,
+          line: lineNo,
+          column: expr.close + 1,
+          ruleId: 'shell/operator-spacing',
+          message: 'Missing space before ]]',
+          severity: 'warning',
+        })
+      }
     }
-  }
-
-  // ] without space before — only match `]` that terminates a `[ ... ]` test
-  // expression. Heuristic: the `]` is followed by whitespace, `;`, `|`, `&`,
-  // or end-of-line, and is not immediately preceded or followed by `]`.
-  for (let j = 0; j < masked.length; j++) {
-    if (masked[j] !== ']')
-      continue
-    if (masked[j + 1] === ']')
-      continue
-    if (j > 0 && masked[j - 1] === ']')
-      continue
-    if (!isTestCloseBracket(masked, j))
-      continue
-    const prev = masked[j - 1]
-    if (prev !== undefined && prev !== ' ' && prev !== '\t') {
-      issues.push({
-        filePath,
-        line: lineNo,
-        column: j + 1,
-        ruleId: 'shell/operator-spacing',
-        message: 'Missing space before ]',
-        severity: 'warning',
-      })
+    else {
+      const afterOpen = masked[expr.open + 1]
+      if (afterOpen !== undefined && afterOpen !== ' ' && afterOpen !== '\t' && afterOpen !== ']') {
+        issues.push({
+          filePath,
+          line: lineNo,
+          column: expr.open + 1,
+          ruleId: 'shell/operator-spacing',
+          message: 'Missing space after [',
+          severity: 'warning',
+        })
+      }
+      const beforeClose = masked[expr.close - 1]
+      if (beforeClose !== undefined && beforeClose !== ' ' && beforeClose !== '\t' && beforeClose !== '[') {
+        issues.push({
+          filePath,
+          line: lineNo,
+          column: expr.close + 1,
+          ruleId: 'shell/operator-spacing',
+          message: 'Missing space before ]',
+          severity: 'warning',
+        })
+      }
     }
   }
 
@@ -117,44 +141,25 @@ function findBracketIssues(
 }
 
 function applyBracketFixes(line: string, masked: string): string {
-  // Collect insertion points against the masked text; apply to original from
-  // the right so earlier indices stay valid.
   const inserts: Array<{ pos: number, text: string }> = []
 
-  for (const m of masked.matchAll(/\[\[(?!\s|\]|$)/g)) {
-    const pos = (m.index ?? 0) + 2
-    inserts.push({ pos, text: ' ' })
-  }
-  for (const m of masked.matchAll(/(?<!\s|\[)\]\]/g)) {
-    const pos = m.index ?? 0
-    inserts.push({ pos, text: ' ' })
-  }
-
-  for (let j = 0; j < masked.length; j++) {
-    if (masked[j] !== '[')
-      continue
-    if (masked[j + 1] === '[')
-      continue
-    if (j > 0 && masked[j - 1] === '[')
-      continue
-    if (!isAtCommandPosition(masked, j))
-      continue
-    const next = masked[j + 1]
-    if (next !== undefined && next !== ' ' && next !== '\t')
-      inserts.push({ pos: j + 1, text: ' ' })
-  }
-  for (let j = 0; j < masked.length; j++) {
-    if (masked[j] !== ']')
-      continue
-    if (masked[j + 1] === ']')
-      continue
-    if (j > 0 && masked[j - 1] === ']')
-      continue
-    if (!isTestCloseBracket(masked, j))
-      continue
-    const prev = masked[j - 1]
-    if (prev !== undefined && prev !== ' ' && prev !== '\t')
-      inserts.push({ pos: j, text: ' ' })
+  for (const expr of findTestExpressions(masked)) {
+    if (expr.kind === 'double') {
+      const afterOpen = masked[expr.open + 2]
+      if (afterOpen !== undefined && afterOpen !== ' ' && afterOpen !== '\t' && afterOpen !== ']')
+        inserts.push({ pos: expr.open + 2, text: ' ' })
+      const beforeClose = masked[expr.close - 1]
+      if (beforeClose !== undefined && beforeClose !== ' ' && beforeClose !== '\t' && beforeClose !== '[')
+        inserts.push({ pos: expr.close, text: ' ' })
+    }
+    else {
+      const afterOpen = masked[expr.open + 1]
+      if (afterOpen !== undefined && afterOpen !== ' ' && afterOpen !== '\t' && afterOpen !== ']')
+        inserts.push({ pos: expr.open + 1, text: ' ' })
+      const beforeClose = masked[expr.close - 1]
+      if (beforeClose !== undefined && beforeClose !== ' ' && beforeClose !== '\t' && beforeClose !== '[')
+        inserts.push({ pos: expr.close, text: ' ' })
+    }
   }
 
   if (inserts.length === 0)

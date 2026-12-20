@@ -1,4 +1,5 @@
 import type { RuleModule } from '../../types'
+import { shellSourceLines } from './_shared'
 
 /**
  * SC2002: Useless use of cat. Instead of `cat file | cmd`, use `cmd < file` or `cmd file`.
@@ -11,34 +12,19 @@ export const noUselessCatRule: RuleModule = {
   },
   check(content, ctx) {
     const issues: ReturnType<RuleModule['check']> = []
-    const lines = content.split(/\r?\n/)
-    let inHeredoc = false
-    let heredocDelim = ''
+    const lines = shellSourceLines(content)
 
     for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-
-      if (inHeredoc) {
-        if (line.trim() === heredocDelim)
-          inHeredoc = false
-        continue
-      }
-      const heredocMatch = line.match(/<<-?\s*['"]?(\w+)['"]?/)
-      if (heredocMatch) {
-        inHeredoc = true
-        heredocDelim = heredocMatch[1]
-      }
-
-      const trimmed = line.replace(/^\s+/, '')
-      if (trimmed.startsWith('#'))
+      const { text, masked, heredoc } = lines[i]
+      if (heredoc)
         continue
 
-      // Pattern: cat <single-file> | command
-      // Matches: cat file | ..., cat "file" | ..., cat 'file' | ...
-      // Does NOT match: cat file1 file2 | ... (multiple files is legitimate)
-      const catPipeMatch = line.match(/\bcat\s+(["']?[\w.\/~${}*?-]+["']?)\s*\|/)
+      // Pattern: cat <single-file> | command (must be single pipe `|`, never logical OR `||`)
+      if (!/\bcat\b[^|]*\|(?!\|)/.test(masked))
+        continue
+      const catPipeMatch = text.match(/\bcat\s+(["']?[\w./~${}*?-]+["']?)\s*\|(?!\|)/)
       if (catPipeMatch) {
-        const col = line.indexOf('cat')
+        const col = masked.indexOf('cat')
         issues.push({
           filePath: ctx.filePath,
           line: i + 1,

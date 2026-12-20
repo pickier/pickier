@@ -1,4 +1,5 @@
 import type { RuleModule } from '../../types'
+import { shellSourceLines } from './_shared'
 
 /**
  * SC2006: Use $(...) notation instead of legacy backtick `...` command substitution.
@@ -11,47 +12,38 @@ export const commandSubstitutionRule: RuleModule = {
   },
   check(content, ctx) {
     const issues: ReturnType<RuleModule['check']> = []
-    const lines = content.split(/\r?\n/)
-    let inHeredoc = false
-    let heredocDelim = ''
-    let inSingleQuote = false
+    const lines = shellSourceLines(content)
 
     for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-
-      // Track heredoc boundaries
-      if (inHeredoc) {
-        if (line.trim() === heredocDelim)
-          inHeredoc = false
+      const { text: line, heredoc, protectedStart } = lines[i]
+      if (heredoc || protectedStart)
         continue
-      }
-      const heredocMatch = line.match(/<<-?\s*['"]?(\w+)['"]?/)
-      if (heredocMatch) {
-        inHeredoc = true
-        heredocDelim = heredocMatch[1]
-      }
 
-      // Skip comment lines
       const trimmed = line.replace(/^\s+/, '')
       if (trimmed.startsWith('#'))
         continue
 
-      // Scan character by character for backticks outside single quotes and comments
-      inSingleQuote = false
+      // Scan character by character tracking BOTH single and double quotes
+      let inSQ = false
+      let inDQ = false
       for (let j = 0; j < line.length; j++) {
         const ch = line[j]
 
-        if (ch === '#' && !inSingleQuote)
-          break // rest is comment
-        if (ch === '\\') {
+        if (ch === '#' && !inSQ && !inDQ && (j === 0 || /\s/.test(line[j - 1])))
+          break
+        if (ch === '\\' && !inSQ) {
           j++
           continue
         }
-        if (ch === '\'') {
-          inSingleQuote = !inSingleQuote
+        if (ch === '\'' && !inDQ) {
+          inSQ = !inSQ
           continue
         }
-        if (inSingleQuote)
+        if (ch === '"' && !inSQ) {
+          inDQ = !inDQ
+          continue
+        }
+        if (inSQ)
           continue
 
         if (ch === '`') {
@@ -64,7 +56,6 @@ export const commandSubstitutionRule: RuleModule = {
             severity: 'error',
             help: 'Replace `cmd` with $(cmd) for better readability and nesting support',
           })
-          // Skip to closing backtick
           for (j++; j < line.length && line[j] !== '`'; j++) {
             if (line[j] === '\\') j++
           }
@@ -73,42 +64,39 @@ export const commandSubstitutionRule: RuleModule = {
     }
     return issues
   },
-  fix(content, ctx) {
-    const lines = content.split(/\r?\n/)
-    const result: string[] = []
-    let inHeredoc = false
-    let heredocDelim = ''
+  fix(content) {
+    const eol = content.includes('\r\n') ? '\r\n' : '\n'
+    const lines = shellSourceLines(content)
+    let changed = false
 
-    for (const line of lines) {
-      if (inHeredoc) {
-        result.push(line)
-        if (line.trim() === heredocDelim)
-          inHeredoc = false
-        continue
-      }
-      const heredocMatch = line.match(/<<-?\s*['"]?(\w+)['"]?/)
-      if (heredocMatch) {
-        inHeredoc = true
-        heredocDelim = heredocMatch[1]
-      }
+    const result = lines.map((entry) => {
+      const line = entry.text
+      if (entry.heredoc || entry.protectedStart)
+        return line
 
-      // Replace backtick command substitutions outside single quotes and comments
       let out = ''
       let inSQ = false
+      let inDQ = false
       let i = 0
       while (i < line.length) {
         const ch = line[i]
-        if (ch === '#' && !inSQ) {
+        if (ch === '#' && !inSQ && !inDQ && (i === 0 || /\s/.test(line[i - 1]))) {
           out += line.slice(i)
           break
         }
-        if (ch === '\\') {
+        if (ch === '\\' && !inSQ) {
           out += line.slice(i, i + 2)
           i += 2
           continue
         }
-        if (ch === '\'') {
+        if (ch === '\'' && !inDQ) {
           inSQ = !inSQ
+          out += ch
+          i++
+          continue
+        }
+        if (ch === '"' && !inSQ) {
+          inDQ = !inDQ
           out += ch
           i++
           continue
@@ -120,29 +108,46 @@ export const commandSubstitutionRule: RuleModule = {
         }
 
         if (ch === '`') {
-          // Extract backtick content
+          // Find closing backtick on the same line; leave multi-line backticks untouched
           let inner = ''
-          i++
-          while (i < line.length && line[i] !== '`') {
-            if (line[i] === '\\') {
-              inner += line[i + 1] || ''
-              i += 2
+          let k = i + 1
+          let closed = false
+          while (k < line.length) {
+            if (line[k] === '\\' && k + 1 < line.length) {
+              const next = line[k + 1]
+              // In POSIX backticks, only \$, \`, \\ (and \" inside double quotes) are unescaped
+              if (next === '$' || next === '`' || next === '\\' || (inDQ && next === '"')) {
+                inner += next
+              }
+              else {
+                inner += `\\${next}`
+              }
+              k += 2
+              continue
             }
-            else {
-              inner += line[i]
-              i++
+            if (line[k] === '`') {
+              closed = true
+              k++
+              break
             }
+            inner += line[k]
+            k++
           }
-          i++ // skip closing backtick
+          if (!closed) {
+            out += line.slice(i)
+            break
+          }
           out += `$(${inner})`
+          i = k
+          changed = true
         }
         else {
           out += ch
           i++
         }
       }
-      result.push(out)
-    }
-    return result.join('\n')
+      return out
+    })
+    return changed ? result.join(eol) : content
   },
 }

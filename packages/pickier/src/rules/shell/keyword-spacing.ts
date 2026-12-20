@@ -1,13 +1,9 @@
 import type { RuleModule } from '../../types'
-import { heredocDelimiter, maskShellStrings } from './_shared'
+import { shellSourceLines } from './_shared'
 
 /**
  * Enforce proper spacing around shell keywords.
  * Flags: `if(`, `then;cmd`, missing space after ; in control flow, etc.
- *
- * String/quote/expansion interiors are ignored via `maskShellStrings`, so
- * ANSI-C escape codes such as `$'\033[0;31m'` are not misread as having a
- * missing space after `;`.
  */
 export const keywordSpacingRule: RuleModule = {
   meta: {
@@ -16,33 +12,15 @@ export const keywordSpacingRule: RuleModule = {
   },
   check(content, ctx) {
     const issues: ReturnType<RuleModule['check']> = []
-    const lines = content.split(/\r?\n/)
-    let inHeredoc = false
-    let heredocDelim = ''
+    const lines = shellSourceLines(content)
 
     for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-
-      if (inHeredoc) {
-        if (line.trim() === heredocDelim)
-          inHeredoc = false
-        continue
-      }
-      const delim = heredocDelimiter(line)
-      if (delim) {
-        inHeredoc = true
-        heredocDelim = delim
-      }
-
-      const trimmed = line.replace(/^\s+/, '')
-      if (trimmed.startsWith('#'))
+      const { masked, heredoc } = lines[i]
+      if (heredoc)
         continue
 
-      const masked = maskShellStrings(line)
-
-      // then/do/else/fi followed by content without space (e.g., `then echo`)
-      // This checks for semicolon-separated: `; then` should have space after ;
-      const semiNoSpace = masked.match(/;(?![;\s$])\S/)
+      // Semicolon followed by non-space (excluding `;;`, `;&`)
+      const semiNoSpace = masked.match(/;(?![;&\s$])\S/)
       if (semiNoSpace) {
         issues.push({
           filePath: ctx.filePath,
@@ -54,23 +32,19 @@ export const keywordSpacingRule: RuleModule = {
         })
       }
 
-      // `do` or `then` crammed against prior content without proper spacing
-      // e.g., `done;do` or `command;then`
-      const keywordCrammed = masked.match(/\w(then|do|else|elif|fi|done|esac)\b/)
-      if (keywordCrammed && !/[a-z]/.test(masked[keywordCrammed.index!])) {
-        // Make sure it's actually a keyword boundary
+      // Keyword crammed against closing delimiter like `]then` or `)do`
+      // (never flag snake_case identifiers like `is_done=1` or `foo_do`)
+      const keywordCrammed = masked.match(/[\])](then|do|else|elif|fi|done|esac)\b/)
+      if (keywordCrammed) {
         const kw = keywordCrammed[1]
-        const before = masked[keywordCrammed.index!]
-        if (before !== ' ' && before !== '\t' && before !== ';') {
-          issues.push({
-            filePath: ctx.filePath,
-            line: i + 1,
-            column: (keywordCrammed.index || 0) + 2,
-            ruleId: 'shell/keyword-spacing',
-            message: `Missing space before keyword '${kw}'`,
-            severity: 'warning',
-          })
-        }
+        issues.push({
+          filePath: ctx.filePath,
+          line: i + 1,
+          column: (keywordCrammed.index || 0) + 2,
+          ruleId: 'shell/keyword-spacing',
+          message: `Missing space before keyword '${kw}'`,
+          severity: 'warning',
+        })
       }
     }
     return issues

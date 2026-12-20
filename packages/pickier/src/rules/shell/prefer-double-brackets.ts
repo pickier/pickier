@@ -1,4 +1,5 @@
 import type { RuleModule } from '../../types'
+import { shellSourceLines } from './_shared'
 
 /**
  * SC2292: Prefer [[ ]] over [ ] for tests in bash/zsh.
@@ -12,42 +13,22 @@ export const preferDoubleBracketsRule: RuleModule = {
   check(content, ctx) {
     const issues: ReturnType<RuleModule['check']> = []
 
-    // Only apply for bash/zsh scripts (not POSIX sh, not unknown)
     const firstLine = content.split(/\r?\n/)[0] || ''
     const isBashOrZsh = /bash|zsh/.test(firstLine)
     const isPosix = /^#!.*\bsh\b/.test(firstLine) && !isBashOrZsh
-    // If no recognizable bash/zsh shebang, don't flag (could be POSIX)
-    if (isPosix || !isBashOrZsh) return issues
+    if (isPosix || !isBashOrZsh)
+      return issues
 
-    const lines = content.split(/\r?\n/)
-    let inHeredoc = false
-    let heredocDelim = ''
-
+    const lines = shellSourceLines(content)
     for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-
-      if (inHeredoc) {
-        if (line.trim() === heredocDelim)
-          inHeredoc = false
-        continue
-      }
-      const heredocMatch = line.match(/<<-?\s*['"]?(\w+)['"]?/)
-      if (heredocMatch) {
-        inHeredoc = true
-        heredocDelim = heredocMatch[1]
-      }
-
-      const trimmed = line.replace(/^\s+/, '')
-      if (trimmed.startsWith('#'))
+      const { masked, heredoc } = lines[i]
+      if (heredoc)
         continue
 
-      // Match standalone [ ] test (not [[ ]])
-      // Pattern: [ followed by content and ] at end (possibly with ; then/do)
-      const testMatch = line.match(/(?:^|\s|;)\[\s(?!\[)/)
+      const testMatch = masked.match(/(?:^|\s|;)\[\s(?!\[)/)
       if (testMatch) {
-        // Verify there's a matching ] (not ]])
-        if (/(?<!\])\](?!\])/.test(line)) {
-          const col = line.indexOf('[')
+        if (/(?<!\])\](?!\])/.test(masked)) {
+          const col = masked.indexOf('[')
           issues.push({
             filePath: ctx.filePath,
             line: i + 1,
@@ -63,21 +44,39 @@ export const preferDoubleBracketsRule: RuleModule = {
     return issues
   },
   fix(content) {
-    // Only fix for bash/zsh (not POSIX sh, not unknown)
     const firstLine = content.split(/\r?\n/)[0] || ''
     const isBashOrZsh = /bash|zsh/.test(firstLine)
-    if (!isBashOrZsh) return content
+    if (!isBashOrZsh)
+      return content
 
-    const lines = content.split(/\r?\n/)
-    const result: string[] = []
+    const eol = content.includes('\r\n') ? '\r\n' : '\n'
+    const lines = shellSourceLines(content)
+    let changed = false
 
-    for (const line of lines) {
-      let fixed = line
-      // Replace `[ ... ]` with `[[ ... ]]` (simple cases only)
-      // Careful not to affect [[ ]] or array subscripts
-      fixed = fixed.replace(/(?:^|(?<=\s|;))\[(\s(?!\[).*?(?<!\]))\](?!\])/g, '[[$1]]')
-      result.push(fixed)
-    }
-    return result.join('\n')
+    const result = lines.map(({ text, masked, heredoc }) => {
+      if (heredoc)
+        return text
+      // Find `[ ... ]` spans on the masked line (outside strings, comments, heredocs)
+      const re = /(?:^|(?<=\s|;))\[(\s(?!\[).*?(?<!\]))\](?!\])/g
+      const edits: Array<{ open: number, close: number }> = []
+      let m: RegExpExecArray | null
+      while ((m = re.exec(masked)) !== null) {
+        const inner = m[1]
+        // `-a` and `-o` binary operators are invalid inside bash `[[ ... ]]`
+        if (/\s-(?:a|o)\s/.test(inner))
+          continue
+        edits.push({ open: m.index, close: m.index + m[0].length - 1 })
+      }
+      if (edits.length === 0)
+        return text
+      let fixed = text
+      for (let k = edits.length - 1; k >= 0; k--) {
+        const { open, close } = edits[k]!
+        fixed = `${fixed.slice(0, open)}[[${fixed.slice(open + 1, close)}]]${fixed.slice(close + 1)}`
+      }
+      changed = true
+      return fixed
+    })
+    return changed ? result.join(eol) : content
   },
 }

@@ -1,4 +1,5 @@
 import type { RuleModule } from '../../types'
+import { shellSourceLines } from './_shared'
 
 /**
  * SC2012: Don't parse the output of ls.
@@ -12,32 +13,17 @@ export const noLsParsingRule: RuleModule = {
   },
   check(content, ctx) {
     const issues: ReturnType<RuleModule['check']> = []
-    const lines = content.split(/\r?\n/)
-    let inHeredoc = false
-    let heredocDelim = ''
+    const lines = shellSourceLines(content)
 
     for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-
-      if (inHeredoc) {
-        if (line.trim() === heredocDelim)
-          inHeredoc = false
-        continue
-      }
-      const heredocMatch = line.match(/<<-?\s*['"]?(\w+)['"]?/)
-      if (heredocMatch) {
-        inHeredoc = true
-        heredocDelim = heredocMatch[1]
-      }
-
-      const trimmed = line.replace(/^\s+/, '')
-      if (trimmed.startsWith('#'))
+      const { masked, heredoc } = lines[i]
+      if (heredoc)
         continue
 
-      // Pattern 1: ls piped to something: `ls | while`, `ls -la | grep`
-      const lsPipeMatch = line.match(/\bls\b[^|]*\|/)
+      // Pattern 1: ls piped to something: `ls | while`, `ls -la | grep` (not `||` logical OR)
+      const lsPipeMatch = masked.match(/\bls\b[^|]*\|(?!\|)/)
       if (lsPipeMatch) {
-        const col = line.indexOf('ls')
+        const col = masked.indexOf('ls')
         issues.push({
           filePath: ctx.filePath,
           line: i + 1,
@@ -51,8 +37,8 @@ export const noLsParsingRule: RuleModule = {
       }
 
       // Pattern 2: command substitution with ls: `$(ls)`, `for f in $(ls)`
-      const lsSubstMatch = line.match(/\$\(\s*ls\b/)
-      if (lsSubstMatch) {
+      const lsSubstMatch = lines[i].text.match(/\$\(\s*ls\b/)
+      if (lsSubstMatch && !masked.trim().startsWith('#')) {
         const col = lsSubstMatch.index! + 1
         issues.push({
           filePath: ctx.filePath,
@@ -67,8 +53,8 @@ export const noLsParsingRule: RuleModule = {
       }
 
       // Pattern 3: backtick ls: `ls`
-      const lsBacktickMatch = line.match(/`\s*ls\b/)
-      if (lsBacktickMatch) {
+      const lsBacktickMatch = lines[i].text.match(/`\s*ls\b/)
+      if (lsBacktickMatch && !masked.trim().startsWith('#')) {
         const col = lsBacktickMatch.index! + 1
         issues.push({
           filePath: ctx.filePath,

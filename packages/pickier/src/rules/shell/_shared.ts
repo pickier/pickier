@@ -10,13 +10,21 @@ export interface ShellSourceLine {
   heredoc: boolean
 }
 
+const HEREDOC_OP_RE = /^<<(-?)\s*(?:\\([A-Za-z0-9_.-]+)|(['"])([^'"]+)\3|([A-Za-z0-9_.-]+))/
+const HEREDOC_AFTER_RE = /^\s*(?:\\([A-Za-z0-9_.-]+)|(['"])([^'"]+)\2|([A-Za-z0-9_.-]+))/
+
+let _lastShellContent: string | null = null
+let _lastShellLines: ShellSourceLine[] | null = null
+
 /** Scan the whole source: shell quotes and substitutions can span lines. */
 export function shellSourceLines(content: string): ShellSourceLine[] {
+  if (_lastShellContent === content && _lastShellLines !== null)
+    return _lastShellLines
   const stack: ShellContext[] = []
   const pending: Array<{ delimiter: string, stripTabs: boolean }> = []
   let body: typeof pending[number] | undefined
   const quoted = () => stack.some(context => ['single', 'double', 'ansi', 'backtick'].includes(context.kind))
-  return content.split(/\r?\n/).map((text): ShellSourceLine => {
+  const result = content.split(/\r?\n/).map((text): ShellSourceLine => {
     if (body) {
       const delimiter = body.stripTabs ? text.replace(/^\t+/, '') : text
       if (delimiter === body.delimiter)
@@ -79,9 +87,12 @@ export function shellSourceLines(content: string): ShellSourceLine[] {
         break
       }
       if (ch === '<' && text[i - 1] !== '<' && text[i + 1] === '<' && text[i + 2] !== '<') {
-        const match = text.slice(i).match(/^<<(-?)\s*(['"]?)(\w+)\2/)
-        if (match)
-          pending.push({ delimiter: match[3], stripTabs: match[1] === '-' })
+        const match = text.slice(i).match(HEREDOC_OP_RE)
+        if (match) {
+          const delimiter = match[2] || match[4] || match[5]
+          if (delimiter)
+            pending.push({ delimiter, stripTabs: match[1] === '-' })
+        }
       }
       if (ch === '$' && text[i + 1] === "'") {
         out[i] = ch
@@ -112,6 +123,9 @@ export function shellSourceLines(content: string): ShellSourceLine[] {
     body = pending.shift()
     return { text, masked: out.join(''), protectedStart, protectedEnd, heredoc: false }
   })
+  _lastShellContent = content
+  _lastShellLines = result
+  return result
 }
 
 /** Preserve columns and delimiters while hiding strings, expansions and comments. */
@@ -135,8 +149,8 @@ export function heredocDelimiter(line: string): string | null {
   if (!m || m.index === undefined)
     return null
   const after = line.slice(m.index + m[0].length)
-  const delim = after.match(/^\s*(['"]?)(\w+)\1/)
+  const delim = after.match(HEREDOC_AFTER_RE)
   if (!delim)
     return null
-  return delim[2]
+  return delim[1] || delim[3] || delim[4] || null
 }
