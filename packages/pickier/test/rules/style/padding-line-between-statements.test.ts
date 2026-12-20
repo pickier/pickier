@@ -202,6 +202,63 @@ export { obj, tpl }
     expect(paddingLineBetweenStatementsRule.fix!(input, { filePath: 'safe.ts', config: enabledCfg })).toBe(input)
   })
 
+  it('never splits JSDoc block comments from their declaration and pads before JSDoc when needed', () => {
+    const clean = `import { helper } from './helper'
+
+/**
+ * Compute something useful.
+ */
+export function compute(x: number) {
+  const key = helper(x)
+  if (!key || key.length < 16) {
+    throw new Error(
+      'Key is missing or too short.',
+    )
+  }
+
+  return key
+}
+`
+    expect(paddingLineBetweenStatementsRule.check(clean, { filePath: 'jsdoc.ts', config: enabledCfg })).toEqual([])
+    expect(paddingLineBetweenStatementsRule.fix!(clean, { filePath: 'jsdoc.ts', config: enabledCfg })).toBe(clean)
+
+    const jammed = `import { helper } from './helper'
+/**
+ * Docs attached to function.
+ */
+export function compute(x: number, y: number) {
+  let total = helper(x)
+  if (
+    x > 1
+    && y < 10
+  ) {
+    total += y
+  }
+  return total
+}
+`
+    const fixed = paddingLineBetweenStatementsRule.fix!(jammed, { filePath: 'jsdoc2.ts', config: enabledCfg })
+    expect(fixed).toBe(`import { helper } from './helper'
+
+/**
+ * Docs attached to function.
+ */
+export function compute(x: number, y: number) {
+  let total = helper(x)
+
+  if (
+    x > 1
+    && y < 10
+  ) {
+    total += y
+  }
+
+  return total
+}
+`)
+    expect(paddingLineBetweenStatementsRule.check(fixed, { filePath: 'jsdoc2.ts', config: enabledCfg })).toEqual([])
+  })
+
   it('works end-to-end through lintText and fixText when enabled', async () => {
     const input = `export function check(x: number) {
   const value = x * 2

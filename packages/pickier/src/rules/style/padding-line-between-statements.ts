@@ -20,6 +20,11 @@ export interface PaddingLineBetweenStatementsOptions {
    */
   blankLineAfterGuard?: boolean
   /**
+   * Require a blank line after the top-level `import` block before the first statement.
+   * @default true
+   */
+  blankLineAfterImports?: boolean
+  /**
    * Require a blank line before `return` statements after non-trivial preceding statements.
    * @default false
    */
@@ -39,7 +44,6 @@ export interface PaddingLineBetweenStatementsOptions {
 
 const RULE_ID = 'style/padding-line-between-statements'
 
-const BLOCK_COMMENT_OR_LINE_COMMENT_RE = /\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g
 const EARLY_EXIT_STMT_RE = /^(?:return\b|throw\b|continue\b|break\b)/
 const CHAIN_CONTINUATION_RE = /^(?:else\b|catch\b|finally\b)/
 const DECL_IDENT_RE = /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\b/
@@ -47,6 +51,7 @@ const DESTRUCTURED_DECL_RE = /^(?:export\s+)?(?:const|let|var)\s+[{\[]\s*([^}\]]
 const ROUTE_CALL_RE = /^(?:await\s+)?route\.(?:get|post|put|patch|delete|options|any|match|fallback|group|domain|controller|version)\s*\(/
 const SWITCH_CASE_RE = /^(?:case\b[\s\S]*:|default\s*:)/
 const BREAK_OR_CONTINUE_RE = /^(?:break|continue)\b/
+const IMPORT_LINE_RE = /^import\b/
 
 type BlockKind = 'statement-block' | 'function-body' | 'switch' | 'object-or-type'
 type HeaderKind = 'if' | 'else' | 'for' | 'while' | 'do' | 'switch' | 'try' | 'catch' | 'finally' | 'function' | 'class' | 'route' | 'other'
@@ -78,18 +83,29 @@ function resolveOptions(raw: unknown): Required<PaddingLineBetweenStatementsOpti
     blankLineBeforeBlock: opts.blankLineBeforeBlock !== false,
     blankLineAfterBlock: opts.blankLineAfterBlock !== false,
     blankLineAfterGuard: opts.blankLineAfterGuard !== false,
+    blankLineAfterImports: opts.blankLineAfterImports !== false,
     blankLineBeforeReturn: opts.blankLineBeforeReturn === true,
     keepGuardWithDeclaration: opts.keepGuardWithDeclaration !== false,
     blankLineBetweenRouteBlocks: opts.blankLineBetweenRouteBlocks !== false,
   }
 }
 
+interface LineLexInfo {
+  /** Pure structural code per line (strings/templates/regexes blanked, ALL line & multi-line block comments removed). */
+  codeLines: string[]
+  /** 0-based lines that begin inside a multi-line template literal or multi-line string. */
+  protectedLines: Set<number>
+  /** 0-based lines that are non-empty raw lines containing ONLY comments (including multi-line `/** ... *\/` delimiters). */
+  commentOnlyLines: Set<number>
+}
+
 /**
- * Compute 0-based line indices that begin inside a multi-line template literal,
- * multi-line string, or multi-line block comment, so we never split or misclassify them.
+ * Strip all comment regions (including their opening `//`, `/*`, and closing `*\/` delimiters)
+ * across the full source while preserving newlines, and classify protected template/string
+ * continuation lines and comment-only lines accurately.
  */
-function buildProtectedLines(content: string): Set<number> {
-  const protectedLines = new Set<number>()
+function analyzeLinesLexically(content: string, rawLines: string[]): LineLexInfo {
+  const masked = maskNonCode(content)
   const lexed = lexSource(content)
 
   const lineStarts: number[] = [0]
@@ -115,35 +131,58 @@ function buildProtectedLines(content: string): Set<number> {
     return lineStarts.length - 1
   }
 
+  // Blank out comment delimiters (`//`, `/*`, `*/`) in addition to masked comment interiors
+  // so multi-line JSDoc headers/footers leave zero residual tokens in `codeLines`.
+  const chars = Array.from(masked)
+  const protectedLines = new Set<number>()
+
   for (const region of lexed.regions) {
-    if (region.kind !== 'template' && region.kind !== 'string' && region.kind !== 'comment')
+    if (region.kind === 'comment') {
+      const openStart = Math.max(0, region.start - 2)
+      const isBlock = content[openStart] === '/' && content[openStart + 1] === '*'
+      const closeEnd = isBlock && content.slice(region.end, region.end + 2) === '*/'
+        ? region.end + 2
+        : region.end
+      for (let pos = openStart; pos < closeEnd && pos < chars.length; pos++) {
+        if (chars[pos] !== '\n' && chars[pos] !== '\r')
+          chars[pos] = ' '
+      }
       continue
-    const startLine = offsetToLine(region.start)
-    const endLine = offsetToLine(Math.max(region.start, region.end - 1))
-    // Protect continuation lines (startLine + 1 .. endLine)
-    for (let ln = startLine + 1; ln <= endLine; ln++)
-      protectedLines.add(ln)
+    }
+
+    if (region.kind === 'template' || region.kind === 'string') {
+      const startLine = offsetToLine(region.start)
+      const endLine = offsetToLine(Math.max(region.start, region.end - 1))
+      for (let ln = startLine + 1; ln <= endLine; ln++)
+        protectedLines.add(ln)
+    }
   }
 
-  return protectedLines
+  const codeOnly = chars.join('')
+  const codeLines = codeOnly.split(/\r?\n/).map(l => l.trim())
+
+  const commentOnlyLines = new Set<number>()
+  for (let i = 0; i < rawLines.length; i++) {
+    if (protectedLines.has(i))
+      continue
+    if (codeLines[i]!.length === 0 && rawLines[i]!.trim().length > 0)
+      commentOnlyLines.add(i)
+  }
+
+  return { codeLines, protectedLines, commentOnlyLines }
 }
 
-/**
- * Strip comments from a masked line (whose strings/templates/regexes are already blanked)
- * so only structural JS/TS tokens remain.
- */
-function toCodeText(maskedLine: string): string {
-  return maskedLine.replace(BLOCK_COMMENT_OR_LINE_COMMENT_RE, '').trim()
+function classifyControlHeaderStart(codeLine: string): HeaderKind | null {
+  const trimmed = codeLine.trim()
+  if (/^switch\s*\(/.test(trimmed)) return 'switch'
+  if (/^if\s*\(/.test(trimmed)) return 'if'
+  if (/^else\s+if\s*\(/.test(trimmed)) return 'else'
+  if (/^for\s*(?:await\s*)?\(/.test(trimmed)) return 'for'
+  if (/^while\s*\(/.test(trimmed)) return 'while'
+  return null
 }
 
-function isCommentOnlyLine(rawLine: string, codeText: string): boolean {
-  if (codeText.length > 0)
-    return false
-  const trimmed = rawLine.trim()
-  return trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*')
-}
-
-function classifyOpeningBrace(codeLine: string): { kind: BlockKind, headerKind: HeaderKind, ownsRouteCall: boolean } {
+function classifyOpeningBrace(codeLine: string, pendingControlHeader: HeaderKind | null): { kind: BlockKind, headerKind: HeaderKind, ownsRouteCall: boolean } {
   const trimmed = codeLine.trim()
 
   if (/^switch\s*\(/.test(trimmed))
@@ -172,6 +211,14 @@ function classifyOpeningBrace(codeLine: string): { kind: BlockKind, headerKind: 
     return { kind: 'function-body', headerKind: 'route', ownsRouteCall: true }
   if (/=>\s*\{$/.test(trimmed))
     return { kind: 'function-body', headerKind: 'other', ownsRouteCall: false }
+  // Closing a multi-line control header (`if (\n  a\n  && b\n) {`)
+  if (pendingControlHeader && /\)\s*\{$/.test(trimmed)) {
+    return {
+      kind: pendingControlHeader === 'switch' ? 'switch' : 'statement-block',
+      headerKind: pendingControlHeader,
+      ownsRouteCall: false,
+    }
+  }
   // Multi-line function / method / arrow signature ending on this line: `) {` or `): Foo {` or `) => {`
   if (/^\)\s*(?::[^{=]+)?(?:=>\s*)?\{$/.test(trimmed))
     return { kind: 'function-body', headerKind: 'other', ownsRouteCall: false }
@@ -183,13 +230,23 @@ function classifyOpeningBrace(codeLine: string): { kind: BlockKind, headerKind: 
 }
 
 /**
- * Whether a line starts a multi-line control-flow or declaration block (whose `{`
- * opens on this line and does NOT close on this same line).
+ * Whether a line starts a multi-line control-flow or declaration block.
  */
-function classifyMultiLineBlockStart(codeLine: string, opensNetBrace: boolean, opts: Required<PaddingLineBetweenStatementsOptions>): HeaderKind | null {
+function classifyMultiLineBlockStart(
+  codeLine: string,
+  opensNetBrace: boolean,
+  opensMultiLineControlHeader: boolean,
+  opts: Required<PaddingLineBetweenStatementsOptions>,
+): HeaderKind | null {
+  if (opensMultiLineControlHeader) {
+    const header = classifyControlHeaderStart(codeLine)
+    if (header && header !== 'else')
+      return header
+    return null
+  }
   if (!opensNetBrace)
     return null
-  const info = classifyOpeningBrace(codeLine)
+  const info = classifyOpeningBrace(codeLine, null)
   if (info.kind === 'object-or-type')
     return null
   if (info.headerKind === 'route')
@@ -228,24 +285,25 @@ function extractDeclaredIdentifiers(rawLine: string): string[] {
 }
 
 /**
- * Extract the parenthesized condition text from an `if (...)` header line.
+ * Extract the parenthesized condition text from an `if (...)` header (supporting up to 3 lines).
  */
-function extractIfCondition(rawLine: string): string | null {
-  const idx = rawLine.indexOf('if')
+function extractIfCondition(rawLines: string[], startLine: number): string | null {
+  const joined = rawLines.slice(startLine, Math.min(rawLines.length, startLine + 4)).join(' ')
+  const idx = joined.indexOf('if')
   if (idx === -1)
     return null
-  const open = rawLine.indexOf('(', idx + 2)
+  const open = joined.indexOf('(', idx + 2)
   if (open === -1)
     return null
   let depth = 0
-  for (let i = open; i < rawLine.length; i++) {
-    const ch = rawLine[i]
+  for (let i = open; i < joined.length; i++) {
+    const ch = joined[i]
     if (ch === '(')
       depth++
     else if (ch === ')') {
       depth--
       if (depth === 0)
-        return rawLine.slice(open + 1, i)
+        return joined.slice(open + 1, i)
     }
   }
   return null
@@ -253,17 +311,22 @@ function extractIfCondition(rawLine: string): string | null {
 
 /**
  * Check whether an `if (...) { ... }` block starting at `startLine` is a short
- * early-exit guard (e.g. `if (!user) {\n  return ...\n}`) with no `else`.
+ * early-exit guard (e.g. `if (!user) {\n  return ...\n}` or `if (!key) {\n  throw new Error(\n    ...\n  )\n}`)
+ * with no `else` branch.
  */
 function isShortEarlyExitIfBlock(codeLines: string[], startLine: number): boolean {
   let depth = 0
   let started = false
-  let hasEarlyExit = false
-  let bodyLines = 0
-  const maxEnd = Math.min(codeLines.length - 1, startLine + 5)
+  let firstBodyStmtIsExit = false
+  let seenFirstBodyLine = false
+  let topLevelBodyLines = 0
+  let parenDepth = 0
+  const maxEnd = Math.min(codeLines.length - 1, startLine + 8)
 
   for (let i = startLine; i <= maxEnd; i++) {
     const line = codeLines[i]!
+    const prevDepth = depth
+    const prevParen = parenDepth
     for (const ch of line) {
       if (ch === '{') {
         depth++
@@ -272,18 +335,29 @@ function isShortEarlyExitIfBlock(codeLines: string[], startLine: number): boolea
       else if (ch === '}') {
         depth--
       }
+      else if (ch === '(') {
+        parenDepth++
+      }
+      else if (ch === ')') {
+        parenDepth = Math.max(0, parenDepth - 1)
+      }
     }
-    if (i > startLine && depth > 0 && line.length > 0) {
-      bodyLines++
-      if (EARLY_EXIT_STMT_RE.test(line))
-        hasEarlyExit = true
+    if (started && prevDepth === 1 && depth >= 1 && line.length > 0 && !/^\}/.test(line)) {
+      if (!seenFirstBodyLine) {
+        seenFirstBodyLine = true
+        firstBodyStmtIsExit = EARLY_EXIT_STMT_RE.test(line)
+      }
+      if (prevParen === 0)
+        topLevelBodyLines++
     }
     if (started && depth <= 0) {
-      // If followed by `else`, it's a branch rather than a guard
-      const next = codeLines[i + 1] ?? ''
+      // Find next non-empty code line after closing brace to check for `else`
+      let nextIdx = i + 1
+      while (nextIdx < codeLines.length && codeLines[nextIdx]!.length === 0) nextIdx++
+      const next = codeLines[nextIdx] ?? ''
       if (/^else\b/.test(next))
         return false
-      return hasEarlyExit && bodyLines <= 3
+      return firstBodyStmtIsExit && topLevelBodyLines <= 2
     }
   }
   return false
@@ -362,8 +436,8 @@ interface ScopeTracker {
   /** Line index of the previous non-blank, non-comment statement end at this block level */
   prevStmtEndLine: number
   /** Kind of the previous statement at this block level */
-  prevStmtKind: 'none' | 'normal' | 'closed-block' | 'closed-do' | 'guard' | 'case-label'
-  /** Raw text of the previous statement's last line (or declaration line) */
+  prevStmtKind: 'none' | 'normal' | 'import' | 'closed-block' | 'closed-do' | 'guard' | 'case-label'
+  /** Identifiers declared by the previous statement (for guard-with-declaration pairing) */
   prevDeclIdents: string[]
   /** Number of statements seen in this block so far */
   stmtCount: number
@@ -384,10 +458,7 @@ function analyzePaddingBoundaries(content: string, rawOptions?: unknown): Pendin
   if (rawLines.length < 2)
     return []
 
-  const masked = maskNonCode(content)
-  const maskedLines = masked.split(/\r?\n/)
-  const codeLines = maskedLines.map(toCodeText)
-  const protectedLines = buildProtectedLines(content)
+  const { codeLines, protectedLines, commentOnlyLines } = analyzeLinesLexically(content, rawLines)
 
   const boundaries: PendingBoundary[] = []
   const seenInsertLines = new Set<number>()
@@ -400,6 +471,11 @@ function analyzePaddingBoundaries(content: string, rawOptions?: unknown): Pendin
   /** Pending braceless `if (...)` whose next line is the guarded statement */
   let pendingBracelessIfDepth: number | null = null
   let pendingBracelessIfIndent = -1
+  /** Pending multi-line control header (`if (\n  a && b\n) {`) */
+  let pendingControlHeader: HeaderKind | null = null
+  let pendingControlHeaderDepth = -1
+  /** Multi-line `import {\n  a,\n} from '...'` in progress */
+  let inMultiLineImport = false
 
   const addBoundary = (insertBeforeLine: number, reportLine: number, message: string, help: string) => {
     if (insertBeforeLine <= 0 || insertBeforeLine >= rawLines.length)
@@ -414,18 +490,16 @@ function analyzePaddingBoundaries(content: string, rawOptions?: unknown): Pendin
   }
 
   /**
-   * Walk backward from `codeLineIdx` over any contiguous comment lines attached to it
-   * so blank lines are inserted BEFORE leading comments rather than splitting a comment
-   * from the statement it describes.
+   * Walk backward from `codeLineIdx` over any contiguous comment lines (including
+   * multi-line JSDoc `/** ... *\/` blocks!) attached to it so blank lines are inserted
+   * BEFORE the comment block rather than splitting a comment from the statement it describes.
    */
   const findInsertLineBefore = (codeLineIdx: number, prevStmtEndLine: number): number => {
     let target = codeLineIdx
     for (let k = codeLineIdx - 1; k > prevStmtEndLine; k--) {
-      const r = rawLines[k]!
-      const c = codeLines[k]!
-      if (r.trim() === '')
+      if (rawLines[k]!.trim() === '')
         break
-      if (isCommentOnlyLine(r, c)) {
+      if (commentOnlyLines.has(k)) {
         target = k
       }
       else {
@@ -459,7 +533,7 @@ function analyzePaddingBoundaries(content: string, rawOptions?: unknown): Pendin
       continue
     }
 
-    if (trimmed === '' || isCommentOnlyLine(rawLine, codeLine))
+    if (trimmed === '' || commentOnlyLines.has(i))
       continue
 
     const preParenDepth = parenDepth
@@ -467,6 +541,28 @@ function analyzePaddingBoundaries(content: string, rawOptions?: unknown): Pendin
     const currentFrame = blockStack[blockStack.length - 1]
     const inStatementScope = !currentFrame || currentFrame.kind !== 'object-or-type'
     const scope = scopeStack[scopeStack.length - 1]!
+
+    // Track multi-line `import { ... } from '...'` at top level so we never treat its body as code statements
+    if (inMultiLineImport) {
+      for (const ch of codeLine) {
+        if (ch === '{') {
+          blockStack.push({ kind: 'object-or-type', headerKind: 'other', openLine: i, baseParenDepth: parenDepth, baseBracketDepth: bracketDepth, ownsRouteCall: false })
+          scopeStack.push(emptyScope())
+        }
+        else if (ch === '}') {
+          if (blockStack.length > 0) blockStack.pop()
+          if (scopeStack.length > 1) scopeStack.pop()
+        }
+      }
+      if (/\bfrom\s+['"`]/.test(codeLine) || (blockStack.length === 0 && codeLine.includes('}'))) {
+        inMultiLineImport = false
+        scopeStack[0]!.prevStmtEndLine = i
+        scopeStack[0]!.prevStmtKind = 'import'
+        scopeStack[0]!.prevDeclIdents = []
+        scopeStack[0]!.stmtCount++
+      }
+      continue
+    }
 
     // Count net brace / paren / bracket deltas on this line
     let lineBraceDelta = 0
@@ -488,7 +584,6 @@ function analyzePaddingBoundaries(content: string, rawOptions?: unknown): Pendin
     }
 
     // Pop any leading closing braces BEFORE classifying a statement starting on this line
-    // (handles `} else {` and closing `}` lines cleanly).
     let closedFrame: BlockFrame | undefined
     for (let c = 0; c < leadingCloses; c++) {
       if (blockStack.length > 0) {
@@ -538,8 +633,25 @@ function analyzePaddingBoundaries(content: string, rawOptions?: unknown): Pendin
       continue
     }
 
-    // Case B: Leading `}` followed by chained clause on the same line (`} else {`, `} catch (e) {`, `} finally {`, `} while (...)`)
     const afterLeadingCloses = leadingCloses > 0 ? codeLine.replace(/^\}+\s*/, '') : codeLine
+
+    // Top-level `import` statement (single-line or multi-line)
+    if (blockStack.length === 0 && preParenDepth === 0 && preBracketDepth === 0 && IMPORT_LINE_RE.test(afterLeadingCloses) && !/^import\s*\(/.test(afterLeadingCloses)) {
+      if (lineBraceDelta > 0) {
+        inMultiLineImport = true
+        for (let b = 0; b < lineBraceDelta; b++) {
+          blockStack.push({ kind: 'object-or-type', headerKind: 'other', openLine: i, baseParenDepth: parenDepth, baseBracketDepth: bracketDepth, ownsRouteCall: false })
+          scopeStack.push(emptyScope())
+        }
+      }
+      else {
+        postCloseScope.prevStmtEndLine = i
+        postCloseScope.prevStmtKind = 'import'
+        postCloseScope.prevDeclIdents = []
+        postCloseScope.stmtCount++
+      }
+      continue
+    }
 
     // Check if this line is the body of a pending braceless `if (...)`
     if (pendingBracelessIfDepth !== null && blockStack.length === pendingBracelessIfDepth && preParenDepth === baseParen && preBracketDepth === baseBracket) {
@@ -547,7 +659,6 @@ function analyzePaddingBoundaries(content: string, rawOptions?: unknown): Pendin
       if (lineIndent > pendingBracelessIfIndent || EARLY_EXIT_STMT_RE.test(afterLeadingCloses)) {
         const isExit = EARLY_EXIT_STMT_RE.test(afterLeadingCloses)
         pendingBracelessIfDepth = null
-        // Still push any braces opened on this body line
         if (lineBraceDelta > 0) {
           for (let b = 0; b < lineBraceDelta; b++) {
             blockStack.push({ kind: 'object-or-type', headerKind: 'other', openLine: i, baseParenDepth: parenDepth, baseBracketDepth: bracketDepth, ownsRouteCall: false })
@@ -567,7 +678,8 @@ function analyzePaddingBoundaries(content: string, rawOptions?: unknown): Pendin
     // Evaluate statement boundary when we are at statement level (at this block's base paren/bracket depth)
     const atStatementStart = preParenDepth === baseParen && preBracketDepth === baseBracket && postCloseInStatementScope && leadingCloses === 0
     const opensNetBrace = lineBraceDelta > 0
-    const blockStartKind = atStatementStart ? classifyMultiLineBlockStart(afterLeadingCloses, opensNetBrace, opts) : null
+    const opensMultiLineControlHeader = atStatementStart && !opensNetBrace && parenDepth > baseParen && classifyControlHeaderStart(afterLeadingCloses) !== null
+    const blockStartKind = atStatementStart ? classifyMultiLineBlockStart(afterLeadingCloses, opensNetBrace, opensMultiLineControlHeader, opts) : null
 
     if (atStatementStart && postCloseScope.prevStmtEndLine >= 0 && !CHAIN_CONTINUATION_RE.test(afterLeadingCloses)) {
       const insertBeforeLine = findInsertLineBefore(i, postCloseScope.prevStmtEndLine)
@@ -576,11 +688,25 @@ function analyzePaddingBoundaries(content: string, rawOptions?: unknown): Pendin
       const isBreakOrContinue = BREAK_OR_CONTINUE_RE.test(afterLeadingCloses)
 
       if (!isSwitchLabel && !isDoWhileTail) {
-        const isSingleGuardNext = isSingleLineGuardIf(afterLeadingCloses) || (isBracelessIfHeader(afterLeadingCloses) && EARLY_EXIT_STMT_RE.test(codeLines[i + 1] ?? ''))
+        const nextCodeIdx = (() => {
+          let k = i + 1
+          while (k < codeLines.length && (codeLines[k]!.length === 0 || commentOnlyLines.has(k))) k++
+          return k
+        })()
+        const isSingleGuardNext = isSingleLineGuardIf(afterLeadingCloses) || (isBracelessIfHeader(afterLeadingCloses) && EARLY_EXIT_STMT_RE.test(codeLines[nextCodeIdx] ?? ''))
         const isBlockGuardNext = blockStartKind === 'if' && isShortEarlyExitIfBlock(codeLines, i)
 
+        // 0) After top-level `import` block before the first non-import statement
+        if (opts.blankLineAfterImports && blockStack.length === 0 && postCloseScope.prevStmtKind === 'import') {
+          addBoundary(
+            insertBeforeLine,
+            insertBeforeLine + 1,
+            'Expected blank line after import statements',
+            'Add a blank line separating imports from the rest of the module.',
+          )
+        }
         // 1) After a closed multi-line block statement
-        if (opts.blankLineAfterBlock && (postCloseScope.prevStmtKind === 'closed-block' || postCloseScope.prevStmtKind === 'closed-do') && !isBreakOrContinue) {
+        else if (opts.blankLineAfterBlock && (postCloseScope.prevStmtKind === 'closed-block' || postCloseScope.prevStmtKind === 'closed-do') && !isBreakOrContinue) {
           addBoundary(
             insertBeforeLine,
             insertBeforeLine + 1,
@@ -601,7 +727,7 @@ function analyzePaddingBoundaries(content: string, rawOptions?: unknown): Pendin
         else if (opts.blankLineBeforeBlock && blockStartKind !== null && postCloseScope.prevStmtKind !== 'case-label') {
           let keepAttached = false
           if (opts.keepGuardWithDeclaration && isBlockGuardNext && postCloseScope.prevDeclIdents.length > 0) {
-            const cond = extractIfCondition(rawLine)
+            const cond = extractIfCondition(rawLines, i)
             if (cond && conditionMentionsAny(cond, postCloseScope.prevDeclIdents))
               keepAttached = true
           }
@@ -626,10 +752,20 @@ function analyzePaddingBoundaries(content: string, rawOptions?: unknown): Pendin
       }
     }
 
+    if (opensMultiLineControlHeader) {
+      pendingControlHeader = classifyControlHeaderStart(afterLeadingCloses)
+      pendingControlHeaderDepth = blockStack.length
+    }
+
     // Update block stack for any braces opened on this line (minus any non-leading closes)
     const remainingDelta = lineBraceDelta + leadingCloses
     if (remainingDelta > 0) {
-      const openInfo = classifyOpeningBrace(afterLeadingCloses)
+      const matchedPending = pendingControlHeader !== null && blockStack.length === pendingControlHeaderDepth
+        ? pendingControlHeader
+        : null
+      const openInfo = classifyOpeningBrace(afterLeadingCloses, matchedPending)
+      if (matchedPending)
+        pendingControlHeader = null
       for (let b = 0; b < remainingDelta; b++) {
         const frame: BlockFrame = b === 0
           ? { kind: openInfo.kind, headerKind: openInfo.headerKind, openLine: i, baseParenDepth: parenDepth, baseBracketDepth: bracketDepth, ownsRouteCall: openInfo.ownsRouteCall }
@@ -649,7 +785,6 @@ function analyzePaddingBoundaries(content: string, rawOptions?: unknown): Pendin
       pendingBracelessIfDepth = null
     }
     else if (atStatementStart) {
-      // Single-line statement at this scope level
       if (SWITCH_CASE_RE.test(afterLeadingCloses)) {
         postCloseScope.prevStmtEndLine = i
         postCloseScope.prevStmtKind = 'case-label'
@@ -674,11 +809,27 @@ function analyzePaddingBoundaries(content: string, rawOptions?: unknown): Pendin
       }
     }
     else if (inStatementScope && parenDepth === baseParen && bracketDepth === baseBracket && lineBraceDelta === 0) {
-      // Multi-line statement (like a multi-line function call) finished on this line
-      scope.prevStmtEndLine = i
-      scope.prevStmtKind = 'normal'
-      scope.prevDeclIdents = []
-      scope.stmtCount++
+      // Multi-line statement (like a multi-line function call) or multi-line control header without braces finished
+      if (pendingControlHeader === 'if' && blockStack.length === pendingControlHeaderDepth) {
+        pendingControlHeader = null
+        if (/\)\s*$/.test(afterLeadingCloses)) {
+          pendingBracelessIfDepth = blockStack.length
+          pendingBracelessIfIndent = rawLine.length - rawLine.trimStart().length
+        }
+        else {
+          scope.prevStmtEndLine = i
+          scope.prevStmtKind = 'normal'
+          scope.prevDeclIdents = []
+          scope.stmtCount++
+        }
+      }
+      else {
+        pendingControlHeader = null
+        scope.prevStmtEndLine = i
+        scope.prevStmtKind = 'normal'
+        scope.prevDeclIdents = []
+        scope.stmtCount++
+      }
     }
   }
 
@@ -687,7 +838,7 @@ function analyzePaddingBoundaries(content: string, rawOptions?: unknown): Pendin
 
 /**
  * Format JS/TS code by inserting logical blank lines around control-flow blocks,
- * early-exit guards, and multi-line route blocks.
+ * early-exit guards, imports, and multi-line route blocks.
  */
 export function formatPaddingLinesBetweenStatements(content: string, rawOptions?: unknown): string {
   const boundaries = analyzePaddingBoundaries(content, rawOptions)
@@ -710,7 +861,7 @@ export function formatPaddingLinesBetweenStatements(content: string, rawOptions?
 
 export const paddingLineBetweenStatementsRule: RuleModule = {
   meta: {
-    docs: 'Enforce logical blank lines around control-flow blocks, early-exit guards, and multi-line route declarations',
+    docs: 'Enforce logical blank lines around control-flow blocks, early-exit guards, imports, and multi-line route declarations',
     recommended: true,
   },
 
