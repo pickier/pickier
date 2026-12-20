@@ -1,6 +1,6 @@
 # Benchmarks
 
-How Pickier compares with **oxlint**, **oxfmt**, **Biome**, **Prettier**, and **ESLint**. All benchmark suites live in [`bechmarks/`](https://github.com/pickier/pickier/tree/main/bechmarks) and use [mitata](https://github.com/evanwashere/mitata) for in-process and CLI timings, plus [hyperfine](https://github.com/sharkdp/hyperfine) for whole-repository corpus runs.
+How Pickier compares with **oxlint**, **oxfmt**, **Biome**, **Prettier**, and **ESLint**. All benchmark suites live in [`benchmarks/`](https://github.com/pickier/pickier/tree/main/benchmarks) and use [mitata](https://github.com/evanwashere/mitata) for in-process and CLI timings, plus [hyperfine](https://github.com/sharkdp/hyperfine) for whole-repository corpus runs.
 
 ## Highlights
 
@@ -126,7 +126,7 @@ From `bench:combined`. Lint and format-check each fixture. Pickier and Biome run
 
 ```bash
 bun run --cwd packages/pickier build   # the CLI benchmarks spawn the npm build
-cd bechmarks
+cd benchmarks
 bun install
 
 bun run bench:lint                # Linting: Pickier vs oxlint vs Biome vs ESLint
@@ -136,4 +136,4 @@ bun run bench:combined            # Combined lint + format workflows
 bun run bench:markdown-corpus     # Whole-repo Markdown (clones mdn/content, ~200 MB)
 ```
 
-ESLint, oxlint, and the oxfmt/Prettier launchers require Node on `PATH`. See [`bechmarks/README.md`](https://github.com/pickier/pickier/blob/main/bechmarks/README.md) for every suite and option.
+ESLint, oxlint, and the oxfmt/Prettier launchers require Node on `PATH`. See [`benchmarks/README.md`](https://github.com/pickier/pickier/blob/main/benchmarks/README.md) for every suite and option.

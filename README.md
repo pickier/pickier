@@ -327,7 +327,7 @@ Spacing:
 
 ## Benchmarks
 
-Measured on an Apple M3 Pro (11 cores) with Bun 1.4.4 and Node 26.13.1, against **oxlint 1.94.0**, **oxfmt 0.79.0**, **Biome 2.6.8**, **Prettier 3.10.2**, and **ESLint 10.15.0** (`typescript-eslint 8.73.0`). Formatters run in check mode; each linter runs its own default rules. Full tables, methodology, and reproduction commands are in [the Benchmarks docs](docs/features/benchmarks.md) and [`bechmarks/README.md`](bechmarks/README.md).
+Measured on an Apple M3 Pro (11 cores) with Bun 1.4.4 and Node 26.13.1, against **oxlint 1.94.0**, **oxfmt 0.79.0**, **Biome 2.6.8**, **Prettier 3.10.2**, and **ESLint 10.15.0** (`typescript-eslint 8.73.0`). Formatters run in check mode; each linter runs its own default rules. Full tables, methodology, and reproduction commands are in [the Benchmarks docs](docs/features/benchmarks.md) and [`benchmarks/README.md`](benchmarks/README.md).
 
 ### Linting — Pickier vs oxlint vs Biome vs ESLint
 
@@ -367,7 +367,7 @@ Whole-repository corpus (`mdn/content`, 14,706 `.md` files / 57.9 MB, `--check` 
 ```bash
 # reproduce locally
 bun run --cwd packages/pickier build
-cd bechmarks && bun install
+cd benchmarks && bun install
 bun run bench:lint
 bun run bench:format-comparison
 bun run bench:markdown
@@ -403,9 +403,7 @@ const fmtCode = await runFormat(['src/**/*.ts'], {
 })
 
 // Lint a single string
-const result = await lintText('const x = 1;;', {
-  filePath: 'virtual.ts',
-})
+const result = await lintText('const x = 1;;', defaultConfig, 'virtual.ts')
 
 // Access loaded config (from pickier.config.ts or defaults)
 console.log('loaded config:', config)

@@ -121,7 +121,7 @@ jobs:
       - name: Native vs TypeScript parity
         working-directory: packages/zig
         run: |
-          dirs="../pickier/src ../pickier/test ../../bechmarks/fixtures"
+          dirs="../pickier/src ../pickier/test ../../benchmarks/fixtures"
           bun scripts/parity.ts $dirs
           for id in $(bun -e "import { NATIVE_RULES } from '../pickier/src/native'; console.log([...NATIVE_RULES].join(' '))"); do
             bun scripts/parity.ts $dirs --rule "$id"

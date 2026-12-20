@@ -110,7 +110,7 @@ pickier format . --write
 - Quote normalization: enforces single/double quotes in code (respects JSON double-quote requirement)
 - Shell formatting: `processShellLinesFused()` normalizes indentation for shell control structures (`if`/`then`/`fi`, `case`/`esac`, `while`/`for`/`do`/`done`, function bodies), preserving heredoc content verbatim
 
-5.**Plugin System (`src/plugins/`)**-**Core Plugins**: `pickier`, `style`, `regexp`, `ts`, `markdown`, `shell`, `publint`- Each plugin exports a`PickierPlugin`with`name`and`rules`Record
+5.**Plugin System (`src/plugins/`)**- **Core Plugins**: `eslint`, `general`, `quality`, `pickier`, `style`, `regexp`, `ts`, `markdown`, `shell`, `stx`, `css`, `json`, `yaml`, `security`, `spell`, `node`, `lockfile`, `publint`, `unused-imports`, `perfectionist` - Each plugin exports a `PickierPlugin` with `name` and `rules` Record
 
 - Rules implement`RuleModule`interface:`check(content, context) => LintIssue[]`and optional`fix(content, context) => string`- Configuration via`pluginRules` in config, supporting both full IDs (`plugin/rule`) and bare rule names
 - Rules can be marked as WIP (`meta.wip = true`) to surface implementation errors early

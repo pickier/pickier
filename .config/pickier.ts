@@ -21,7 +21,7 @@ const config: PickierOptions = {
     '**/*.config.ts', // Ignore config files to match ESLint preset behavior
     '**/vscode/examples/**',
     '**/SUMMARY_COMPARISON.md',
-    '**/bechmarks/**',
+    '**/benchmarks/**',
     // Changelogs repeat section headings per version by design
     '**/docs/**', // Docs files have complex formatting not suited for strict markdown linting
   ],
@@ -32,7 +32,7 @@ const config: PickierOptions = {
     extensions: ['ts', 'js', 'html', 'css', 'json', 'jsonc', 'md', 'yaml', 'yml', 'stx'],
     // Output format: 'stylish' | 'json' | 'compact'
     reporter: 'stylish',
-    // Enable caching (not yet used, reserved)
+    // Enable incremental lint cache
     cache: false,
     // Fail if warnings exceed this number; -1 disables
     maxWarnings: -1,

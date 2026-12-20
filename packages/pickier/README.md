@@ -29,14 +29,13 @@ pickier run . --mode format --write
 ### Programmatic API
 
 ```typescript
-import { lintText, runLintProgrammatic } from 'pickier'
+import { defaultConfig, lintText, runLintProgrammatic } from 'pickier'
 
 // Lint a single string
-const issues = await lintText('const x = "hello";')
+const issues = await lintText('const x = "hello";', defaultConfig, 'virtual.ts')
 
 // Programmatic lint run
-const results = await runLintProgrammatic({
-  files: ['src/**/*.ts'],
+const results = await runLintProgrammatic(['src/**/*.ts'], {
   fix: true,
 })
 ```

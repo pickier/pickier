@@ -21,8 +21,6 @@
     "build": "for dir in packages/*; do if [ -f \"$dir/package.json\" ]; then if [ \"$dir\" = \"packages/zig\" ] && ! command -v zig >/dev/null 2>&1; then echo \"Skipping $dir (zig not installed)\"; else echo \"Building $dir\" && bun run --cwd $dir build; fi; fi; done",
     "lint": "./packages/pickier/pickier run . --mode lint",
     "lint:fix": "./packages/pickier/pickier run . --mode lint --fix",
-    "eslint:lint": "bunx --bun eslint .",
-    "eslint:fix": "bunx --bun eslint .",
     "pickier": "./packages/pickier/pickier run . --mode auto",
     "pickier:lint": "./packages/pickier/pickier run . --mode lint",
     "pickier:lint:fix": "./packages/pickier/pickier run . --mode lint --fix",
@@ -52,7 +50,6 @@
   "devDependencies": {
     "@stacksjs/bumpx": "0.2.35",
     "@stacksjs/bunpress": "^0.2.31",
-    "@stacksjs/clarity": "^0.3.24",
     "@stacksjs/gitlint": "^0.1.8",
     "@stacksjs/logsmith": "^0.2.16",
     "@types/bun": "^1.4.4",

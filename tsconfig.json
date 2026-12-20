@@ -41,6 +41,6 @@
     "packages/pickier/test/output/**/*",
     "packages/pickier/dist/**/*",
     "packages/vscode/**/*",
-    "bechmarks/**/*"
+    "benchmarks/**/*"
   ]
 }

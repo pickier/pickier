@@ -12,15 +12,19 @@ temp
 docs/.vitepress/cache
 
 packages/pickier/bin/pickier
+packages/pickier/bin/pickier-*
 .vscode
 /pantry
 /packages/zig/.zig-cache
 /packages/zig/zig-out
 /packages/zig/zig-pkg
 pantry
-/bechmarks/results
+/benchmarks/results
 .pickiercache
 .zig-cache
+storage/
+*.zip
+*.exe
 
 # bunpress/stx build cache
 .stx/

@@ -2,7 +2,7 @@ import type { BuddyBotConfig } from 'buddy-bot'
 
 const config: BuddyBotConfig = {
   repository: {
-    owner: 'stacksjs',
+    owner: 'pickier',
     name: 'pickier',
     provider: 'github',
     // token: process.env.BUDDY_BOT_TOKEN,
