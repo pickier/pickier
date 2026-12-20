@@ -182,10 +182,8 @@ export const jsonNoDuplicateKeysRule: RuleModule = {
         }
         const top = stack[stack.length - 1]
         if (top && top.kind === 'object' && top.expectKey) {
-          // Verify next non-whitespace char is `:`
-          let k = i
-          while (k < len && (content.charCodeAt(k) === 32 || content.charCodeAt(k) === 9 || content.charCodeAt(k) === 10 || content.charCodeAt(k) === 13))
-            k++
+          // Verify next non-whitespace/non-comment char is `:`
+          const k = skipJsonWsAndComments(content, i)
           if (content.charCodeAt(k) === 58) {
             let keyText: string
             if (!hasEscape) {
@@ -229,6 +227,30 @@ export const jsonNoDuplicateKeysRule: RuleModule = {
 // json/no-trailing-comma
 // ---------------------------------------------------------------------------
 
+function skipJsonWsAndComments(content: string, start: number): number {
+  const len = content.length
+  let k = start
+  while (k < len) {
+    const c = content.charCodeAt(k)
+    if (c === 32 || c === 9 || c === 10 || c === 13) {
+      k++
+      continue
+    }
+    if (c === 47 && content.charCodeAt(k + 1) === 47) {
+      const nl = content.indexOf('\n', k + 2)
+      k = nl === -1 ? len : nl + 1
+      continue
+    }
+    if (c === 47 && content.charCodeAt(k + 1) === 42) {
+      const end = content.indexOf('*/', k + 2)
+      k = end === -1 ? len : end + 2
+      continue
+    }
+    break
+  }
+  return k
+}
+
 function findTrailingCommas(content: string): number[] {
   const offsets: number[] = []
   const len = content.length
@@ -262,9 +284,7 @@ function findTrailingCommas(content: string): number[] {
       continue
     }
     if (ch === 44) { // ','
-      let k = i + 1
-      while (k < len && (content.charCodeAt(k) === 32 || content.charCodeAt(k) === 9 || content.charCodeAt(k) === 10 || content.charCodeAt(k) === 13))
-        k++
+      const k = skipJsonWsAndComments(content, i + 1)
       const next = content.charCodeAt(k)
       if (next === 125 || next === 93) // '}' or ']'
         offsets.push(i)
@@ -378,39 +398,116 @@ export const jsonNoCommentsRule: RuleModule = {
 // json/sort-keys (opt-in, fixable)
 // ---------------------------------------------------------------------------
 
+function compareKeysCodePoint(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
 function sortJsonValueDeep(value: unknown): unknown {
   if (Array.isArray(value))
     return value.map(sortJsonValueDeep)
   if (value !== null && typeof value === 'object') {
     const obj = value as Record<string, unknown>
     const sorted: Record<string, unknown> = {}
-    for (const key of Object.keys(obj).sort((a, b) => a.localeCompare(b)))
+    for (const key of Object.keys(obj).sort(compareKeysCodePoint))
       sorted[key] = sortJsonValueDeep(obj[key])
     return sorted
   }
   return value
 }
 
-function findUnsortedKey(value: unknown): { prev: string, curr: string } | null {
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const found = findUnsortedKey(item)
-      if (found) return found
+function findUnsortedKeyInSource(content: string): { prev: string, curr: string, offset: number } | null {
+  const len = content.length
+  const stack: Array<{ kind: 'object' | 'array', expectKey: boolean, lastKey: string | null }> = []
+  let i = 0
+
+  while (i < len) {
+    const ch = content.charCodeAt(i)
+    if (ch === 32 || ch === 9 || ch === 10 || ch === 13) {
+      i++
+      continue
     }
-    return null
+    if (ch === 47 && content.charCodeAt(i + 1) === 47) {
+      const nl = content.indexOf('\n', i + 2)
+      i = nl === -1 ? len : nl + 1
+      continue
+    }
+    if (ch === 47 && content.charCodeAt(i + 1) === 42) {
+      const end = content.indexOf('*/', i + 2)
+      i = end === -1 ? len : end + 2
+      continue
+    }
+    if (ch === 123) { // '{'
+      stack.push({ kind: 'object', expectKey: true, lastKey: null })
+      i++
+      continue
+    }
+    if (ch === 91) { // '['
+      stack.push({ kind: 'array', expectKey: false, lastKey: null })
+      i++
+      continue
+    }
+    if (ch === 125 || ch === 93) { // '}' or ']'
+      stack.pop()
+      i++
+      continue
+    }
+    if (ch === 44) { // ','
+      const top = stack[stack.length - 1]
+      if (top && top.kind === 'object')
+        top.expectKey = true
+      i++
+      continue
+    }
+    if (ch === 58) { // ':'
+      const top = stack[stack.length - 1]
+      if (top && top.kind === 'object')
+        top.expectKey = false
+      i++
+      continue
+    }
+    if (ch === 34) { // '"'
+      const strStart = i
+      let hasEscape = false
+      i++
+      while (i < len) {
+        const sc = content.charCodeAt(i)
+        if (sc === 92) {
+          hasEscape = true
+          i += 2
+          continue
+        }
+        if (sc === 34) {
+          i++
+          break
+        }
+        i++
+      }
+      const top = stack[stack.length - 1]
+      if (top && top.kind === 'object' && top.expectKey) {
+        const k = skipJsonWsAndComments(content, i)
+        if (content.charCodeAt(k) === 58) {
+          let keyText: string
+          if (!hasEscape) {
+            keyText = content.slice(strStart + 1, i - 1)
+          }
+          else {
+            try {
+              keyText = JSON.parse(content.slice(strStart, i))
+            }
+            catch {
+              keyText = content.slice(strStart + 1, i - 1)
+            }
+          }
+          if (top.lastKey !== null && compareKeysCodePoint(top.lastKey, keyText) > 0)
+            return { prev: top.lastKey, curr: keyText, offset: strStart }
+          top.lastKey = keyText
+        }
+      }
+      continue
+    }
+    i++
   }
-  if (value !== null && typeof value === 'object') {
-    const obj = value as Record<string, unknown>
-    const keys = Object.keys(obj)
-    for (let i = 1; i < keys.length; i++) {
-      if (keys[i - 1].localeCompare(keys[i]) > 0)
-        return { prev: keys[i - 1], curr: keys[i] }
-    }
-    for (const key of keys) {
-      const found = findUnsortedKey(obj[key])
-      if (found) return found
-    }
-  }
+
   return null
 }
 
@@ -423,20 +520,17 @@ export const jsonSortKeysRule: RuleModule = {
   check: (content, ctx) => {
     if (isJsoncFile(ctx.filePath) || !content.trim())
       return []
-    let parsed: unknown
     try {
-      parsed = JSON.parse(content)
+      JSON.parse(content)
     }
     catch {
       return []
     }
-    const unsorted = findUnsortedKey(parsed)
+    const unsorted = findUnsortedKeyInSource(content)
     if (!unsorted)
       return []
 
-    const keyPattern = new RegExp(`"${unsorted.curr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}"\\s*:`)
-    const m = keyPattern.exec(content)
-    const pos = m ? offsetToLineCol(content, m.index) : { line: 1, column: 1 }
+    const pos = offsetToLineCol(content, unsorted.offset)
 
     return [{
       filePath: ctx.filePath,
@@ -459,10 +553,14 @@ export const jsonSortKeysRule: RuleModule = {
     catch {
       return content
     }
-    if (!findUnsortedKey(parsed))
+    if (!findUnsortedKeyInSource(content))
       return content
-    const indent = ctx.config.format.indent || 2
-    const trailingNl = content.endsWith('\n') ? '\n' : ''
-    return `${JSON.stringify(sortJsonValueDeep(parsed), null, indent)}${trailingNl}`
+    const indent = ctx.config.format.indentStyle === 'tabs' ? '\t' : (ctx.config.format.indent || 2)
+    const eol = content.includes('\r\n') ? '\r\n' : '\n'
+    const trailingNl = content.endsWith('\n') ? eol : ''
+    let serialized = JSON.stringify(sortJsonValueDeep(parsed), null, indent)
+    if (eol === '\r\n')
+      serialized = serialized.replace(/\n/g, '\r\n')
+    return `${serialized}${trailingNl}`
   },
 }

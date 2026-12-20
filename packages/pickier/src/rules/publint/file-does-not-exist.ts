@@ -15,6 +15,10 @@ function baseDirectoryMissing(pkgDir: string, value: string): boolean {
   let v = value
   while (v.startsWith('./'))
     v = v.slice(2)
+  // Root-level file references (e.g. "./missing.js" or "index.js") have no
+  // output subdirectory — never treat them as an unbuilt dist/ directory.
+  if (!v.includes('/'))
+    return false
   // Take the first directory segment of the path, e.g. `dist/src/index.js` → `dist`.
   const firstSegment = v.split('/')[0]
   if (!firstSegment || firstSegment === '..' || firstSegment.startsWith('.'))
@@ -70,7 +74,7 @@ export const fileDoesNotExist: RuleModule = {
       if (typeof binValue === 'string') {
         checkFileRef(binValue, binPath, issues, context.filePath, content, pkgDir)
       }
-      else if (typeof binValue === 'object') {
+      else if (typeof binValue === 'object' && !Array.isArray(binValue)) {
         for (const key of Object.keys(binValue)) {
           if (typeof binValue[key] === 'string') {
             checkFileRef(binValue[key], binPath.concat(key), issues, context.filePath, content, pkgDir)

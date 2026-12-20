@@ -33,6 +33,19 @@ function maskCssComments(src: string): string {
       i++
       continue
     }
+    if ((ch === 'u' || ch === 'U') && src.slice(i, i + 4).toLowerCase() === 'url(') {
+      // Unquoted url(...) may contain `//` or `'` without opening a comment/string
+      let k = i + 4
+      while (k < src.length && (src[k] === ' ' || src[k] === '\t' || src[k] === '\n' || src[k] === '\r'))
+        k++
+      if (src[k] !== '\'' && src[k] !== '"') {
+        const close = src.indexOf(')', k)
+        const end = close === -1 ? src.length : close + 1
+        out += src.slice(i, end)
+        i = end
+        continue
+      }
+    }
     if (ch === '/' && src[i + 1] === '*') {
       const end = src.indexOf('*/', i + 2)
       const stop = end === -1 ? src.length : end + 2
@@ -68,11 +81,16 @@ interface CssBlock {
   body: string
 }
 
+let _lastCssBlocksSrc: string | null = null
+let _lastCssBlocksResult: CssBlock[] | null = null
+
 /**
- * Lightweight balanced-brace CSS block scanner.
+ * Lightweight balanced-brace CSS block scanner (1-entry cached by exact source string).
  * Handles nested blocks (`@media`, `@supports`, `@layer`, CSS nesting) cleanly.
  */
 function parseCssBlocks(src: string): CssBlock[] {
+  if (_lastCssBlocksSrc === src && _lastCssBlocksResult !== null)
+    return _lastCssBlocksResult
   const masked = maskCssComments(src)
   const blocks: CssBlock[] = []
   const stack: Array<{ selector: string, openBrace: number, isAtRule: boolean, scope: string }> = []
@@ -89,6 +107,16 @@ function parseCssBlocks(src: string): CssBlock[] {
       if (ch === inQuote)
         inQuote = null
       continue
+    }
+    if ((ch === 'u' || ch === 'U') && masked.slice(i, i + 4).toLowerCase() === 'url(') {
+      let k = i + 4
+      while (k < masked.length && (masked[k] === ' ' || masked[k] === '\t' || masked[k] === '\n' || masked[k] === '\r'))
+        k++
+      if (masked[k] !== '\'' && masked[k] !== '"') {
+        const close = masked.indexOf(')', k)
+        i = close === -1 ? masked.length - 1 : close
+        continue
+      }
     }
     if (ch === '\'' || ch === '"') {
       inQuote = ch
@@ -122,6 +150,8 @@ function parseCssBlocks(src: string): CssBlock[] {
     }
   }
 
+  _lastCssBlocksSrc = src
+  _lastCssBlocksResult = blocks
   return blocks
 }
 
@@ -228,7 +258,7 @@ function isInsideStringsOrUrl(value: string, idx: number): boolean {
   if (inQuote)
     return true
   const before = value.slice(0, idx)
-  const lastUrl = before.lastIndexOf('url(')
+  const lastUrl = before.toLowerCase().lastIndexOf('url(')
   if (lastUrl !== -1 && !before.slice(lastUrl).includes(')'))
     return true
   return false
@@ -241,8 +271,14 @@ function isInsideMathFn(value: string, idx: number): boolean {
   while ((m = re.exec(before)) !== null) {
     let depth = 1
     for (let i = m.index + m[0].length; i < idx; i++) {
-      if (before[i] === '(') depth++
-      else if (before[i] === ')') depth--
+      if (before[i] === '(') {
+        depth++
+      }
+      else if (before[i] === ')') {
+        depth--
+        if (depth === 0)
+          break
+      }
     }
     if (depth > 0)
       return true
@@ -378,6 +414,8 @@ export const cssZeroUnitRule: RuleModule = {
       return []
     const issues: LintIssue[] = []
     for (const block of parseCssBlocks(content)) {
+      if (block.isAtRule && /^@property\b/i.test(block.selector))
+        continue
       for (const decl of extractDirectDeclarations(block)) {
         if (decl.prop.startsWith('--'))
           continue
@@ -410,6 +448,8 @@ export const cssZeroUnitRule: RuleModule = {
       return content
     const edits: Array<{ start: number, end: number, text: string }> = []
     for (const block of parseCssBlocks(content)) {
+      if (block.isAtRule && /^@property\b/i.test(block.selector))
+        continue
       for (const decl of extractDirectDeclarations(block)) {
         if (decl.prop.startsWith('--'))
           continue
@@ -523,7 +563,7 @@ function looksLikeProgressiveFallback(prop: string, prevValue: string, nextValue
     return false
   if (!FALLBACK_FRIENDLY_PROPS.has(prop))
     return false
-  return /(?:^|[\s,])-(?:webkit|moz|ms|o)-|\b(?:oklch|oklab|color-mix|clamp|env)\b|\d(?:dvh|svh|lvh|dvw|svw|lvw)\b/i.test(`${prevValue} ${nextValue}`)
+  return /(?:^|[\s,])-(?:webkit|moz|ms|o)-|\b(?:oklch|oklab|color-mix|color|hwb|lab|lch|clamp|env|linear-gradient|radial-gradient|conic-gradient)\b|\d(?:dvh|svh|lvh|dvw|svw|lvw)\b/i.test(`${prevValue} ${nextValue}`)
 }
 
 export const cssNoDuplicatePropertiesRule: RuleModule = {
@@ -536,9 +576,14 @@ export const cssNoDuplicatePropertiesRule: RuleModule = {
       return []
     const issues: LintIssue[] = []
     for (const block of parseCssBlocks(content)) {
+      const isFontFace = block.isAtRule && /^@font-face\b/i.test(block.selector)
       const seen = new Map<string, string>()
       for (const decl of extractDirectDeclarations(block)) {
         const key = decl.prop.startsWith('--') ? decl.prop : decl.prop.toLowerCase()
+        if (isFontFace && key === 'src') {
+          seen.set(key, decl.value)
+          continue
+        }
         const prev = seen.get(key)
         if (prev !== undefined && !looksLikeProgressiveFallback(key, prev, decl.value)) {
           const pos = offsetToLineCol(content, decl.propOffset)
@@ -608,9 +653,9 @@ export const cssNoImportantRule: RuleModule = {
     const issues: LintIssue[] = []
     for (const block of parseCssBlocks(content)) {
       for (const decl of extractDirectDeclarations(block)) {
-        const idx = decl.value.toLowerCase().indexOf('!important')
-        if (idx !== -1 && !isInsideStringsOrUrl(decl.value, idx)) {
-          const pos = offsetToLineCol(content, decl.valueOffset + idx)
+        const match = /!\s*important\b/i.exec(decl.value)
+        if (match && !isInsideStringsOrUrl(decl.value, match.index)) {
+          const pos = offsetToLineCol(content, decl.valueOffset + match.index)
           issues.push({
             filePath: context.filePath,
             line: pos.line,

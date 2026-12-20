@@ -1,6 +1,6 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
 import { existsSync, readFileSync } from 'node:fs'
-import { extname } from 'node:path'
+import { dirname, extname, join } from 'node:path'
 import { crawlExportsOrImports, createIssue, formatPkgPath, getCodeFormat, getCodeFormatExtension, getFilePathFormat, getPkgDir, getPublishedField, isExplicitExtension, isLintableFilePath, parsePackageJson, resolvePkgPath } from './utils'
 
 export const fileInvalidFormat: RuleModule = {
@@ -64,7 +64,8 @@ function checkFileFormat(
   const actualFormat = getCodeFormat(fileContent)
   if (actualFormat === 'unknown' || actualFormat === 'mixed') return
 
-  const expectFormat = getFilePathFormat(resolved, pkgType)
+  const effectivePkgType = resolveNearestPkgType(resolved, pkgDir, pkgType)
+  const expectFormat = getFilePathFormat(resolved, effectivePkgType)
   if (actualFormat === expectFormat) return
 
   const actualExtension = extname(resolved)
@@ -87,4 +88,30 @@ function checkFileFormat(
     'warning',
     `The file's code format (${actualFormat}) doesn't match the expected format (${expectFormat}) based on its extension and package type.`,
   ))
+}
+
+/**
+ * Walk from `dirname(resolved)` up to `pkgDir` looking for a nested `package.json`
+ * that overrides `"type"` (e.g. `dist/cjs/package.json` with `{ "type": "commonjs" }`).
+ */
+function resolveNearestPkgType(resolved: string, pkgDir: string, rootPkgType: string | undefined): string | undefined {
+  let dir = dirname(resolved)
+  while (dir && dir !== pkgDir && dir.startsWith(pkgDir)) {
+    const nestedPkgPath = join(dir, 'package.json')
+    if (existsSync(nestedPkgPath)) {
+      try {
+        const nested = JSON.parse(readFileSync(nestedPkgPath, 'utf8'))
+        if (nested && typeof nested.type === 'string')
+          return nested.type
+      }
+      catch {
+        // Ignore unreadable or malformed nested package.json
+      }
+    }
+    const parent = dirname(dir)
+    if (parent === dir)
+      break
+    dir = parent
+  }
+  return rootPkgType
 }

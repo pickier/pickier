@@ -1,4 +1,6 @@
 import type { LintIssue, PickierPlugin, RuleContext, RuleModule } from '../types'
+import { lexSource } from '../lexer'
+import { getCodeBlockLines } from '../rules/markdown/_fence-tracking'
 
 /**
  * Native spell-check plugin for pickier.
@@ -11,10 +13,11 @@ import type { LintIssue, PickierPlugin, RuleContext, RuleModule } from '../types
  */
 
 // ── Cached module + checker ─────────────────────────────────────
-// The checker loads async (first call triggers it), subsequent calls use the cache.
 
 let _tssc: any = null
 let _checker: any = null
+let _checkerPromise: Promise<any> | null = null
+let _progWords: Set<string> | null = null
 let _loaded = false
 let _available = true
 
@@ -23,12 +26,15 @@ function ensureLoaded(): boolean {
 
   try {
     _tssc = require('@stacksjs/ts-spell-check')
-    // SpellChecker.create() is async — we trigger it and use a sync fallback until ready
-    _tssc.SpellChecker.create({ minWordLength: 3, maxSuggestions: 3 }).then((c: any) => {
-      _checker = c
-    }).catch(() => {
-      _available = false
-    })
+    _checkerPromise = _tssc.SpellChecker.create({ minWordLength: 1, maxSuggestions: 3 })
+      .then((c: any) => {
+        _checker = c
+        return c
+      })
+      .catch(() => {
+        _available = false
+        return null
+      })
     _loaded = true
     return true
   }
@@ -39,11 +45,120 @@ function ensureLoaded(): boolean {
   }
 }
 
+function getCachedProgrammingWords(): Set<string> {
+  if (!_progWords && _tssc?.getProgrammingWords)
+    _progWords = _tssc.getProgrammingWords()
+  return _progWords || new Set()
+}
+
+/**
+ * Extract comment-only lines (preserving 1-based line numbers and column offsets) using the JS/TS lexer.
+ * Falls back to `#` comments for shell/yaml/python-style files.
+ */
+function maskNonCommentContent(content: string, filePath: string): string[] {
+  const isHashLang = /\.(?:sh|bash|zsh|ya?ml|py|rb|toml|ini|conf|dockerfile)$/i.test(filePath)
+  if (isHashLang) {
+    return content.split(/\r?\n/).map((line) => {
+      const idx = line.indexOf('#')
+      if (idx === -1)
+        return ''
+      return ' '.repeat(idx + 1) + line.slice(idx + 1)
+    })
+  }
+
+  const chars: string[] = Array.from({ length: content.length }, (_, idx) => (content[idx] === '\n' ? '\n' : ' '))
+  const lexed = lexSource(content)
+  for (const region of lexed.regions) {
+    if (region.kind !== 'comment')
+      continue
+    for (let i = region.start; i < region.end && i < content.length; i++)
+      chars[i] = content[i]!
+  }
+  return chars.join('').split(/\r?\n/)
+}
+
+/**
+ * Mask fenced code blocks, inline code spans, and URLs in markdown before spell-checking.
+ */
+function maskMarkdownNonProse(content: string): string[] {
+  const rawLines = content.split(/\r?\n/)
+  const codeLines = getCodeBlockLines(rawLines)
+  return rawLines.map((line, idx) => {
+    if (codeLines.has(idx))
+      return ''
+    // Blank inline code spans (`...`) and URLs (https://...) while preserving character offsets
+    return line
+      .replace(/`[^`]*`/g, m => ' '.repeat(m.length))
+      .replace(/https?:\/\/\S+/gi, m => ' '.repeat(m.length))
+  })
+}
+
+function runSpellCheckSync(
+  ruleId: string,
+  content: string,
+  ctx: RuleContext,
+  mode: 'all' | 'comments' | 'markdown',
+): LintIssue[] {
+  if (!_tssc || !_checker) return []
+
+  const { extractWords, parseDirectives, isSuppressed } = _tssc
+  const opts = ctx.options as any
+  const userWords = new Set<string>((opts?.words || []).map((w: string) => w.toLowerCase()))
+  const minLen = typeof opts?.minWordLength === 'number' && opts.minWordLength > 0 ? opts.minWordLength : 3
+  const progWords = getCachedProgrammingWords()
+
+  // Parse directives and collect inline words
+  const directives = parseDirectives(content)
+  for (const d of directives) {
+    if (d.type === 'word')
+      d.words.forEach((w: string) => userWords.add(w.toLowerCase()))
+  }
+
+  const lines = mode === 'comments'
+    ? maskNonCommentContent(content, ctx.filePath)
+    : mode === 'markdown'
+      ? maskMarkdownNonProse(content)
+      : content.split(/\r?\n/)
+
+  const issues: LintIssue[] = []
+
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const line = lines[lineIdx]!
+    if (!line.trim()) continue
+    const lineNum = lineIdx + 1
+
+    const words = extractWords(line)
+    for (const { word, offset: wordOffset } of words) {
+      if (word.length < minLen) continue
+      if (word === word.toUpperCase() && word.length <= 5) continue
+      if (userWords.has(word.toLowerCase())) continue
+      if (progWords.has(word.toLowerCase())) continue
+      if (isSuppressed(word, lineNum, directives, userWords)) continue
+
+      if (_checker.isCorrect(word)) continue
+      const suggestions = _checker.suggest(word)
+      issues.push({
+        filePath: ctx.filePath,
+        line: lineNum,
+        column: wordOffset + 1,
+        ruleId,
+        message: `Unknown word: "${word}"`,
+        severity: 'warning',
+        help: suggestions.length
+          ? `Did you mean: ${suggestions.slice(0, 3).join(', ')}? Or add to config words.`
+          : `Add "${word}" to your config words array, or use: // spell-check:ignore ${word}`,
+      })
+    }
+  }
+
+  return issues
+}
+
 // ── Rule factory ────────────────────────────────────────────────
 
 function createSpellRule(
   ruleId: string,
-  filterFn?: (line: string) => boolean,
+  mode: 'all' | 'comments' | 'markdown',
 ): RuleModule {
   return {
     meta: {
@@ -54,84 +169,31 @@ function createSpellRule(
           : 'Check spelling in markdown files',
     },
     check(content: string, ctx: RuleContext): LintIssue[] {
-      if (!ensureLoaded() || !_tssc) return []
-
-      const { extractWords, parseDirectives, isSuppressed, getProgrammingWords } = _tssc
-
-      const opts = ctx.options as any
-      const userWords = new Set<string>((opts?.words || []).map((w: string) => w.toLowerCase()))
-      const minLen = opts?.minWordLength || 3
-      const progWords = getProgrammingWords()
-
-      // Parse directives and collect inline words
-      const directives = parseDirectives(content)
-      for (const d of directives) {
-        if (d.type === 'word') d.words.forEach((w: string) => userWords.add(w.toLowerCase()))
+      if (mode === 'markdown' && !/\.(?:md|mdx|markdown)$/i.test(ctx.filePath))
+        return []
+      if (!ensureLoaded() || !_tssc)
+        return []
+      if (_checker)
+        return runSpellCheckSync(ruleId, content, ctx, mode)
+      if (_checkerPromise) {
+        return _checkerPromise.then(() => runSpellCheckSync(ruleId, content, ctx, mode)) as unknown as LintIssue[]
       }
-
-      const lines = content.split(/\r?\n/)
-      const issues: LintIssue[] = []
-
-      for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
-        const line = lines[lineIdx]
-        const lineNum = lineIdx + 1
-
-        // Apply line filter (comments-only, etc.)
-        if (filterFn && !filterFn(line)) continue
-
-        const words = extractWords(line)
-        for (const { word, offset: wordOffset } of words) {
-          if (word.length < minLen) continue
-          if (word === word.toUpperCase() && word.length <= 5) continue
-          if (userWords.has(word.toLowerCase())) continue
-          if (progWords.has(word.toLowerCase())) continue
-          if (isSuppressed(word, lineNum, directives, userWords)) continue
-
-          // Use the loaded checker for actual dictionary lookup (if ready)
-          if (_checker) {
-            if (_checker.isCorrect(word)) continue
-            const suggestions = _checker.suggest(word)
-            issues.push({
-              filePath: ctx.filePath,
-              line: lineNum,
-              column: wordOffset + 1,
-              ruleId,
-              message: `Unknown word: "${word}"`,
-              severity: 'warning',
-              help: suggestions.length
-                ? `Did you mean: ${suggestions.slice(0, 3).join(', ')}? Or add to config words.`
-                : `Add "${word}" to your config words array, or use: // spell-check:ignore ${word}`,
-            })
-          }
-          // Checker not ready yet (first run) — skip silently, will work on next lint
-        }
-      }
-
-      return issues
+      return []
     },
   }
 }
 
-// ── Comment line detection ──────────────────────────────────────
-
-function isCommentLine(line: string): boolean {
-  const trimmed = line.trimStart()
-  return trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*') || trimmed.startsWith('#')
-}
-
 // ── Plugin export ───────────────────────────────────────────────
+
+const checkRule = createSpellRule('spell/check', 'all')
+const checkCommentsRule = createSpellRule('spell/check-comments', 'comments')
+const checkMarkdownRule = createSpellRule('spell/check-markdown', 'markdown')
 
 export const spellPlugin: PickierPlugin = {
   name: 'spell',
   rules: {
-    'check': createSpellRule('spell/check'),
-    'check-comments': createSpellRule('spell/check-comments', isCommentLine),
-    'check-markdown': {
-      meta: { docs: 'Check spelling in markdown files' },
-      check(content: string, ctx: RuleContext): LintIssue[] {
-        if (!ctx.filePath.endsWith('.md')) return []
-        return createSpellRule('spell/check-markdown').check(content, ctx)
-      },
-    },
+    'check': checkRule,
+    'check-comments': checkCommentsRule,
+    'check-markdown': checkMarkdownRule,
   },
 }

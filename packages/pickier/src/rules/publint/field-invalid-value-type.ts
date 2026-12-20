@@ -13,7 +13,7 @@ const FIELD_TYPE_CHECKS: FieldTypeCheck[] = [
   { field: 'typings', expectTypes: ['string'] },
   { field: 'browser', expectTypes: ['string', 'object'] },
   { field: 'bin', expectTypes: ['string', 'object'] },
-  { field: 'exports', expectTypes: ['string', 'object'] },
+  { field: 'exports', expectTypes: ['string', 'object', 'array'] },
   { field: 'imports', expectTypes: ['object'] },
   { field: 'name', expectTypes: ['string'] },
   { field: 'version', expectTypes: ['string'] },
@@ -36,7 +36,7 @@ export const fieldInvalidValueType: RuleModule = {
       const [value, path] = getPublishedField(pkg, field)
       if (value == null) continue
 
-      const actualType = typeof value
+      const actualType = Array.isArray(value) ? 'array' : typeof value
       if (!expectTypes.includes(actualType)) {
         const expectStr = expectTypes.length === 1
           ? expectTypes[0]

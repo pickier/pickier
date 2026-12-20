@@ -42,11 +42,12 @@ export const validateIntegrity: RuleModule = {
       requiredAlgorithm?: string
       exclude?: string[]
     }
-    const requiredAlgorithm = options.requiredAlgorithm || 'sha512'
+    const requiredAlgorithm = (options.requiredAlgorithm || 'sha512').toLowerCase()
     const excludePackages = new Set(options.exclude || [])
 
     // Hash strength hierarchy (higher index = stronger)
     const hashStrength: Record<string, number> = {
+      md5: 0,
       sha1: 1,
       sha256: 2,
       sha384: 3,
@@ -56,7 +57,7 @@ export const validateIntegrity: RuleModule = {
     const requiredStrength = hashStrength[requiredAlgorithm] || 4
 
     // Track line numbers for error reporting
-    const lines = content.split('\n')
+    const lines = content.split(/\r?\n/)
 
     for (const [key, pkg] of lockfile.packages) {
       // Skip excluded packages
@@ -70,13 +71,9 @@ export const validateIntegrity: RuleModule = {
       }
 
       const hashType = extractIntegrityType(pkg.integrity)
-      if (!hashType) {
-        continue
-      }
+      const currentStrength = hashType ? (hashStrength[hashType.toLowerCase()] ?? 0) : 0
 
-      const currentStrength = hashStrength[hashType.toLowerCase()] || 0
-
-      if (currentStrength < requiredStrength) {
+      if (!hashType || currentStrength < requiredStrength) {
         const lineNumber = findLineNumber(lines, key)
 
         issues.push({
@@ -84,9 +81,11 @@ export const validateIntegrity: RuleModule = {
           line: lineNumber,
           column: 1,
           ruleId: 'lockfile/validate-integrity',
-          message: `Package "${pkg.name}" uses weak hash algorithm: "${hashType}" (required: ${requiredAlgorithm})`,
+          message: hashType
+            ? `Package "${pkg.name}" uses weak hash algorithm: "${hashType}" (required: ${requiredAlgorithm})`
+            : `Package "${pkg.name}" has invalid or unrecognized integrity hash "${pkg.integrity}" (required: ${requiredAlgorithm})`,
           severity: 'error',
-          help: `Weak hash algorithms are susceptible to collision attacks. Upgrade to ${requiredAlgorithm} by regenerating your lockfile with a recent package manager.`,
+          help: `Weak or malformed hash algorithms are susceptible to collision attacks. Upgrade to ${requiredAlgorithm} by regenerating your lockfile with a recent package manager.`,
         })
       }
     }

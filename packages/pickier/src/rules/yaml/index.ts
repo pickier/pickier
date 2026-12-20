@@ -1,14 +1,23 @@
 import type { LintIssue, RuleModule } from '../../types'
 
+let _lastYamlContent: string | null = null
+let _lastYamlBlockLines: Set<number> | null = null
+
 /**
- * Compute line indices (0-based) that belong to YAML block scalar bodies (`|`, `>`, `|-`, `>-`, etc.).
+ * Compute line indices (0-based) that belong to YAML block scalar bodies (`|`, `>`, `|-`, `|2-`, etc.).
+ * Uses a 1-entry cache keyed by exact content string.
  */
-function blockScalarLines(lines: string[]): Set<number> {
+function blockScalarLinesForContent(content: string): Set<number> {
+  if (_lastYamlContent === content && _lastYamlBlockLines !== null)
+    return _lastYamlBlockLines
+
+  const lines = content.split('\n')
   const skip = new Set<number>()
   let blockIndent = -1
 
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!
+    const rawLine = lines[i]!
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
     const trimmed = line.trim()
     const indent = line.length - line.trimStart().length
 
@@ -22,11 +31,18 @@ function blockScalarLines(lines: string[]): Set<number> {
 
     if (trimmed === '' || trimmed.startsWith('#'))
       continue
-    if (/(?::|\s-)\s*[|>][+-]?\d*\s*(?:#.*)?$/.test(trimmed)) {
-      blockIndent = indent
+
+    // Match block scalar header: `key: |`, `key: |2-`, `- |`, `- key: |`, etc.
+    const blockHeaderRe = /(?:^-\s*|:\s*)[|>](?:[+-]\d*|\d+[+-]?)?\s*(?:#.*)?$/
+    if (blockHeaderRe.test(trimmed)) {
+      // For `- key: |`, the mapping key starts after `- `, so sibling keys at `indent + 2` exit the block
+      const seqMappingMatch = /^(-\s+)[^:\s#][^:#]*:\s*[|>]/.exec(trimmed)
+      blockIndent = seqMappingMatch ? indent + seqMappingMatch[1]!.length : indent
     }
   }
 
+  _lastYamlContent = content
+  _lastYamlBlockLines = skip
   return skip
 }
 
@@ -43,11 +59,18 @@ export const validYamlRule: RuleModule = {
   check: (content, ctx) => {
     if (!content.trim())
       return []
-    // Ignore Helm/Go template YAML files containing `{{ ... }}` directives
-    if (/\{\{[- ]/.test(content))
+    // Guard for non-Bun runtimes (e.g. Node.js / VS Code extension host)
+    if (typeof Bun === 'undefined' || !Bun.YAML || typeof Bun.YAML.parse !== 'function')
       return []
+    // Ignore Helm/Go template YAML files containing `{{ ... }}` directives (not preceded by `$`)
+    if (/(?<!\$)\{\{[- ]/.test(content))
+      return []
+    // Mask GitHub Actions expressions so real YAML syntax errors in workflows are still caught
+    const sanitized = content.includes(`$${'{{'}`)
+      ? content.replace(/\$\{\{[\s\S]*?\}\}/g, '__gha_expr__')
+      : content
     try {
-      Bun.YAML.parse(content)
+      Bun.YAML.parse(sanitized)
       return []
     }
     catch (err) {
@@ -81,7 +104,7 @@ export const yamlNoDuplicateKeysRule: RuleModule = {
 
   check: (content, ctx) => {
     const lines = content.split('\n')
-    const inBlock = blockScalarLines(lines)
+    const inBlock = blockScalarLinesForContent(content)
     const issues: LintIssue[] = []
     // Stack of `{ indent, keys }` representing active YAML mapping scopes
     const scopes: Array<{ indent: number, keys: Map<string, number> }> = []
@@ -89,7 +112,8 @@ export const yamlNoDuplicateKeysRule: RuleModule = {
     for (let i = 0; i < lines.length; i++) {
       if (inBlock.has(i))
         continue
-      const line = lines[i]!
+      const rawLine = lines[i]!
+      const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
       const trimmed = line.trim()
       if (!trimmed || trimmed.startsWith('#'))
         continue
@@ -170,13 +194,14 @@ export const yamlNoTabsRule: RuleModule = {
 
   check: (content, ctx) => {
     const lines = content.split('\n')
-    const inBlock = blockScalarLines(lines)
+    const inBlock = blockScalarLinesForContent(content)
     const issues: LintIssue[] = []
 
     for (let i = 0; i < lines.length; i++) {
       if (inBlock.has(i))
         continue
-      const line = lines[i]!
+      const rawLine = lines[i]!
+      const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
       const leading = line.match(/^[ \t]*/)?.[0] ?? ''
       const tabIdx = leading.indexOf('\t')
       if (tabIdx !== -1) {
@@ -199,16 +224,19 @@ export const yamlNoTabsRule: RuleModule = {
     const indentSize = ctx.config?.format?.indent ?? 2
     const spaces = ' '.repeat(indentSize)
     const lines = content.split('\n')
-    const inBlock = blockScalarLines(lines)
+    const inBlock = blockScalarLinesForContent(content)
     let changed = false
 
     for (let i = 0; i < lines.length; i++) {
       if (inBlock.has(i))
         continue
-      const line = lines[i]!
+      const rawLine = lines[i]!
+      const hasCr = rawLine.endsWith('\r')
+      const line = hasCr ? rawLine.slice(0, -1) : rawLine
       const leading = line.match(/^[ \t]*/)?.[0] ?? ''
       if (leading.includes('\t')) {
-        lines[i] = leading.replace(/\t/g, spaces) + line.slice(leading.length)
+        const next = leading.replace(/\t/g, spaces) + line.slice(leading.length)
+        lines[i] = hasCr ? `${next}\r` : next
         changed = true
       }
     }
@@ -229,13 +257,14 @@ export const yamlNoTrailingSpacesRule: RuleModule = {
 
   check: (content, ctx) => {
     const lines = content.split('\n')
-    const inBlock = blockScalarLines(lines)
+    const inBlock = blockScalarLinesForContent(content)
     const issues: LintIssue[] = []
 
     for (let i = 0; i < lines.length; i++) {
       if (inBlock.has(i))
         continue
-      const line = lines[i]!
+      const rawLine = lines[i]!
+      const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
       const trimmed = line.replace(/[ \t]+$/, '')
       if (trimmed.length < line.length) {
         issues.push({
@@ -255,16 +284,18 @@ export const yamlNoTrailingSpacesRule: RuleModule = {
 
   fix: (content) => {
     const lines = content.split('\n')
-    const inBlock = blockScalarLines(lines)
+    const inBlock = blockScalarLinesForContent(content)
     let changed = false
 
     for (let i = 0; i < lines.length; i++) {
       if (inBlock.has(i))
         continue
-      const line = lines[i]!
+      const rawLine = lines[i]!
+      const hasCr = rawLine.endsWith('\r')
+      const line = hasCr ? rawLine.slice(0, -1) : rawLine
       const trimmed = line.replace(/[ \t]+$/, '')
       if (trimmed.length < line.length) {
-        lines[i] = trimmed
+        lines[i] = hasCr ? `${trimmed}\r` : trimmed
         changed = true
       }
     }

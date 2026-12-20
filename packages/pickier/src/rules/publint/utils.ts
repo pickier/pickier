@@ -1,19 +1,29 @@
 import type { LintIssue } from '../../types'
 import { dirname, resolve } from 'node:path'
+import { maskNonCode } from '../../lexer'
+
+let _lastPkgContent: string | null = null
+let _lastPkgResult: Record<string, any> | null = null
 
 /**
  * Safely parse package.json content. Returns null on failure.
+ * Uses a 1-entry identity cache so running 20+ publint rules parses JSON once per file.
  */
 export function parsePackageJson(content: string): Record<string, any> | null {
+  if (_lastPkgContent === content)
+    return _lastPkgResult
+  let result: Record<string, any> | null = null
   try {
     const pkg = JSON.parse(content)
-    if (typeof pkg !== 'object' || pkg === null || Array.isArray(pkg))
-      return null
-    return pkg
+    if (typeof pkg === 'object' && pkg !== null && !Array.isArray(pkg))
+      result = pkg
   }
   catch {
-    return null
+    result = null
   }
+  _lastPkgContent = content
+  _lastPkgResult = result
+  return result
 }
 
 /**
@@ -89,11 +99,11 @@ export function getPublishedField(pkg: Record<string, any>, field: string): [any
 
 // ESM/CJS format detection (from publint's utils.js)
 const ESM_CONTENT_RE = new RegExp(
-  '(?:[\\s' + ';' + ']|^)(?:import[\\w,{}\\s*]*from|import\\s*[\'"*{]|export\\b\\s*(?:[*{]|default|type|function|const|var|let|async function)|import\\.meta\\b)',
+  '(?:[\\s' + ';' + ']|^)(?:import[\\w,{}\\s*]*from|import\\s*[\'"*{]|export\\b\\s*(?:[*{]|default|type|function|class|const|var|let|async\\s+function)|import\\.meta\\b)',
   'm',
 )
 const CJS_CONTENT_RE = new RegExp(
-  '(?:[\\s' + ';' + ']|^)(?:module.exports\\b|exports\\.\\w|require\\s*\\(|global\\.\\w|Object\\.(?:defineProperty|defineProperties|assign)\\s*\\(\\s*exports\\b)',
+  '(?:[\\s' + ';' + ']|^)(?:module\\.exports\\b|exports\\.\\w|require\\s*\\(|global\\.\\w|Object\\.(?:defineProperty|defineProperties|assign)\\s*\\(\\s*exports\\b)',
   'm',
 )
 
@@ -152,10 +162,11 @@ export function startsWithShebang(code: string): boolean {
 }
 
 /**
- * Strip comments from JavaScript code for format detection.
+ * Strip comments and string/regex/template contents from JavaScript code for format detection
+ * so URLs like `"https://..."` inside string literals are not misread as `//` comments.
  */
 function stripComments(code: string): string {
-  return code.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*/g, '')
+  return maskNonCode(code)
 }
 
 // Crawl exports/imports types

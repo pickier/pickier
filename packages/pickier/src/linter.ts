@@ -2771,6 +2771,8 @@ export function scanContent(filePath: string, content: string, cfg: PickierConfi
       if (!planned.rule || typeof planned.rule.check !== 'function')
         continue
       const out = planned.rule.check(content, { ...ctx, options: planned.options })
+      if (!Array.isArray(out))
+        continue
       for (const i of out) {
         if (isSuppressed(i.ruleId as string, i.line, suppress))
           continue

@@ -22,11 +22,81 @@ export const REGISTRY_ALIASES: Record<string, string> = {
   verdaccio: 'registry.verdaccio.org',
 }
 
+import { basename } from 'node:path'
+
+/**
+ * Strip JSONC comments and trailing commas (outside strings) so real `bun.lock` files parse cleanly.
+ */
+function stripJsonc(input: string): string {
+  const len = input.length
+  let out = ''
+  let i = 0
+  while (i < len) {
+    const ch = input[i]!
+    if (ch === '"') {
+      out += ch
+      i++
+      while (i < len) {
+        const sc = input[i]!
+        out += sc
+        if (sc === '\\' && i + 1 < len) {
+          out += input[i + 1]!
+          i += 2
+          continue
+        }
+        i++
+        if (sc === '"')
+          break
+      }
+      continue
+    }
+    if (ch === '/' && input[i + 1] === '/') {
+      const nl = input.indexOf('\n', i + 2)
+      i = nl === -1 ? len : nl
+      continue
+    }
+    if (ch === '/' && input[i + 1] === '*') {
+      const end = input.indexOf('*/', i + 2)
+      i = end === -1 ? len : end + 2
+      continue
+    }
+    if (ch === ',') {
+      // Look ahead past whitespace and comments for `}` or `]`
+      let k = i + 1
+      while (k < len) {
+        const c = input[k]!
+        if (c === ' ' || c === '\t' || c === '\r' || c === '\n') {
+          k++
+          continue
+        }
+        if (c === '/' && input[k + 1] === '/') {
+          const nl = input.indexOf('\n', k + 2)
+          k = nl === -1 ? len : nl + 1
+          continue
+        }
+        if (c === '/' && input[k + 1] === '*') {
+          const end = input.indexOf('*/', k + 2)
+          k = end === -1 ? len : end + 2
+          continue
+        }
+        break
+      }
+      if (input[k] === '}' || input[k] === ']') {
+        i++
+        continue
+      }
+    }
+    out += ch
+    i++
+  }
+  return out
+}
+
 /**
  * Detect lockfile type from filename
  */
 export function detectLockfileType(filePath: string): 'npm' | 'yarn' | 'bun' | null {
-  const fileName = filePath.split('/').pop() || ''
+  const fileName = basename(filePath.replace(/\\/g, '/'))
   if (fileName === 'package-lock.json')
     return 'npm'
   if (fileName === 'yarn.lock')
@@ -60,10 +130,9 @@ export function isLockfileContent(content: string, filePath: string): boolean {
   }
 
   if (lockfileType === 'bun') {
-    // Bun lockfiles are binary (bun.lockb) or JSON-like (bun.lock)
-    // For now, we only support the JSON variant
+    // Bun lockfiles are binary (bun.lockb) or JSONC (bun.lock, with trailing commas)
     try {
-      const parsed = JSON.parse(content)
+      const parsed = JSON.parse(stripJsonc(content))
       return 'lockfileVersion' in parsed || 'packages' in parsed
     }
     catch {
@@ -88,9 +157,11 @@ export function parseNpmLockfile(content: string): ParsedLockfile {
       if (!key || key === '')
         continue // Skip root package
 
-      // Extract package name from key (node_modules/pkg-name or node_modules/@scope/pkg-name)
-      const namePart = key.replace(/^node_modules\//, '').replace(/\/node_modules\//g, '/')
-      const name = namePart.split('/node_modules/').pop() || namePart
+      // Extract package name from key (node_modules/pkg-name, node_modules/@scope/pkg-name,
+      // or nested node_modules/a/node_modules/@scope/b -> @scope/b)
+      const marker = 'node_modules/'
+      const lastIdx = key.lastIndexOf(marker)
+      const name = lastIdx !== -1 ? key.slice(lastIdx + marker.length) : key
 
       // Include all packages, even without resolved/integrity (for emptyHostname validation)
       packages.set(key, {
@@ -146,7 +217,7 @@ export function parseYarnLockfile(content: string): ParsedLockfile {
   const type: 'yarn' | 'yarn-berry' = isBerry ? 'yarn-berry' : 'yarn'
 
   // Simple YAML-like parser for yarn.lock
-  const lines = content.split('\n')
+  const lines = content.split(/\r?\n/)
   let currentKey = ''
   let currentPkg: Partial<ParsedPackage> = {}
 
@@ -228,7 +299,7 @@ export function parseYarnLockfile(content: string): ParsedLockfile {
  */
 export function parseBunLockfile(content: string): ParsedLockfile {
   const packages = new Map<string, ParsedPackage>()
-  const parsed = JSON.parse(content)
+  const parsed = JSON.parse(stripJsonc(content))
 
   if (parsed.packages) {
     for (const [key, pkg] of Object.entries(parsed.packages as Record<string, any>)) {
@@ -272,30 +343,43 @@ export function parseBunLockfile(content: string): ParsedLockfile {
   return { type: 'bun', packages }
 }
 
+let _lastLockContent: string | null = null
+let _lastLockPath: string | null = null
+let _lastLockResult: ParsedLockfile | null = null
+
 /**
- * Parse a lockfile based on its type
+ * Parse a lockfile based on its type (cached for the most recent content+filePath pair).
  */
 export function parseLockfile(content: string, filePath: string): ParsedLockfile | null {
+  if (_lastLockContent === content && _lastLockPath === filePath)
+    return _lastLockResult
+
   const type = detectLockfileType(filePath)
+  let result: ParsedLockfile | null = null
 
-  if (!type)
-    return null
-
-  try {
-    switch (type) {
-      case 'npm':
-        return parseNpmLockfile(content)
-      case 'yarn':
-        return parseYarnLockfile(content)
-      case 'bun':
-        return parseBunLockfile(content)
-      default:
-        return null
+  if (type) {
+    try {
+      switch (type) {
+        case 'npm':
+          result = parseNpmLockfile(content)
+          break
+        case 'yarn':
+          result = parseYarnLockfile(content)
+          break
+        case 'bun':
+          result = parseBunLockfile(content)
+          break
+      }
+    }
+    catch {
+      result = null
     }
   }
-  catch {
-    return null
-  }
+
+  _lastLockContent = content
+  _lastLockPath = filePath
+  _lastLockResult = result
+  return result
 }
 
 /**
@@ -340,8 +424,15 @@ export function extractPackageNameFromUrl(resolvedUrl: string): string | null {
     if (separatorIndex === -1)
       return null
 
-    // Extract the package name part (everything before /-/)
-    const pkgPath = pathname.substring(1, separatorIndex) // Remove leading /
+    // Extract the package name part (everything before /-/) and decode URL-encoded scoped names (@scope%2fname)
+    const rawPkgPath = pathname.substring(1, separatorIndex) // Remove leading /
+    let pkgPath = rawPkgPath
+    try {
+      pkgPath = decodeURIComponent(rawPkgPath)
+    }
+    catch {
+      pkgPath = rawPkgPath
+    }
 
     // Handle scoped packages (@scope/name)
     if (pkgPath.startsWith('@')) {
@@ -356,21 +447,21 @@ export function extractPackageNameFromUrl(resolvedUrl: string): string | null {
 }
 
 /**
- * Extract integrity hash type (sha1, sha256, sha512, etc.)
+ * Extract integrity hash type (sha1, sha256, sha512, md5, etc.), normalized to lowercase.
  */
 export function extractIntegrityType(integrity: string): string | null {
   if (!integrity)
     return null
-  const match = integrity.match(/^(sha\d+)-/)
-  return match ? match[1] : null
+  const match = integrity.trim().match(/^([a-zA-Z][a-zA-Z0-9]*)-/)
+  return match ? match[1]!.toLowerCase() : null
 }
 
 /**
- * Expand host aliases to actual hostnames
+ * Expand host aliases to actual hostnames (lowercased for case-insensitive host matching).
  */
 export function expandHostAliases(hosts: string[]): string[] {
   return hosts.map((host) => {
     const lower = host.toLowerCase()
-    return REGISTRY_ALIASES[lower] || host
+    return (REGISTRY_ALIASES[lower] || lower).toLowerCase()
   })
 }

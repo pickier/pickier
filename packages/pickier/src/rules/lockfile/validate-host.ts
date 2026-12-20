@@ -80,7 +80,7 @@ export const validateHost: RuleModule = {
         continue // Skip malformed URLs silently
       }
 
-      if (!allowedHosts.includes(host)) {
+      if (!allowedHosts.includes(host.toLowerCase())) {
         const lineNumber = findLineNumber(lines, key)
         const expectedHosts = allowedHostsRaw.map(h => REGISTRY_ALIASES[h.toLowerCase()] || h).join(', ')
 
