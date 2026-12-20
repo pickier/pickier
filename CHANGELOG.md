@@ -1,3 +1,13 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.3.0...v0.3.1)
+
+## 🐛 Bug Fixes
+
+- **stx,json**: treat PascalCase components as non-void and devcontainer.json as JSONC ([9e69016](https://github.com/pickier/pickier/commit/9e69016)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.2.7...v0.3.0)
 
 ## ✨ Features
