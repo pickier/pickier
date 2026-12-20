@@ -1,3 +1,39 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.2.7...v0.3.0)
+
+## ✨ Features
+
+- **rules**: add pickier/no-handrolled-migrations rule for Stacks ([75cf7fc](https://github.com/pickier/pickier/commit/75cf7fc)) _(by Chris)_
+
+## 🐛 Bug Fixes
+
+- **markdown**: preserve numbering across loose ordered lists in ol-prefix ([4431fca](https://github.com/pickier/pickier/commit/4431fca)) _(by Chris)_
+- **vscode**: switch to CJS bundle, fix diagnostics, actions, and security ([4611e91](https://github.com/pickier/pickier/commit/4611e91)) _(by Chris)_
+- **plugins**: harden publint, lockfile, css, json, yaml, and spell plugins ([66bcb4f](https://github.com/pickier/pickier/commit/66bcb4f)) _(by Chris)_
+- **stx**: fix HTML attribute parsing, CRLF, perf, and script/reactivity fixers ([c17a79e](https://github.com/pickier/pickier/commit/c17a79e)) _(by Chris)_
+- **shell**: fix heredoc tracking, corrupting fixers, and false positives ([11c7f1d](https://github.com/pickier/pickier/commit/11c7f1d)) _(by Chris)_
+- **markdown**: fix frontmatter, fence tracking, and corrupting fixers ([e65371e](https://github.com/pickier/pickier/commit/e65371e)) _(by Chris)_
+- **rules**: harden opt-in JS, TS, style, quality, and security rules ([5fad20b](https://github.com/pickier/pickier/commit/5fad20b)) _(by Chris)_
+- **rules**: harden default JS, TS, regexp, import, and sort rules ([617f89c](https://github.com/pickier/pickier/commit/617f89c)) _(by Chris)_
+- **linter**: fix directives, plugin resolution, scanners, perf, and CLI ([4fff85c](https://github.com/pickier/pickier/commit/4fff85c)) _(by Chris)_
+- **core**: harden cache, workers, native bridge, glob, config, and diff ([8b8205a](https://github.com/pickier/pickier/commit/8b8205a)) _(by Chris)_
+- **format**: prevent code, CSS, YAML, JSON, and import corruption ([f71d36f](https://github.com/pickier/pickier/commit/f71d36f)) _(by Chris)_
+- **zig**: improve TS parity, UTF-8 decoding, perf, and native tests ([8a74149](https://github.com/pickier/pickier/commit/8a74149)) _(by Chris)_
+- **zig**: fix OOB reads, regex DoS, leaks, and format/walker bugs ([5b2a38b](https://github.com/pickier/pickier/commit/5b2a38b)) _(by Chris)_
+- **git**: prevent flag injection in --since and raise git maxBuffer ([abc061a](https://github.com/pickier/pickier/commit/abc061a)) _(by Chris)_
+- **ci**: harden buddy-bot workflow and close CI/release gaps ([3c3c37d](https://github.com/pickier/pickier/commit/3c3c37d)) _(by Chris)_
+
+## ✅ Tests
+
+- make consumer test offline-safe and add idempotency and rule tests ([ee78314](https://github.com/pickier/pickier/commit/ee78314)) _(by Chris)_
+
+## 🔧 Chores
+
+- rename benchmarks dir, clean repo config, and fix docs ([30dfc46](https://github.com/pickier/pickier/commit/30dfc46)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.2.6...v0.2.7)
 
 ## ✅ Tests
