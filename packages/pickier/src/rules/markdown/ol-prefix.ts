@@ -19,6 +19,7 @@ export const olPrefixRule: RuleModule = {
     let expectedNumber = 1
     let detectedListStyle: 'one' | 'ordered' | null = null
     let itemCountInList = 0
+    let sawBlankLine = false
 
     for (let i = 0; i < lines.length; i++) {
       if (codeLines.has(i))
@@ -28,6 +29,14 @@ export const olPrefixRule: RuleModule = {
       const match = line.match(/^(\s*)(\d+)\.\s+/)
       if (match) {
         const number = Number.parseInt(match[2], 10)
+        // A blank line followed by `1.` starts a new list; a blank line followed
+        // by the next sequential number continues a loose ordered list (CommonMark).
+        if (sawBlankLine && number === 1 && (style === 'ordered' || detectedListStyle === 'ordered')) {
+          expectedNumber = 1
+          detectedListStyle = null
+          itemCountInList = 0
+        }
+        sawBlankLine = false
         itemCountInList++
 
         if (style === 'one') {
@@ -105,9 +114,14 @@ export const olPrefixRule: RuleModule = {
         expectedNumber++
       }
       else if (line.trim().length === 0) {
+        sawBlankLine = true
+      }
+      else if (!/^[ \t]/.test(line)) {
+        // Non-indented non-list line (heading, paragraph, HR, etc.) ends the list
         expectedNumber = 1
         detectedListStyle = null
         itemCountInList = 0
+        sawBlankLine = false
       }
     }
 
@@ -123,6 +137,7 @@ export const olPrefixRule: RuleModule = {
     let expectedNumber = 1
     let detectedListStyle: 'one' | 'ordered' | null = null
     let itemCountInList = 0
+    let sawBlankLine = false
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
@@ -136,6 +151,12 @@ export const olPrefixRule: RuleModule = {
         const indent = match[1]
         const number = Number.parseInt(match[2], 10)
         const suffix = match[3]
+        if (sawBlankLine && number === 1 && (style === 'ordered' || detectedListStyle === 'ordered')) {
+          expectedNumber = 1
+          detectedListStyle = null
+          itemCountInList = 0
+        }
+        sawBlankLine = false
         itemCountInList++
 
         if (style === 'one') {
@@ -163,9 +184,13 @@ export const olPrefixRule: RuleModule = {
       else {
         fixedLines.push(line)
         if (line.trim().length === 0) {
+          sawBlankLine = true
+        }
+        else if (!/^[ \t]/.test(line)) {
           expectedNumber = 1
           detectedListStyle = null
           itemCountInList = 0
+          sawBlankLine = false
         }
       }
     }
