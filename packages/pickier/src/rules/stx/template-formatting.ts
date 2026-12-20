@@ -859,7 +859,8 @@ export const stxNoTrailingSpacesRule: RuleModule = {
       const lineNo = i + 1
       if (skip.has(lineNo))
         continue
-      const line = lines[i]!
+      const rawLine = lines[i]!
+      const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
       const trimmed = line.replace(/[ \t]+$/, '')
       if (trimmed.length < line.length) {
         issues.push({
@@ -885,10 +886,12 @@ export const stxNoTrailingSpacesRule: RuleModule = {
     for (let i = 0; i < lines.length; i++) {
       if (skip.has(i + 1))
         continue
-      const line = lines[i]!
+      const rawLine = lines[i]!
+      const hasCr = rawLine.endsWith('\r')
+      const line = hasCr ? rawLine.slice(0, -1) : rawLine
       const trimmed = line.replace(/[ \t]+$/, '')
       if (trimmed.length < line.length) {
-        lines[i] = trimmed
+        lines[i] = hasCr ? `${trimmed}\r` : trimmed
         changed = true
       }
     }

@@ -333,18 +333,20 @@ function scanInlineBladeDirective(source: string, start: number, tagLimit: numbe
  */
 function findRawCloseTag(source: string, from: number, tagName: string): number {
   const lower = tagName.toLowerCase()
-  const needle = `</${lower}`
+  const needleLen = 2 + lower.length
   const len = source.length
   let pos = from
   while (pos < len) {
-    const idx = source.toLowerCase().indexOf(needle, pos)
+    const idx = source.indexOf('</', pos)
     if (idx === -1)
       return -1
-    const after = idx + needle.length
-    if (after < len) {
-      const ch = source.charCodeAt(after)
-      if (ch === 62 || isWs(ch)) // `>` or whitespace before `>`
-        return idx
+    const after = idx + needleLen
+    if (after <= len && source.slice(idx + 2, after).toLowerCase() === lower) {
+      if (after < len) {
+        const ch = source.charCodeAt(after)
+        if (ch === 62 || isWs(ch)) // `>` or whitespace before `>`
+          return idx
+      }
     }
     pos = idx + 2
   }
@@ -700,12 +702,7 @@ function parseStxUncached(source: string): ParsedStx {
             valueStart = valScan + 1
             let k = valueStart
             while (k < len) {
-              const sc = source.charCodeAt(k)
-              if (sc === 92) { // backslash escape
-                k += 2
-                continue
-              }
-              if (sc === vc)
+              if (source.charCodeAt(k) === vc)
                 break
               k++
             }
@@ -903,20 +900,16 @@ function parseStxUncached(source: string): ParsedStx {
   return { source, lines, tokens, blocks, mustaches, rawRanges }
 }
 
-/**
- * Helper to check whether an offset falls inside a `<pre>`, `<textarea>`, `<script>`, or `<style>` body.
- */
-export function isInsidePreformatted(parsed: ParsedStx, offset: number): boolean {
-  for (const [start, end] of parsed.rawRanges) {
-    if (offset >= start && offset < end)
-      return true
-  }
-  // Check `<pre>` ranges
+const preRangesCache = new WeakMap<ParsedStx, Array<[number, number]>>()
+
+function getPreRanges(parsed: ParsedStx): Array<[number, number]> {
+  const cached = preRangesCache.get(parsed)
+  if (cached)
+    return cached
+  const ranges: Array<[number, number]> = []
   let depth = 0
   let preStart = -1
   for (const tok of parsed.tokens) {
-    if (tok.start > offset)
-      break
     if (tok.tagName.toLowerCase() === 'pre') {
       if (tok.kind === 'open' && !tok.selfClosing) {
         if (depth === 0)
@@ -925,13 +918,35 @@ export function isInsidePreformatted(parsed: ParsedStx, offset: number): boolean
       }
       else if (tok.kind === 'close') {
         depth = Math.max(0, depth - 1)
-        if (depth === 0 && preStart !== -1 && offset >= preStart && offset < tok.start)
-          return true
-        preStart = -1
+        if (depth === 0 && preStart !== -1) {
+          ranges.push([preStart, tok.start])
+          preStart = -1
+        }
       }
     }
   }
-  return depth > 0 && preStart !== -1 && offset >= preStart
+  if (depth > 0 && preStart !== -1)
+    ranges.push([preStart, parsed.source.length])
+  preRangesCache.set(parsed, ranges)
+  return ranges
+}
+
+/**
+ * Helper to check whether an offset falls inside a `<pre>`, `<textarea>`, `<script>`, or `<style>` body.
+ */
+export function isInsidePreformatted(parsed: ParsedStx, offset: number): boolean {
+  for (const [start, end] of parsed.rawRanges) {
+    if (offset >= start && offset < end)
+      return true
+  }
+  const preRanges = getPreRanges(parsed)
+  for (const [start, end] of preRanges) {
+    if (offset < start)
+      break
+    if (offset < end)
+      return true
+  }
+  return false
 }
 
 /**

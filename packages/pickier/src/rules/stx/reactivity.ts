@@ -1018,9 +1018,10 @@ function tryRewriteSingleLineAssignment(
 
   const lineEndIdx = raw.indexOf('\n', match.end)
   const lineEnd = lineEndIdx === -1 ? raw.length : lineEndIdx
+  // Strip any trailing inline comment (works whether maskNonCode blanks `//` or leaves it)
   const maskedTail = masked.slice(match.end, lineEnd)
-  const commentIdx = maskedTail.indexOf('//')
-  const effectiveEnd = commentIdx !== -1 ? match.end + commentIdx : lineEnd
+  const trimmedMaskedTail = maskedTail.replace(/(?:\/\/.*|\/\*[\s\S]*)$/, '').trimEnd()
+  const effectiveEnd = match.end + trimmedMaskedTail.length
 
   let rhsEnd = effectiveEnd
   while (rhsEnd > match.end && (raw[rhsEnd - 1] === ' ' || raw[rhsEnd - 1] === '\t'))

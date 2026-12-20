@@ -1,7 +1,6 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
 import type { ParsedStx, StxBlock, TextEdit } from './_parser'
-import { detectQuoteIssues } from '../../format'
-import { maskNonCode } from '../../lexer'
+import { lexSource } from '../../lexer'
 import { preferConstRule } from '../general/prefer-const'
 import { importDedupeRule } from '../imports/import-dedupe'
 import { noImportDistRule } from '../imports/no-import-dist'
@@ -162,9 +161,11 @@ export const noUnusedScriptImportsRule: RuleModule = {
     }
 
     const issues: LintIssue[] = []
-    for (const block of scripts) {
+    for (let sIdx = 0; sIdx < scripts.length; sIdx++) {
+      const block = scripts[sIdx]!
       const startLine = parsed.lines.lineOf(block.bodyStart)
-      const bodyLines = block.body.split('\n')
+      const bodyLines = block.body.split(/\r?\n/)
+      const otherScriptBodies = scripts.filter((_, idx) => idx !== sIdx).map(b => b.body).join('\n')
 
       for (let i = 0; i < bodyLines.length; i++) {
         const line = bodyLines[i]!
@@ -174,7 +175,7 @@ export const noUnusedScriptImportsRule: RuleModule = {
 
         const specifiers = m[2]!.split(',').map(s => s.trim()).filter(Boolean)
         const otherLines = bodyLines.filter((_, idx) => idx !== i).join('\n')
-        const searchPool = `${otherLines}\n${templateText}`
+        const searchPool = `${otherLines}\n${otherScriptBodies}\n${templateText}`
 
         for (const spec of specifiers) {
           const clean = spec.replace(/^type\s+/, '').trim()
@@ -183,7 +184,8 @@ export const noUnusedScriptImportsRule: RuleModule = {
           if (!/^[\w$]+$/.test(localName))
             continue
 
-          const idRe = new RegExp(`\\b${localName.replace(/\$/g, '\\$')}\\b`)
+          const esc = localName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+          const idRe = new RegExp(`(?<![$\\w])${esc}(?![$\\w])`)
           if (!idRe.test(searchPool)) {
             const col = line.indexOf(localName) + 1
             issues.push({
@@ -218,8 +220,11 @@ export const noUnusedScriptImportsRule: RuleModule = {
     }
 
     const edits: TextEdit[] = []
-    for (const block of scripts) {
-      const bodyLines = block.body.split('\n')
+    for (let sIdx = 0; sIdx < scripts.length; sIdx++) {
+      const block = scripts[sIdx]!
+      const eol = block.body.includes('\r\n') ? '\r\n' : '\n'
+      const bodyLines = block.body.split(/\r?\n/)
+      const otherScriptBodies = scripts.filter((_, idx) => idx !== sIdx).map(b => b.body).join('\n')
       let changed = false
       const nextLines: string[] = []
 
@@ -233,7 +238,7 @@ export const noUnusedScriptImportsRule: RuleModule = {
 
         const specifiers = m[2]!.split(',').map(s => s.trim()).filter(Boolean)
         const otherLines = bodyLines.filter((_, idx) => idx !== i).join('\n')
-        const searchPool = `${otherLines}\n${templateText}`
+        const searchPool = `${otherLines}\n${otherScriptBodies}\n${templateText}`
 
         const kept = specifiers.filter((spec) => {
           const clean = spec.replace(/^type\s+/, '').trim()
@@ -241,7 +246,8 @@ export const noUnusedScriptImportsRule: RuleModule = {
           const localName = asMatch ? asMatch[1]! : clean
           if (!/^[\w$]+$/.test(localName))
             return true
-          const idRe = new RegExp(`\\b${localName.replace(/\$/g, '\\$')}\\b`)
+          const esc = localName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+          const idRe = new RegExp(`(?<![$\\w])${esc}(?![$\\w])`)
           return idRe.test(searchPool)
         })
 
@@ -259,7 +265,7 @@ export const noUnusedScriptImportsRule: RuleModule = {
       }
 
       if (changed) {
-        edits.push({ start: block.bodyStart, end: block.bodyEnd, replacement: nextLines.join('\n') })
+        edits.push({ start: block.bodyStart, end: block.bodyEnd, replacement: nextLines.join(eol) })
       }
     }
 
@@ -286,7 +292,7 @@ export const scriptSortImportsRule: RuleModule = {
     const issues: LintIssue[] = []
     for (const block of scripts) {
       const startLine = parsed.lines.lineOf(block.bodyStart)
-      const bodyLines = block.body.split('\n')
+      const bodyLines = block.body.split(/\r?\n/)
 
       for (let i = 0; i < bodyLines.length; i++) {
         const line = bodyLines[i]!
@@ -322,7 +328,8 @@ export const scriptSortImportsRule: RuleModule = {
 
     const edits: TextEdit[] = []
     for (const block of scripts) {
-      const bodyLines = block.body.split('\n')
+      const eol = block.body.includes('\r\n') ? '\r\n' : '\n'
+      const bodyLines = block.body.split(/\r?\n/)
       let changed = false
       const nextLines = bodyLines.map((line) => {
         const m = NAMED_IMPORT_RE.exec(line)
@@ -339,7 +346,7 @@ export const scriptSortImportsRule: RuleModule = {
       })
 
       if (changed)
-        edits.push({ start: block.bodyStart, end: block.bodyEnd, replacement: nextLines.join('\n') })
+        edits.push({ start: block.bodyStart, end: block.bodyEnd, replacement: nextLines.join(eol) })
     }
 
     return applyTextEdits(content, edits)
@@ -364,81 +371,28 @@ export const scriptNoVarRule: RuleModule = {
 // stx/script-quotes
 // ---------------------------------------------------------------------------
 
-function convertQuotesInCodeLine(line: string, preferred: 'single' | 'double'): string {
+function findConvertibleQuoteStrings(body: string, preferred: 'single' | 'double'): Array<{ start: number, end: number }> {
   const fromChar = preferred === 'single' ? '"' : '\''
   const toChar = preferred === 'single' ? '\'' : '"'
-  if (!line.includes(fromChar))
-    return line
-
-  let out = ''
-  let i = 0
-  let inTemplate = false
-
-  while (i < line.length) {
-    const ch = line[i]!
-    if (inTemplate) {
-      if (ch === '\\') {
-        out += line.slice(i, i + 2)
-        i += 2
-        continue
-      }
-      if (ch === '`')
-        inTemplate = false
-      out += ch
-      i++
+  if (!body.includes(fromChar))
+    return []
+  const { regions } = lexSource(body)
+  const hits: Array<{ start: number, end: number }> = []
+  for (const r of regions) {
+    if (r.kind !== 'string')
       continue
-    }
-
-    if (ch === '/' && line[i + 1] === '/') {
-      out += line.slice(i)
-      break
-    }
-    if (ch === '/' && line[i + 1] === '*') {
-      const end = line.indexOf('*/', i + 2)
-      if (end === -1) {
-        out += line.slice(i)
-        break
-      }
-      out += line.slice(i, end + 2)
-      i = end + 2
+    const openPos = r.start - 1
+    const closePos = r.end
+    if (openPos < 0 || closePos >= body.length)
       continue
-    }
-    if (ch === '`') {
-      inTemplate = true
-      out += ch
-      i++
+    if (body[openPos] !== fromChar || body[closePos] !== fromChar)
       continue
-    }
-    if (ch === '\'' || ch === '"') {
-      let j = i + 1
-      let hasTarget = false
-      while (j < line.length) {
-        const sc = line[j]!
-        if (sc === '\\') {
-          j += 2
-          continue
-        }
-        if (sc === ch)
-          break
-        if (sc === toChar)
-          hasTarget = true
-        j++
-      }
-      if (j < line.length) {
-        const inner = line.slice(i + 1, j)
-        if (ch === fromChar && !hasTarget)
-          out += `${toChar}${inner}${toChar}`
-        else
-          out += line.slice(i, j + 1)
-        i = j + 1
-        continue
-      }
-    }
-    out += ch
-    i++
+    const inner = body.slice(r.start, r.end)
+    if (inner.includes(toChar) || inner.includes('\n'))
+      continue
+    hits.push({ start: openPos, end: closePos })
   }
-
-  return out
+  return hits
 }
 
 export const scriptQuotesRule: RuleModule = {
@@ -457,32 +411,23 @@ export const scriptQuotesRule: RuleModule = {
     const issues: LintIssue[] = []
 
     for (const block of scripts) {
-      const startLine = parsed.lines.lineOf(block.bodyStart)
-      const masked = maskNonCode(block.body)
-      const rawLines = block.body.split('\n')
-      const maskedLines = masked.split('\n')
-
-      for (let i = 0; i < rawLines.length; i++) {
-        const raw = rawLines[i]!
-        // Skip lines that are inside block comments or multi-line templates
-        const maskedLine = maskedLines[i] ?? ''
-        if (!maskedLine.trim())
+      const hits = findConvertibleQuoteStrings(block.body, preferred)
+      const reportedLines = new Set<number>()
+      for (const hit of hits) {
+        const absOffset = block.bodyStart + hit.start
+        const { line, column } = parsed.lines.lineCol(absOffset)
+        if (reportedLines.has(line))
           continue
-        // Strip single-line comment tail using masked positions
-        const commentIdx = maskedLine.indexOf('//')
-        const codePart = commentIdx !== -1 ? raw.slice(0, commentIdx) : raw
-        const indices = detectQuoteIssues(codePart, preferred)
-        if (indices.length > 0) {
-          issues.push({
-            filePath: ctx.filePath,
-            line: startLine + i,
-            column: (indices[0] ?? 0) + 1,
-            ruleId: 'stx/script-quotes',
-            message: `Inconsistent quote style inside <script> (expected ${preferred} quotes)`,
-            severity: 'warning',
-            help: `Use ${preferred} quotes inside <script> blocks, or run with --fix.`,
-          })
-        }
+        reportedLines.add(line)
+        issues.push({
+          filePath: ctx.filePath,
+          line,
+          column,
+          ruleId: 'stx/script-quotes',
+          message: `Inconsistent quote style inside <script> (expected ${preferred} quotes)`,
+          severity: 'warning',
+          help: `Use ${preferred} quotes inside <script> blocks, or run with --fix.`,
+        })
       }
     }
 
@@ -496,26 +441,20 @@ export const scriptQuotesRule: RuleModule = {
       return content
 
     const preferred = ctx.config?.format?.quotes ?? 'single'
+    const toChar = preferred === 'single' ? '\'' : '"'
     const edits: TextEdit[] = []
 
     for (const block of scripts) {
-      const masked = maskNonCode(block.body)
-      const rawLines = block.body.split('\n')
-      const maskedLines = masked.split('\n')
-      let changed = false
-
-      const nextLines = rawLines.map((raw, i) => {
-        const maskedLine = maskedLines[i] ?? ''
-        if (!maskedLine.trim())
-          return raw
-        const converted = convertQuotesInCodeLine(raw, preferred)
-        if (converted !== raw)
-          changed = true
-        return converted
-      })
-
-      if (changed)
-        edits.push({ start: block.bodyStart, end: block.bodyEnd, replacement: nextLines.join('\n') })
+      const hits = findConvertibleQuoteStrings(block.body, preferred)
+      if (hits.length === 0)
+        continue
+      let nextBody = block.body
+      for (let i = hits.length - 1; i >= 0; i--) {
+        const { start, end } = hits[i]!
+        nextBody = `${nextBody.slice(0, start)}${toChar}${nextBody.slice(start + 1, end)}${toChar}${nextBody.slice(end + 1)}`
+      }
+      if (nextBody !== block.body)
+        edits.push({ start: block.bodyStart, end: block.bodyEnd, replacement: nextBody })
     }
 
     return applyTextEdits(content, edits)

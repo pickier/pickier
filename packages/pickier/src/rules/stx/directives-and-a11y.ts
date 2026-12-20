@@ -381,8 +381,9 @@ export const noEmptyAttributeRule: RuleModule = {
           const lineStart = parsed.lines.starts[attr.line - 1]!
           const beforeOnLine = content.slice(lineStart, attr.start)
           const afterEnd = attr.end
-          if (beforeOnLine.trim() === '' && content[afterEnd] === '\n') {
-            edits.push({ start: lineStart, end: afterEnd + 1, replacement: '' })
+          if (beforeOnLine.trim() === '' && (content[afterEnd] === '\n' || (content[afterEnd] === '\r' && content[afterEnd + 1] === '\n'))) {
+            const eolLen = content[afterEnd] === '\r' ? 2 : 1
+            edits.push({ start: lineStart, end: afterEnd + eolLen, replacement: '' })
           }
           else {
             while (removeStart > tok.start && (content[removeStart - 1] === ' ' || content[removeStart - 1] === '\t'))
