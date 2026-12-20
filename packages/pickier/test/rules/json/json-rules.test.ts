@@ -33,6 +33,7 @@ describe('json plugin rules', () => {
     expect((await lintText(commented, defaultConfig, '/test/data.json')).some(i => i.ruleId === 'json/no-comments')).toBe(true)
     expect((await lintText(commented, defaultConfig, '/test/tsconfig.json')).filter(i => i.ruleId === 'json/no-comments')).toHaveLength(0)
     expect((await lintText(commented, defaultConfig, '/test/settings.jsonc')).filter(i => i.ruleId === 'json/no-comments')).toHaveLength(0)
+    expect((await lintText(commented, defaultConfig, '/test/.devcontainer/devcontainer.json')).filter(i => i.ruleId === 'json/no-comments' || i.ruleId === 'json/valid-json')).toHaveLength(0)
   })
 
   test('json/valid-json catches invalid JSON syntax', async () => {

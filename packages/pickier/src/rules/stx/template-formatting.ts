@@ -1,6 +1,6 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
 import type { StxTagToken, TextEdit } from './_parser'
-import { applyTextEdits, BLOCK_HTML_TAGS, INLINE_HTML_TAGS, isInsidePreformatted, parseStx, VOID_HTML_TAGS } from './_parser'
+import { applyTextEdits, BLOCK_HTML_TAGS, INLINE_HTML_TAGS, isInsidePreformatted, parseStx } from './_parser'
 
 function getIndentUnit(ctx: RuleContext): string {
   const size = ctx.config?.format?.indent ?? 2
@@ -529,7 +529,7 @@ function computeHtmlIndentPlan(source: string, indentUnit: string): IndentLinePl
       }
       else if (tok.kind === 'open') {
         const lower = tok.tagName.toLowerCase()
-        const isContainer = !tok.selfClosing && !tok.isVoid && !VOID_HTML_TAGS.has(lower) && lower !== 'script' && lower !== 'style'
+        const isContainer = !tok.selfClosing && !tok.isVoid && lower !== 'script' && lower !== 'style'
         if (tok.endLine > tok.line) {
           // Multiline opening tag starts on this line (applies to self-closing & void tags too!)
           inMultilineOpenTagDepth = netDepth

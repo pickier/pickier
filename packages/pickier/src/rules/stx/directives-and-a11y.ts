@@ -1,6 +1,6 @@
 import type { LintIssue, RuleModule } from '../../types'
 import type { StxTagToken, TextEdit } from './_parser'
-import { applyTextEdits, isInsidePreformatted, parseStx, VOID_HTML_TAGS } from './_parser'
+import { applyTextEdits, isInsidePreformatted, parseStx } from './_parser'
 
 // ---------------------------------------------------------------------------
 // stx/consistent-directive-style
@@ -135,7 +135,7 @@ export const noNestedInteractiveRule: RuleModule = {
           })
         }
 
-        if (isInteractive && !tok.selfClosing && !tok.isVoid && !VOID_HTML_TAGS.has(lower)) {
+        if (isInteractive && !tok.selfClosing && !tok.isVoid) {
           interactiveStack.push({ tagName: tok.tagName, lower, line: tok.line })
         }
       }
@@ -264,7 +264,7 @@ function walkConditionalChains(content: string): {
         chainAtDepth[depth] = null
       }
 
-      if (!tok.selfClosing && !tok.isVoid && !VOID_HTML_TAGS.has(lower) && lower !== 'script' && lower !== 'style') {
+      if (!tok.selfClosing && !tok.isVoid && lower !== 'script' && lower !== 'style') {
         depth++
         chainAtDepth[depth] = null
       }

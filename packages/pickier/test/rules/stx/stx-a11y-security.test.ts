@@ -96,6 +96,7 @@ describe('stx a11y, security, and template hygiene rules', () => {
     expect(noUnclosedTagsRule.check('<div><p>Hello</div>\n', ctx)).toHaveLength(1)
     expect(noUnclosedTagsRule.check('<div>Hello</div></span>\n', ctx)).toHaveLength(1)
     expect(noUnclosedTagsRule.check('<input type="text"></input>\n', ctx)).toHaveLength(1)
+    expect(noUnclosedTagsRule.check('<Input><template #prefix><span>x</span></template></Input>\n', ctx)).toHaveLength(0)
     expect(noUnclosedTagsRule.check('<section><HQCoachingStatus /><p>Ok</p></section>\n', ctx)).toHaveLength(0)
   })
 

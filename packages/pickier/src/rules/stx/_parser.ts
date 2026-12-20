@@ -781,7 +781,8 @@ function parseStxUncached(source: string): ParsedStx {
     const startPos = lines.lineCol(i)
     const endPos = lines.lineCol(end - 1)
     const lowerTag = tagName.toLowerCase()
-    const isVoid = VOID_HTML_TAGS.has(lowerTag)
+    const isComponent = isComponentTagName(tagName)
+    const isVoid = !isComponent && VOID_HTML_TAGS.has(lowerTag)
 
     const openToken: StxTagToken = {
       kind: 'open',
@@ -791,7 +792,7 @@ function parseStxUncached(source: string): ParsedStx {
       closeBracketStart,
       selfClosing,
       isVoid,
-      isComponent: isComponentTagName(tagName),
+      isComponent,
       hasLeadingSpace,
       trailingSpaceCount,
       closingBracketOnNewLine,

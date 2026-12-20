@@ -1,6 +1,6 @@
 import type { LintIssue, RuleModule } from '../../types'
 
-const JSONC_PATH_RE = /(?:\.jsonc|(?:^|[/\\])[jt]sconfig(?:\.[^/\\]+)?\.json|(?:^|[/\\])\.vscode[/\\][^/\\]+\.json)$/i
+const JSONC_PATH_RE = /(?:\.jsonc|(?:^|[/\\])[jt]sconfig(?:\.[^/\\]+)?\.json|(?:^|[/\\])\.(?:vscode|devcontainer)[/\\][^/\\]+\.json|(?:^|[/\\])devcontainer\.json)$/i
 
 function isJsoncFile(filePath: string): boolean {
   return JSONC_PATH_RE.test(filePath)

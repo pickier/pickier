@@ -465,13 +465,14 @@ export const noUnclosedTagsRule: RuleModule = {
         continue
 
       const lower = tok.tagName.toLowerCase()
+      const isHtmlVoid = !tok.isComponent && tok.tagName === lower && VOID_HTML_TAGS.has(lower)
       if (tok.kind === 'open') {
-        if (tok.selfClosing || tok.isVoid || VOID_HTML_TAGS.has(lower))
+        if (tok.selfClosing || tok.isVoid || isHtmlVoid)
           continue
         stack.push({ tagName: tok.tagName, lower, line: tok.line, column: tok.column })
       }
       else if (tok.kind === 'close') {
-        if (VOID_HTML_TAGS.has(lower)) {
+        if (isHtmlVoid) {
           issues.push({
             filePath: ctx.filePath,
             line: tok.line,
