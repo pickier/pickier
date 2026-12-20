@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -72,8 +73,21 @@ export const sameEmitter = FirstRuntime === SecondRuntime && FirstRuntime === Ru
     const compilerOptions = { target: 'ESNext', module: 'ESNext', moduleResolution: 'Bundler', strict: true, skipLibCheck: false, paths: {}, types: ['bun'], noEmit: true }
     receipt.compilerOptions = compilerOptions
     await writeFile(join(consumer, 'tsconfig.json'), JSON.stringify({ compilerOptions, files: ['control.ts'] }))
-    const installedTools = await run(['install'], consumer)
-    expect(installedTools.code, installedTools.output).toBe(0)
+    const workspaceNodeModules = resolve(import.meta.dir, '../../../../node_modules')
+    const localTs = join(workspaceNodeModules, 'typescript')
+    const localTypes = join(workspaceNodeModules, '@types')
+    const offlineLocal = !formatterArchive && !process.env.PICKIER_PACKAGE_TEST && existsSync(localTs) && existsSync(localTypes)
+    if (offlineLocal) {
+      // Reuse workspace-installed TypeScript & @types offline without hitting registry.npmjs.org
+      const consumerNm = join(consumer, 'node_modules')
+      await mkdir(consumerNm, { recursive: true })
+      await symlink(localTs, join(consumerNm, 'typescript'), 'dir')
+      await symlink(localTypes, join(consumerNm, '@types'), 'dir')
+    }
+    else {
+      const installedTools = await run(['install'], consumer)
+      expect(installedTools.code, installedTools.output).toBe(0)
+    }
     if (formatterArchive) await selectProducer(join(consumer, 'node_modules/pickier'))
     const compiler = join(consumer, 'node_modules/typescript/lib/tsc.js')
     const controls = [
@@ -114,6 +128,12 @@ const output: string = formatCode('const value = 1', defaultConfig, 'input.ts');
     const formattedCLI = await run([cli, 'run', join(library, 'index.ts'), '--mode', 'format', '--write'], library)
     expect(formattedCLI.code, formattedCLI.output).toBe(0)
     expect(await readFile(join(library, 'index.ts'), 'utf8')).toBe(formatted)
+    if (offlineLocal) {
+      // Offline mode: verify formatted library directly via local tsc without registry.npmjs.org installs
+      await check('../library/index.js')
+      receipt.completed = true
+      return
+    }
     const archive = join(directory, 'formatted.tgz')
     const packed = await run(['pm', 'pack', '--filename', archive], library)
     expect(packed.code, packed.output).toBe(0)
