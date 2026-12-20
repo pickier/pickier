@@ -132,6 +132,8 @@ export interface RuleContext {
   filePath: string
   config: PickierConfig
   options?: unknown
+  /** When true (e.g. `--dry-run`, `--diff`, or in-memory preview), fixers must not write side-effect files to disk. */
+  dryRun?: boolean
 }
 
 export interface RuleModule {

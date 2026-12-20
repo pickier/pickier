@@ -1,9 +1,11 @@
 import type { PickierPlugin } from '../types'
 // Import rules
 import { noHandrolledMigrationsRule } from '../rules/general/no-handrolled-migrations'
+import { noInlineRouteHandlersRule } from '../rules/general/no-inline-route-handlers'
 import { noUnusedVarsRule } from '../rules/general/no-unused-vars'
 import { preferConstRule } from '../rules/general/prefer-const'
 import { preferTemplate } from '../rules/general/prefer-template'
+import { stacksRouteHygieneRule } from '../rules/general/stacks-route-hygiene'
 import { firstRule } from '../rules/imports/first'
 import { importDedupeRule } from '../rules/imports/import-dedupe'
 import { noUnusedImportsRule } from '../rules/imports/no-unused-imports'
@@ -57,8 +59,10 @@ export const pickierPlugin: PickierPlugin = {
     // A component's wrapper takes no box, so a sibling margin never reaches it
     'no-margin-spaced-components': stxOnly(noMarginSpacedComponentsRule),
 
-    // Stacks / model-driven migrations
+    // Stacks / model-driven migrations & route hygiene
     'no-handrolled-migrations': noHandrolledMigrationsRule,
+    'no-inline-route-handlers': codeOnly(noInlineRouteHandlersRule),
+    'stacks-route-hygiene': codeOnly(stacksRouteHygieneRule),
 
     // General rules (also registered in general plugin for backward compat)
     'prefer-const': codeOnly(preferConstRule),

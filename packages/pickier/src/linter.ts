@@ -15,6 +15,8 @@ import { lintInWorkers, workerThreadsFor } from './parallel'
 import { SHELL_EXTS, SHELL_SHEBANG_RE } from './plugins/utils'
 import { computeLineStartsInTemplate } from './rules/general/_template-tracking'
 import { isMigrationFilePath } from './rules/general/no-handrolled-migrations'
+import { isRouteFilePath } from './rules/general/no-inline-route-handlers'
+import { isStacksRouteOrActionFile } from './rules/general/stacks-route-hygiene'
 import { isBrowserSideModule } from './rules/stx/reactivity'
 import { ALWAYS_IGNORES, applyRuleOverrides, colors, createIgnoreMatcher, ENV, expandPatterns, getRuleSetting, glob, isCodeFile, loadConfigFromPath, loadIgnoreFilePatterns, MAX_FIXER_PASSES, resolveRuleSeverity, stripAnsi, UNIVERSAL_IGNORES, withAlwaysIgnores, writeFileAtomic } from './utils'
 
@@ -101,12 +103,12 @@ export async function lintText(
  * one, and a file the CLI reindented came back from the API still
  * misindented.
  */
-export function fixText(text: string, cfg: PickierConfig, filePath = 'untitled'): string {
+export function fixText(text: string, cfg: PickierConfig, filePath = 'untitled', fixOpts?: { dryRun?: boolean }): string {
   beginFile()
   // Built-in fixer: remove debugger statement lines (same gates as the scan)
   let fixed = removeDebuggerLines(filePath, text, cfg, parseDisableDirectives(text), getCommentLines(text, filePath))
   // Apply plugin rule fixers
-  fixed = applyPluginFixes(filePath, fixed, cfg)
+  fixed = applyPluginFixes(filePath, fixed, cfg, fixOpts)
   // Normalize leading whitespace on lines `hasIndentIssue` would flag.
   // This is a line-local rewrite that mirrors the lint check exactly —
   // we don't try to re-derive indent levels from bracket counting (the
@@ -453,7 +455,7 @@ export async function runLintProgrammatic(
     }
 
     if (options.fix) {
-      const fixed = fixText(src, cfg, file)
+      const fixed = fixText(src, cfg, file, { dryRun: Boolean(options.dryRun || options.diff) })
 
       // If content changed, re-scan the fixed version (both built-ins and plugins)
       if (fixed !== src) {
@@ -1163,6 +1165,10 @@ function isLockfilePath(filePath: string): boolean {
 function shouldRunPlannedRule(rule: PlannedRule, filePath: string, content: string): boolean {
   if (rule.fullRuleId === 'pickier/no-handrolled-migrations')
     return isMigrationFilePath(filePath, (rule.options as any)?.migrationsDirs)
+  if (rule.fullRuleId === 'pickier/no-inline-route-handlers')
+    return isRouteFilePath(filePath, (rule.options as any)?.routesDirs)
+  if (rule.fullRuleId === 'pickier/stacks-route-hygiene')
+    return isStacksRouteOrActionFile(filePath, (rule.options as any)?.routesDirs, (rule.options as any)?.actionsDirs)
   const isSql = /\.sql$/i.test(filePath)
   if (isSql)
     return false
@@ -1453,9 +1459,9 @@ function restoreSuppressedLines(before: string, after: string, ruleId: string, d
   return out.join('\n')
 }
 
-function applyPluginFixes(filePath: string, content: string, cfg: PickierConfig): string {
+function applyPluginFixes(filePath: string, content: string, cfg: PickierConfig, fixOpts?: { dryRun?: boolean }): string {
   const plan = getPluginPlan(cfg)
-  const baseCtx: RuleContext = { filePath, config: cfg }
+  const baseCtx: RuleContext = { filePath, config: cfg, dryRun: fixOpts?.dryRun }
   let out = content
   let changed = true
   let passes = 0
@@ -2880,7 +2886,7 @@ export async function lintFileForRun(file: string, cfg: PickierConfig, options: 
   }
 
   if (options.fix) {
-    const fixed = fixText(src, cfg, file)
+    const fixed = fixText(src, cfg, file, { dryRun: Boolean(options.dryRun || options.diff) })
 
     // If content changed, re-scan the fixed version (both built-ins and plugins)
     if (fixed !== src) {
@@ -3099,11 +3105,30 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
         const customMigrationDirs = Array.isArray(migrationRuleCfg)
           ? (migrationRuleCfg[1] as { migrationsDirs?: string[] } | undefined)?.migrationsDirs
           : undefined
+        const inlineRouteRuleCfg = cfg.pluginRules?.['pickier/no-inline-route-handlers'] ?? cfg.pluginRules?.['no-inline-route-handlers']
+        const customRoutesDirs = Array.isArray(inlineRouteRuleCfg)
+          ? (inlineRouteRuleCfg[1] as { routesDirs?: string[] } | undefined)?.routesDirs
+          : undefined
+        const routeHygieneRuleCfg = cfg.pluginRules?.['pickier/stacks-route-hygiene'] ?? cfg.pluginRules?.['stacks-route-hygiene']
+        const customHygieneRoutesDirs = Array.isArray(routeHygieneRuleCfg)
+          ? (routeHygieneRuleCfg[1] as { routesDirs?: string[] } | undefined)?.routesDirs
+          : undefined
+        const customHygieneActionsDirs = Array.isArray(routeHygieneRuleCfg)
+          ? (routeHygieneRuleCfg[1] as { actionsDirs?: string[] } | undefined)?.actionsDirs
+          : undefined
         for (let i = 0; i < list.length; i++) {
-          if (isNativeFile(list[i]!) && !isMigrationFilePath(list[i]!, customMigrationDirs))
+          const filePath = list[i]!
+          if (
+            isNativeFile(filePath)
+            && !isMigrationFilePath(filePath, customMigrationDirs)
+            && !isRouteFilePath(filePath, customRoutesDirs)
+            && !isStacksRouteOrActionFile(filePath, customHygieneRoutesDirs, customHygieneActionsDirs)
+          ) {
             nativeIndexes.push(i)
-          else
+          }
+          else {
             nonNativeIndexes.push(i)
+          }
         }
         const nativeFiles = nativeIndexes.map(i => list[i]!)
         const nonNativeFiles = nonNativeIndexes.map(i => list[i]!)

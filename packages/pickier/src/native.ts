@@ -97,6 +97,8 @@ const NON_CODE_PLUGINS = new Set(['markdown', 'publint', 'lockfile', 'shell', 's
 const NON_CODE_RULES: ReadonlySet<string> = new Set<string>([
   'pickier/no-margin-spaced-components',
   'pickier/no-handrolled-migrations',
+  'pickier/no-inline-route-handlers',
+  'pickier/stacks-route-hygiene',
 ])
 
 export interface NativeRequest {

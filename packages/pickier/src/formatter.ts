@@ -37,7 +37,7 @@ async function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise
   }
 }
 
-export function applyPluginFixes(filePath: string, content: string, cfg: PickierConfig): string {
+export function applyPluginFixes(filePath: string, content: string, cfg: PickierConfig, fixOpts?: { dryRun?: boolean }): string {
   const pluginDefs: Array<PickierPlugin> = getLazyPlugins()
 
   // Fixers here run unless explicitly switched off, but the opt-out itself has
@@ -62,7 +62,7 @@ export function applyPluginFixes(filePath: string, content: string, cfg: Pickier
           continue
         const setting = getRuleSetting(cfg.pluginRules || {}, `${plugin.name}/${ruleName}`)
         try {
-          const fixed = rule.fix(current, { filePath, config: cfg, options: setting.options })
+          const fixed = rule.fix(current, { filePath, config: cfg, options: setting.options, dryRun: fixOpts?.dryRun })
           if (fixed !== current) {
             current = fixed
             changed = true
