@@ -1,3 +1,14 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.3.1...v0.4.0)
+
+## ✨ Features
+
+- **rules**: add Stacks route rules and Action auto-extractor ([bfa650a](https://github.com/pickier/pickier/commit/bfa650a)) _(by Chris)_
+- **style**: add padding-line-between-statements rule and formatter ([19b1b38](https://github.com/pickier/pickier/commit/19b1b38)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.3.0...v0.3.1)
 
 ## 🐛 Bug Fixes
