@@ -1518,6 +1518,9 @@ function collapseBlankLines(lines: string[], maxConsecutive: number): string[] {
 export function formatCode(src: string, cfg: PickierConfig, filePath: string): string {
   if (src.length === 0)
     return ''
+  // Leave SQL files untouched (linted by migration rules, never reformatted)
+  if (getFileExt(filePath).toLowerCase() === '.sql')
+    return src
 
   // OPTIMIZATION: Only replace \r\n when the file actually contains \r
   const normalized = src.includes('\r') ? src.replace(/\r\n/g, '\n') : src

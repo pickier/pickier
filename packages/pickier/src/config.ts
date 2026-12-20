@@ -54,7 +54,7 @@ export const defaultConfig: PickierConfig = {
     '**/pnpm-lock.yaml',
   ],
   lint: {
-    extensions: ['ts', 'js', 'html', 'css', 'json', 'jsonc', 'md', 'yaml', 'yml', 'stx', 'sh', 'bash', 'zsh'],
+    extensions: ['ts', 'js', 'html', 'css', 'json', 'jsonc', 'md', 'yaml', 'yml', 'stx', 'sh', 'bash', 'zsh', 'sql'],
     reporter: 'stylish',
     cache: false,
     maxWarnings: -1,
@@ -98,6 +98,7 @@ export const defaultConfig: PickierConfig = {
     'pickier/no-unused-imports': 'error',
     'pickier/sort-tailwind-classes': 'warn',
     'pickier/no-margin-spaced-components': 'warn',
+    'pickier/no-handrolled-migrations': ['error', { stacksOnly: true }],
     'regexp/no-unused-capturing-group': 'error',
     'regexp/no-super-linear-backtracking': 'error',
     'regexp/no-useless-lazy': 'error',

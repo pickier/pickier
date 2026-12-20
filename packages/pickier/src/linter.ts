@@ -14,6 +14,7 @@ import { isNativeFile, lintNativeAsync, mergeIssues, nativePlan } from './native
 import { lintInWorkers, workerThreadsFor } from './parallel'
 import { SHELL_EXTS, SHELL_SHEBANG_RE } from './plugins/utils'
 import { computeLineStartsInTemplate } from './rules/general/_template-tracking'
+import { isMigrationFilePath } from './rules/general/no-handrolled-migrations'
 import { isBrowserSideModule } from './rules/stx/reactivity'
 import { ALWAYS_IGNORES, applyRuleOverrides, colors, createIgnoreMatcher, ENV, expandPatterns, getRuleSetting, glob, isCodeFile, loadConfigFromPath, loadIgnoreFilePatterns, MAX_FIXER_PASSES, resolveRuleSeverity, stripAnsi, UNIVERSAL_IGNORES, withAlwaysIgnores, writeFileAtomic } from './utils'
 
@@ -1160,6 +1161,11 @@ function isLockfilePath(filePath: string): boolean {
 }
 
 function shouldRunPlannedRule(rule: PlannedRule, filePath: string, content: string): boolean {
+  if (rule.fullRuleId === 'pickier/no-handrolled-migrations')
+    return isMigrationFilePath(filePath, (rule.options as any)?.migrationsDirs)
+  const isSql = /\.sql$/i.test(filePath)
+  if (isSql)
+    return false
   switch (rule.pluginName) {
     case 'markdown':
       return /\.(?:md|mdx|markdown)$/i.test(filePath)
@@ -1572,7 +1578,7 @@ function indentRuleSeverity(filePath: string, content: string, cfg: PickierConfi
     return undefined
   if (ext === 'stx' || ext === 'html' || ext === 'htm' || ext === 'vue')
     return undefined
-  if (ext === 'yaml' || ext === 'yml')
+  if (ext === 'yaml' || ext === 'yml' || ext === 'sql')
     return undefined
   if (SHELL_EXTS.test(filePath) || SHELL_SHEBANG_RE.test(content))
     return undefined
@@ -2468,15 +2474,15 @@ export function scanContentOptimized(
     || /^#!\s*(?:\/usr\/bin\/env\s+)?(?:ba|z|k|da)?sh\b/.test(content)
   const quotesSeverity = resolveRuleSeverity(cfg, 'quotes', ['style/quotes'], 'warn')
   const skipQuotesCheck = !quotesSeverity
-    || fileExt === 'json' || fileExt === 'jsonc' || fileExt === 'lock' || fileExt === 'css'
+    || fileExt === 'json' || fileExt === 'jsonc' || fileExt === 'lock' || fileExt === 'css' || fileExt === 'sql'
     || isMd || fileExt === 'yaml' || fileExt === 'yml'
     // .stx templates legitimately mix HTML attribute quotes (double) with JS
     // expression quotes (single), so the rule produces noise here.
     || fileExt === 'stx' || fileExt === 'html' || fileExt === 'htm' || fileExt === 'vue'
     || isShell
     || filePath.endsWith('bun.lock')
-  // Skip code-level rules for non-code files (markdown, yaml, etc.)
-  const skipCodeRules = isMd || fileExt === 'yaml' || fileExt === 'yml' || fileExt === 'json' || fileExt === 'jsonc' || fileExt === 'css' || isShell
+  // Skip code-level rules for non-code files (markdown, yaml, sql, etc.)
+  const skipCodeRules = isMd || fileExt === 'yaml' || fileExt === 'yml' || fileExt === 'json' || fileExt === 'jsonc' || fileExt === 'css' || fileExt === 'sql' || isShell
   const indentSeverity = indentRuleSeverity(filePath, content, cfg)
   let quotesReported = false
   // Every built-in rule resolves its severity the same way plugin rules do:
@@ -3089,8 +3095,12 @@ async function lintFiles(globs: string[], options: LintOptions): Promise<LintRun
       if (native) {
         const nativeIndexes: number[] = []
         const nonNativeIndexes: number[] = []
+        const migrationRuleCfg = cfg.pluginRules?.['pickier/no-handrolled-migrations'] ?? cfg.pluginRules?.['no-handrolled-migrations']
+        const customMigrationDirs = Array.isArray(migrationRuleCfg)
+          ? (migrationRuleCfg[1] as { migrationsDirs?: string[] } | undefined)?.migrationsDirs
+          : undefined
         for (let i = 0; i < list.length; i++) {
-          if (isNativeFile(list[i]!))
+          if (isNativeFile(list[i]!) && !isMigrationFilePath(list[i]!, customMigrationDirs))
             nativeIndexes.push(i)
           else
             nonNativeIndexes.push(i)

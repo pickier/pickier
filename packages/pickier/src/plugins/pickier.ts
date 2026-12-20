@@ -1,5 +1,6 @@
 import type { PickierPlugin } from '../types'
 // Import rules
+import { noHandrolledMigrationsRule } from '../rules/general/no-handrolled-migrations'
 import { noUnusedVarsRule } from '../rules/general/no-unused-vars'
 import { preferConstRule } from '../rules/general/prefer-const'
 import { preferTemplate } from '../rules/general/prefer-template'
@@ -55,6 +56,9 @@ export const pickierPlugin: PickierPlugin = {
     // stx
     // A component's wrapper takes no box, so a sibling margin never reaches it
     'no-margin-spaced-components': stxOnly(noMarginSpacedComponentsRule),
+
+    // Stacks / model-driven migrations
+    'no-handrolled-migrations': noHandrolledMigrationsRule,
 
     // General rules (also registered in general plugin for backward compat)
     'prefer-const': codeOnly(preferConstRule),

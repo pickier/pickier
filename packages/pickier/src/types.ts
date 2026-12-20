@@ -30,7 +30,7 @@ export interface LintIssue {
   help?: string
 }
 
-export type Extension = 'ts' | 'js' | 'mts' | 'mjs' | 'cts' | 'cjs' | 'html' | 'css' | 'json' | 'jsonc' | 'md' | 'yaml' | 'yml' | 'stx' | 'lock' | 'sh' | 'bash' | 'zsh'
+export type Extension = 'ts' | 'js' | 'mts' | 'mjs' | 'cts' | 'cjs' | 'html' | 'css' | 'json' | 'jsonc' | 'md' | 'yaml' | 'yml' | 'stx' | 'lock' | 'sh' | 'bash' | 'zsh' | 'sql'
 
 export type Reporter = 'stylish' | 'json' | 'compact' | 'github' | 'sarif' | 'summary'
 
