@@ -1,3 +1,4 @@
+import type { PickierConfig } from 'pickier'
 import { describe, expect, it } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -35,7 +36,7 @@ describe('Test Fixtures with Real Pickier', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'lint-debugger-console.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       rules: { ...defaultConfig.rules, noDebugger: 'error' as const, noConsole: 'warn' as const },
     }
@@ -53,7 +54,7 @@ describe('Test Fixtures with Real Pickier', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'lint-cond-assign.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       rules: { ...defaultConfig.rules, noCondAssign: 'error' as const },
     }
@@ -68,7 +69,7 @@ describe('Test Fixtures with Real Pickier', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'pickier-prefer-const.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       pluginRules: { ...defaultConfig.pluginRules, 'pickier/prefer-const': 'warn' },
     }
@@ -84,7 +85,7 @@ describe('Test Fixtures with Real Pickier', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'pickier-import-dedupe.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       pluginRules: { ...defaultConfig.pluginRules, 'pickier/import-dedupe': 'warn' },
     }
@@ -99,7 +100,7 @@ describe('Test Fixtures with Real Pickier', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'pickier-import-paths.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       pluginRules: {
         ...defaultConfig.pluginRules,
@@ -122,7 +123,7 @@ describe('Test Fixtures with Real Pickier', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'style-curly.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       pluginRules: { ...defaultConfig.pluginRules, 'style/curly': 'warn' },
     }
@@ -137,7 +138,7 @@ describe('Test Fixtures with Real Pickier', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'style-if-newline.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       pluginRules: { ...defaultConfig.pluginRules, 'style/if-newline': 'warn' },
     }
@@ -152,7 +153,7 @@ describe('Test Fixtures with Real Pickier', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'ts-no-require.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       pluginRules: { ...defaultConfig.pluginRules, 'ts/no-require-imports': 'error' },
     }
@@ -167,7 +168,7 @@ describe('Test Fixtures with Real Pickier', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'ts-no-top-level-await.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       pluginRules: { ...defaultConfig.pluginRules, 'ts/no-top-level-await': 'error' },
     }
@@ -182,7 +183,7 @@ describe('Test Fixtures with Real Pickier', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'pickier-no-unused-vars.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       pluginRules: { ...defaultConfig.pluginRules, 'pickier/no-unused-vars': 'warn' },
     }
@@ -197,7 +198,7 @@ describe('Test Fixtures with Real Pickier', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'pickier-sort-exports.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       pluginRules: { ...defaultConfig.pluginRules, 'pickier/sort-exports': 'warn' },
     }
@@ -212,7 +213,7 @@ describe('Test Fixtures with Real Pickier', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'pickier-sort-heritage-clauses.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       pluginRules: { ...defaultConfig.pluginRules, 'pickier/sort-heritage-clauses': 'warn' },
     }
@@ -227,7 +228,7 @@ describe('Test Fixtures with Real Pickier', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'pickier-top-level-function.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       pluginRules: { ...defaultConfig.pluginRules, 'pickier/top-level-function': 'warn' },
     }
@@ -242,7 +243,7 @@ describe('Test Fixtures with Real Pickier', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'style-consistent-chaining.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       pluginRules: { ...defaultConfig.pluginRules, 'style/consistent-chaining': 'warn' },
     }
@@ -257,7 +258,7 @@ describe('Test Fixtures with Real Pickier', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'style-consistent-list-newline.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       pluginRules: { ...defaultConfig.pluginRules, 'style/consistent-list-newline': 'warn' },
     }
@@ -272,7 +273,7 @@ describe('Test Fixtures with Real Pickier', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'ts-no-ts-export-equal.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       pluginRules: { ...defaultConfig.pluginRules, 'ts/no-ts-export-equal': 'error' },
     }
@@ -287,7 +288,7 @@ describe('Test Fixtures with Real Pickier', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'regexp-rules.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       pluginRules: {
         ...defaultConfig.pluginRules,
@@ -393,7 +394,7 @@ describe('Edge Case Tests - Stress Testing', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'edge-case-nested-structures.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       rules: { ...defaultConfig.rules, noCondAssign: 'error' as const },
       pluginRules: {
@@ -424,7 +425,7 @@ describe('Edge Case Tests - Stress Testing', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'edge-case-comments.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       pluginRules: {
         ...defaultConfig.pluginRules,
@@ -447,7 +448,7 @@ describe('Edge Case Tests - Stress Testing', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'edge-case-strings-templates.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       pluginRules: {
         ...defaultConfig.pluginRules,
@@ -468,7 +469,7 @@ describe('Edge Case Tests - Stress Testing', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'edge-case-multiline-constructs.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       rules: { ...defaultConfig.rules, noCondAssign: 'error' as const },
       pluginRules: {
@@ -496,7 +497,7 @@ describe('Edge Case Tests - Stress Testing', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'edge-case-unicode-special.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       pluginRules: {
         ...defaultConfig.pluginRules,
@@ -517,7 +518,7 @@ describe('Edge Case Tests - Stress Testing', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'edge-case-real-world.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       rules: { ...defaultConfig.rules, noCondAssign: 'error' as const },
       pluginRules: {
@@ -543,7 +544,7 @@ describe('Edge Case Tests - Stress Testing', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = readFileSync(join(fixturesDir, 'edge-case-boundary.ts'), 'utf-8')
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       pluginRules: {
         ...defaultConfig.pluginRules,
@@ -701,7 +702,7 @@ describe('Edge Case Tests - Stress Testing', () => {
     const { lintText, defaultConfig } = await import('pickier')
     const code = `const x = 1\nif (x = 2) {\n  console.log(x)\n}\n`
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       rules: { ...defaultConfig.rules, noCondAssign: 'error' as const },
     }
@@ -728,7 +729,7 @@ describe('Edge Case Tests - Stress Testing', () => {
       'edge-case-real-world.ts',
     ]
 
-    const config = {
+    const config: PickierConfig = {
       ...defaultConfig,
       rules: { ...defaultConfig.rules, noCondAssign: 'error' as const },
       pluginRules: {

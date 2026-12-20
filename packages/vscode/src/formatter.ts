@@ -1,5 +1,53 @@
 import * as vscode from 'vscode'
-import { getPickierConfig } from './config'
+import { getPickierConfig, getWorkspaceRootForDocument } from './config'
+
+function applyFormattingOptions(config: any, options?: vscode.FormattingOptions): any {
+  if (!options)
+    return config
+  const baseFormat = config?.format || {}
+  return {
+    ...config,
+    format: {
+      ...baseFormat,
+      indent: baseFormat.indent ?? options.tabSize,
+      indentStyle: baseFormat.indentStyle ?? (options.insertSpaces ? 'spaces' : 'tabs'),
+    },
+  }
+}
+
+function preserveRangeIndentationAndEol(original: string, formatted: string): string {
+  // Trim trailing newline added by formatCode when original range had no trailing newline
+  const hadTrailingNewline = original.endsWith('\n')
+  let result = formatted
+  if (!hadTrailingNewline && result.endsWith('\n')) {
+    result = result.replace(/\r?\n$/, '')
+  }
+
+  // Re-apply minimum non-empty base indentation of the original range if formatCode stripped it
+  const origLines = original.split(/\r?\n/)
+  const nonEmptyOrig = origLines.filter(l => l.trim().length > 0)
+  if (nonEmptyOrig.length > 0) {
+    const minIndent = nonEmptyOrig.reduce((min, l) => {
+      const m = l.match(/^[ \t]*/)?.[0] || ''
+      return min === null || m.length < min.length ? m : min
+    }, null as string | null) || ''
+
+    if (minIndent.length > 0) {
+      const eol = original.includes('\r\n') ? '\r\n' : '\n'
+      const fmtLines = result.split(/\r?\n/)
+      const fmtNonEmpty = fmtLines.filter(l => l.trim().length > 0)
+      const fmtMinLen = fmtNonEmpty.reduce((min, l) => {
+        const len = (l.match(/^[ \t]*/)?.[0] || '').length
+        return Math.min(min, len)
+      }, Number.POSITIVE_INFINITY)
+      if (fmtMinLen === 0) {
+        result = fmtLines.map(l => (l.trim().length > 0 ? `${minIndent}${l}` : l)).join(eol)
+      }
+    }
+  }
+
+  return result
+}
 
 export class PickierFormattingProvider implements vscode.DocumentFormattingEditProvider, vscode.DocumentRangeFormattingEditProvider, vscode.OnTypeFormattingEditProvider {
   async provideDocumentFormattingEdits(
@@ -7,12 +55,15 @@ export class PickierFormattingProvider implements vscode.DocumentFormattingEditP
     options: vscode.FormattingOptions,
     token: vscode.CancellationToken,
   ): Promise<vscode.TextEdit[]> {
-    if (token.isCancellationRequested) {
+    const extConfig = vscode.workspace.getConfiguration('pickier')
+    if (!extConfig.get('enable', true) || token.isCancellationRequested) {
       return []
     }
 
     try {
-      const config = await getPickierConfig()
+      const workspaceRoot = getWorkspaceRootForDocument(document)
+      const baseConfig = await getPickierConfig(workspaceRoot)
+      const config = applyFormattingOptions(baseConfig, options)
       const { formatCode } = await import('pickier')
       const text = document.getText()
       const formatted = formatCode(text, config, document.fileName)
@@ -40,15 +91,19 @@ export class PickierFormattingProvider implements vscode.DocumentFormattingEditP
     options: vscode.FormattingOptions,
     token: vscode.CancellationToken,
   ): Promise<vscode.TextEdit[]> {
-    if (token.isCancellationRequested) {
+    const extConfig = vscode.workspace.getConfiguration('pickier')
+    if (!extConfig.get('enable', true) || token.isCancellationRequested) {
       return []
     }
 
     try {
-      const config = await getPickierConfig()
+      const workspaceRoot = getWorkspaceRootForDocument(document)
+      const baseConfig = await getPickierConfig(workspaceRoot)
+      const config = applyFormattingOptions(baseConfig, options)
       const { formatCode } = await import('pickier')
       const text = document.getText(range)
-      const formatted = formatCode(text, config, document.fileName)
+      const rawFormatted = formatCode(text, config, document.fileName)
+      const formatted = preserveRangeIndentationAndEol(text, rawFormatted)
 
       if (formatted === text) {
         return []
@@ -69,7 +124,6 @@ export class PickierFormattingProvider implements vscode.DocumentFormattingEditP
     _options: vscode.FormattingOptions,
     _token: vscode.CancellationToken,
   ): Promise<vscode.TextEdit[]> {
-    // Format on type for specific trigger characters
     return []
   }
 }

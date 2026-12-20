@@ -6,9 +6,13 @@ await Bun.build({
   entrypoints: ['src/extension.ts'],
   outdir: './dist',
   splitting: false,
+  minify: true,
   external: ['vscode'],
   target: 'node',
-  format: 'esm',
+  format: 'cjs',
+  define: {
+    'import.meta.require': 'require',
+  },
 })
 
 // eslint-disable-next-line node/prefer-global/process

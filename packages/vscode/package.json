@@ -2,7 +2,7 @@
   "publisher": "pickier",
   "name": "pickier-vscode",
   "displayName": "Pickier",
-  "type": "module",
+  "type": "commonjs",
   "version": "0.2.7",
   "description": "Format, lint and more in a fraction of seconds with Pickier",
   "license": "MIT",
@@ -31,15 +31,25 @@
   "engines": {
     "vscode": "^1.85.0"
   },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "Pickier runs with built-in defaults and does not execute workspace configuration files in untrusted workspaces."
+    }
+  },
   "activationEvents": [
     "onLanguage:typescript",
+    "onLanguage:typescriptreact",
     "onLanguage:javascript",
+    "onLanguage:javascriptreact",
     "onLanguage:json",
     "onLanguage:jsonc",
     "onLanguage:html",
     "onLanguage:css",
     "onLanguage:markdown",
-    "onLanguage:yaml"
+    "onLanguage:yaml",
+    "onLanguage:shellscript",
+    "onLanguage:stx"
   ],
   "contributes": {
     "commands": [
@@ -151,61 +161,16 @@
         },
         "pickier.documentation.baseUrl": {
           "type": "string",
-          "default": "https://pickier.netlify.app",
+          "default": "https://pickier.dev",
           "description": "Base URL for rule documentation (used in 'View Rule Documentation' action)"
         }
       }
     },
     "languages": [
       {
-        "id": "typescript",
+        "id": "stx",
         "extensions": [
-          ".ts",
-          ".tsx"
-        ]
-      },
-      {
-        "id": "javascript",
-        "extensions": [
-          ".js",
-          ".jsx"
-        ]
-      },
-      {
-        "id": "json",
-        "extensions": [
-          ".json"
-        ]
-      },
-      {
-        "id": "jsonc",
-        "extensions": [
-          ".jsonc"
-        ]
-      },
-      {
-        "id": "html",
-        "extensions": [
-          ".html"
-        ]
-      },
-      {
-        "id": "css",
-        "extensions": [
-          ".css"
-        ]
-      },
-      {
-        "id": "markdown",
-        "extensions": [
-          ".md"
-        ]
-      },
-      {
-        "id": "yaml",
-        "extensions": [
-          ".yaml",
-          ".yml"
+          ".stx"
         ]
       }
     ]
@@ -213,7 +178,7 @@
   "scripts": {
     "vscode:prepublish": "bun run build",
     "build": "bun build.ts",
-    "watch": "bun build ./src/extension.ts --external vscode --outdir dist --format esm --watch",
+    "watch": "bun build ./src/extension.ts --external vscode --outdir dist --target node --format cjs --watch",
     "pretest": "bun run build && bun run lint",
     "lint": "../pickier/pickier run src --mode lint",
     "test": "bun run test:real && bun run test:unit",

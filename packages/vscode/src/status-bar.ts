@@ -28,13 +28,17 @@ export class PickierStatusBar {
 
     const supportedLanguages = [
       'typescript',
+      'typescriptreact',
       'javascript',
+      'javascriptreact',
       'json',
       'jsonc',
       'html',
       'css',
       'markdown',
       'yaml',
+      'shellscript',
+      'stx',
     ]
 
     if (!supportedLanguages.includes(document.languageId)) {

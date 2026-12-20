@@ -4,6 +4,10 @@ import * as vscode from 'vscode'
  * Provides rich hover information for Pickier diagnostics
  * Shows verbose help text, rule documentation, and fix availability
  */
+function escapeMarkdown(text: string): string {
+  return text.replace(/[\\`*_{}[\]()#+\-.!|<>]/g, '\\$&')
+}
+
 export class PickierHoverProvider implements vscode.HoverProvider {
   constructor(
     private diagnosticCollection: vscode.DiagnosticCollection,
@@ -48,17 +52,19 @@ export class PickierHoverProvider implements vscode.HoverProvider {
 
   private buildHoverContent(diagnostic: vscode.Diagnostic): vscode.MarkdownString | undefined {
     const md = new vscode.MarkdownString()
-    md.supportHtml = true
-    md.isTrusted = true
+    md.supportHtml = false
+    md.isTrusted = {
+      enabledCommands: ['pickier.showRuleDocumentation', 'pickier.disableRule'],
+    }
 
     // Header with severity icon and rule name
     const icon = diagnostic.severity === vscode.DiagnosticSeverity.Error ? '$(error)' : '$(warning)'
     const ruleId = diagnostic.code?.toString() || 'unknown'
 
-    md.appendMarkdown(`### ${icon} ${ruleId}\n\n`)
+    md.appendMarkdown(`### ${icon} ${escapeMarkdown(ruleId)}\n\n`)
 
-    // Main message
-    md.appendMarkdown(`**${diagnostic.message}**\n\n`)
+    // Main message (escaped to prevent Markdown / command-link injection)
+    md.appendMarkdown(`**${escapeMarkdown(diagnostic.message)}**\n\n`)
 
     // Help text from related information
     if (diagnostic.relatedInformation && diagnostic.relatedInformation.length > 0) {
@@ -66,7 +72,7 @@ export class PickierHoverProvider implements vscode.HoverProvider {
       if (helpInfo.message && helpInfo.message !== 'No help available') {
         md.appendMarkdown(`---\n\n`)
         md.appendMarkdown(`💡 **How to fix:**\n\n`)
-        md.appendMarkdown(`${helpInfo.message}\n\n`)
+        md.appendMarkdown(`${escapeMarkdown(helpInfo.message)}\n\n`)
       }
     }
 
@@ -89,7 +95,7 @@ export class PickierHoverProvider implements vscode.HoverProvider {
 
   private isRuleFixable(ruleId: string): boolean {
     // Built-in fixable rules
-    const fixableBuiltIn = ['noDebugger', 'quotes', 'indent', 'no-debugger', 'no-console']
+    const fixableBuiltIn = ['noDebugger', 'quotes', 'indent', 'no-debugger']
     if (fixableBuiltIn.includes(ruleId)) {
       return true
     }

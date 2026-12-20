@@ -53,6 +53,15 @@ jobs:
       - name: Typecheck
         run: bun --bun run typecheck
 
+      - name: Typecheck VS Code extension
+        run: bun --bun tsc -p packages/vscode/tsconfig.json --noEmit
+
+      - name: Build and Node.js CJS smoke test VS Code extension
+        run: |
+          bun run --cwd packages/vscode build
+          bun run --cwd packages/vscode test
+          node -e "const M = require('module'); const o = M._load; M._load = (r, p, m) => r === 'vscode' ? {} : o(r, p, m); const ext = require('./packages/vscode/dist/extension.js'); if (typeof ext.activate !== 'function' || typeof ext.deactivate !== 'function') process.exit(1)"
+
   test:
     runs-on: ubuntu-latest
 

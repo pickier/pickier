@@ -1,9 +1,93 @@
 import * as vscode from 'vscode'
+import { getPickierConfig, getWorkspaceRootForDocument } from './config'
+
+const FIXABLE_BUILT_IN_RULES = new Set([
+  'noDebugger',
+  'no-debugger',
+  'quotes',
+  'indent',
+])
+
+let cachedFixableRuleIds: Set<string> | null = null
+
+async function getFixableRuleIds(): Promise<Set<string>> {
+  if (cachedFixableRuleIds)
+    return cachedFixableRuleIds
+  const ids = new Set<string>(FIXABLE_BUILT_IN_RULES)
+  try {
+    const pickier: any = await import('pickier')
+    if (typeof pickier.getAllPlugins === 'function') {
+      for (const plugin of pickier.getAllPlugins()) {
+        for (const [ruleName, rule] of Object.entries<any>(plugin.rules || {})) {
+          if (typeof rule?.fix === 'function') {
+            ids.add(`${plugin.name}/${ruleName}`)
+            ids.add(ruleName)
+          }
+        }
+      }
+    }
+  }
+  catch {
+    // Fallback to built-ins + common patterns
+  }
+  cachedFixableRuleIds = ids
+  return ids
+}
+
+function getSourceFixAllPickierKind(): vscode.CodeActionKind {
+  const base = vscode.CodeActionKind.SourceFixAll
+  return typeof base?.append === 'function' ? base.append('pickier') : base
+}
+
+function formatDisableLineComment(languageId: string, ruleId: string, indent: string): string | null {
+  switch (languageId) {
+    case 'markdown':
+    case 'html':
+    case 'stx':
+      return `${indent}<!-- eslint-disable-next-line ${ruleId} -->\n`
+    case 'shellscript':
+    case 'yaml':
+      return `${indent}# eslint-disable-next-line ${ruleId}\n`
+    case 'css':
+      return `${indent}/* eslint-disable-next-line ${ruleId} */\n`
+    case 'json':
+      return null
+    default:
+      return `${indent}// eslint-disable-next-line ${ruleId}\n`
+  }
+}
+
+function formatDisableFileComment(languageId: string, ruleId: string): string | null {
+  switch (languageId) {
+    case 'markdown':
+    case 'html':
+    case 'stx':
+      return `<!-- eslint-disable ${ruleId} -->\n`
+    case 'shellscript':
+    case 'yaml':
+      return `# eslint-disable ${ruleId}\n`
+    case 'json':
+      return null
+    default:
+      return `/* eslint-disable ${ruleId} */\n`
+  }
+}
+
+async function runFixText(text: string, cfg: any, filePath: string): Promise<string> {
+  const pickier: any = await import('pickier')
+  let out = text
+  if (typeof pickier.fixText === 'function')
+    out = await pickier.fixText(out, cfg, filePath)
+  if (typeof pickier.formatCode === 'function')
+    out = pickier.formatCode(out, cfg, filePath)
+  return out
+}
 
 export class PickierCodeActionProvider implements vscode.CodeActionProvider {
-  public static readonly providedCodeActionKinds = [
+  public static readonly providedCodeActionKinds: readonly vscode.CodeActionKind[] = [
     vscode.CodeActionKind.QuickFix,
     vscode.CodeActionKind.SourceFixAll,
+    getSourceFixAllPickierKind(),
   ]
 
   async provideCodeActions(
@@ -14,15 +98,19 @@ export class PickierCodeActionProvider implements vscode.CodeActionProvider {
   ): Promise<vscode.CodeAction[] | undefined> {
     const config = vscode.workspace.getConfiguration('pickier')
 
-    if (!config.get('codeActions.enable', true)) {
+    if (!config.get('enable', true) || !config.get('codeActions.enable', true)) {
       return undefined
+    }
+
+    if (token.isCancellationRequested) {
+      return []
     }
 
     const actions: vscode.CodeAction[] = []
 
-    // Handle "Fix All" code action
+    // Handle "Fix All" code action (including editor.codeActionsOnSave)
     if (context.only?.contains(vscode.CodeActionKind.SourceFixAll)) {
-      const fixAllAction = this.createFixAllAction(document)
+      const fixAllAction = await this.createFixAllAction(document, token)
       if (fixAllAction) {
         actions.push(fixAllAction)
       }
@@ -31,6 +119,8 @@ export class PickierCodeActionProvider implements vscode.CodeActionProvider {
 
     // Handle specific diagnostics (quick fixes)
     for (const diagnostic of context.diagnostics) {
+      if (token.isCancellationRequested)
+        break
       if (diagnostic.source !== 'pickier') {
         continue
       }
@@ -63,20 +153,45 @@ export class PickierCodeActionProvider implements vscode.CodeActionProvider {
     return actions
   }
 
-  private createFixAllAction(document: vscode.TextDocument): vscode.CodeAction | undefined {
+  private async createFixAllAction(
+    document: vscode.TextDocument,
+    token: vscode.CancellationToken,
+  ): Promise<vscode.CodeAction | undefined> {
+    if (token.isCancellationRequested)
+      return undefined
+
     const action = new vscode.CodeAction(
       'Fix all auto-fixable Pickier issues',
-      vscode.CodeActionKind.SourceFixAll,
+      getSourceFixAllPickierKind(),
     )
 
-    action.command = {
-      title: 'Fix all auto-fixable issues',
-      command: 'pickier.fixAll',
-      arguments: [document],
+    try {
+      const workspaceRoot = getWorkspaceRootForDocument(document)
+      const cfg = await getPickierConfig(workspaceRoot)
+      const text = document.getText()
+      const fixed = await runFixText(text, cfg, document.fileName)
+      if (token.isCancellationRequested)
+        return undefined
+
+      if (fixed !== text) {
+        const edit = new vscode.WorkspaceEdit()
+        const fullRange = new vscode.Range(
+          document.positionAt(0),
+          document.positionAt(text.length),
+        )
+        edit.replace(document.uri, fullRange, fixed)
+        action.edit = edit
+      }
+    }
+    catch {
+      action.command = {
+        title: 'Fix all auto-fixable issues',
+        command: 'pickier.fixAll',
+        arguments: [document],
+      }
     }
 
     action.isPreferred = false
-
     return action
   }
 
@@ -95,13 +210,7 @@ export class PickierCodeActionProvider implements vscode.CodeActionProvider {
     }
 
     try {
-      const { getPickierConfig } = await import('./config')
-      const cfg = await getPickierConfig()
-      const text = document.getText()
-
-      // Check if this rule has a fixer
-      const hasFix = await this.checkIfRuleHasFix(ruleId, text, cfg, document.fileName)
-
+      const hasFix = await this.checkIfRuleHasFix(ruleId)
       if (!hasFix) {
         return undefined
       }
@@ -129,43 +238,15 @@ export class PickierCodeActionProvider implements vscode.CodeActionProvider {
     }
   }
 
-  private async checkIfRuleHasFix(
-    ruleId: string,
-    content: string,
-    cfg: any,
-    filePath: string,
-  ): Promise<boolean> {
-    try {
-      // Import pickier and check if the rule has a fix function
-      const pickier = await import('pickier')
-
-      // For built-in rules like noDebugger, we can apply fixes
-      if (['noDebugger', 'quotes', 'indent', 'no-debugger', 'no-console'].includes(ruleId)) {
-        return true
-      }
-
-      // Check for common fixable patterns
-      const fixablePatterns = ['sort-', 'prefer-', 'import-dedupe', 'organize']
-      if (fixablePatterns.some(pattern => ruleId.includes(pattern))) {
-        return true
-      }
-
-      // For plugin rules, check if they have a fix method
-      // This is a heuristic - we'll try to apply the fix and see if it changes
-      const original = content
-      const { formatCode } = pickier
-
-      try {
-        const fixed = formatCode(original, cfg, filePath)
-        return fixed !== original
-      }
-      catch {
-        return false
-      }
-    }
-    catch {
-      return false
-    }
+  private async checkIfRuleHasFix(ruleId: string): Promise<boolean> {
+    const fixableIds = await getFixableRuleIds()
+    if (fixableIds.has(ruleId))
+      return true
+    const bare = ruleId.includes('/') ? ruleId.slice(ruleId.indexOf('/') + 1) : ruleId
+    if (fixableIds.has(bare))
+      return true
+    const fixablePatterns = ['sort-', 'prefer-', 'import-dedupe', 'organize']
+    return fixablePatterns.some(pattern => ruleId.includes(pattern))
   }
 
   private createDisableRuleForLineAction(
@@ -178,6 +259,13 @@ export class PickierCodeActionProvider implements vscode.CodeActionProvider {
       return undefined
     }
 
+    const line = diagnostic.range.start.line
+    const lineText = document.lineAt(line).text
+    const indent = lineText.match(/^\s*/)?.[0] || ''
+    const comment = formatDisableLineComment(document.languageId, ruleId, indent)
+    if (!comment)
+      return undefined
+
     const action = new vscode.CodeAction(
       `Disable ${ruleId} for this line`,
       vscode.CodeActionKind.QuickFix,
@@ -185,13 +273,7 @@ export class PickierCodeActionProvider implements vscode.CodeActionProvider {
 
     action.diagnostics = [diagnostic]
 
-    // Get the line before the diagnostic
-    const line = diagnostic.range.start.line
-    const lineText = document.lineAt(line).text
-    const indent = lineText.match(/^\s*/)?.[0] || ''
-
     const edit = new vscode.WorkspaceEdit()
-    const comment = `${indent}// eslint-disable-next-line ${ruleId}\n`
     edit.insert(document.uri, new vscode.Position(line, 0), comment)
 
     action.edit = edit
@@ -209,6 +291,10 @@ export class PickierCodeActionProvider implements vscode.CodeActionProvider {
       return undefined
     }
 
+    const comment = formatDisableFileComment(document.languageId, ruleId)
+    if (!comment)
+      return undefined
+
     const action = new vscode.CodeAction(
       `Disable ${ruleId} for entire file`,
       vscode.CodeActionKind.QuickFix,
@@ -216,9 +302,12 @@ export class PickierCodeActionProvider implements vscode.CodeActionProvider {
 
     action.diagnostics = [diagnostic]
 
+    // Preserve leading shebang on line 0 (`#!/usr/bin/env ...`)
+    const firstLine = document.lineCount > 0 ? document.lineAt(0).text : ''
+    const insertLine = firstLine.startsWith('#!') ? 1 : 0
+
     const edit = new vscode.WorkspaceEdit()
-    const comment = `/* eslint-disable ${ruleId} */\n`
-    edit.insert(document.uri, new vscode.Position(0, 0), comment)
+    edit.insert(document.uri, new vscode.Position(insertLine, 0), comment)
 
     action.edit = edit
     action.isPreferred = false
@@ -256,20 +345,19 @@ export async function applyFix(
   _diagnostic: vscode.Diagnostic,
 ): Promise<void> {
   try {
-    const { getPickierConfig } = await import('./config')
-    const cfg = await getPickierConfig()
-    const { formatCode } = await import('pickier')
+    const workspaceRoot = getWorkspaceRootForDocument(document)
+    const cfg = await getPickierConfig(workspaceRoot)
 
     const text = document.getText()
-    const formatted = formatCode(text, cfg, document.fileName)
+    const fixed = await runFixText(text, cfg, document.fileName)
 
-    if (formatted !== text) {
+    if (fixed !== text) {
       const edit = new vscode.WorkspaceEdit()
       const fullRange = new vscode.Range(
         document.positionAt(0),
         document.positionAt(text.length),
       )
-      edit.replace(document.uri, fullRange, formatted)
+      edit.replace(document.uri, fullRange, fixed)
       await vscode.workspace.applyEdit(edit)
     }
   }
@@ -281,20 +369,19 @@ export async function applyFix(
 
 export async function fixAllInDocument(document: vscode.TextDocument): Promise<void> {
   try {
-    const { getPickierConfig } = await import('./config')
-    const cfg = await getPickierConfig()
-    const { formatCode } = await import('pickier')
+    const workspaceRoot = getWorkspaceRootForDocument(document)
+    const cfg = await getPickierConfig(workspaceRoot)
 
     const text = document.getText()
-    const formatted = formatCode(text, cfg, document.fileName)
+    const fixed = await runFixText(text, cfg, document.fileName)
 
-    if (formatted !== text) {
+    if (fixed !== text) {
       const edit = new vscode.WorkspaceEdit()
       const fullRange = new vscode.Range(
         document.positionAt(0),
         document.positionAt(text.length),
       )
-      edit.replace(document.uri, fullRange, formatted)
+      edit.replace(document.uri, fullRange, fixed)
       await vscode.workspace.applyEdit(edit)
 
       vscode.window.showInformationMessage('Pickier: All auto-fixable issues fixed')

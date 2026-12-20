@@ -1,5 +1,5 @@
-// Dynamic imports will be used to avoid bundling issues
 import * as vscode from 'vscode'
+import { getPickierConfig, getWorkspaceRootForDocument } from './config'
 
 interface LintResult {
   errors: number
@@ -15,27 +15,34 @@ interface LintResult {
   }>
 }
 
-// Bridge: VS Code CancellationToken -> AbortSignal
-function tokenToAbortSignal(token: vscode.CancellationToken): AbortSignal {
+// Bridge: VS Code CancellationToken -> AbortSignal (with disposable listener cleanup)
+function tokenToAbortSignal(token: vscode.CancellationToken): { signal: AbortSignal, dispose: () => void } {
   const controller = new AbortController()
-  token.onCancellationRequested(() => controller.abort())
-  return controller.signal
+  if (token.isCancellationRequested) {
+    controller.abort()
+    return { signal: controller.signal, dispose: () => {} }
+  }
+  const disposable = token.onCancellationRequested(() => controller.abort())
+  return {
+    signal: controller.signal,
+    dispose: () => disposable?.dispose(),
+  }
 }
 
 export class PickierDiagnosticProvider {
   constructor(
     private diagnosticCollection: vscode.DiagnosticCollection,
     private outputChannel: vscode.OutputChannel,
+    private onDiagnosticsUpdated?: () => void,
   ) {}
 
   async provideDiagnostics(document: vscode.TextDocument, token?: vscode.CancellationToken): Promise<void> {
     const config = vscode.workspace.getConfiguration('pickier')
     if (!config.get('enable', true)) {
+      this.diagnosticCollection.delete(document.uri)
+      this.onDiagnosticsUpdated?.()
       return
     }
-
-    // Clear existing diagnostics for this document
-    this.diagnosticCollection.delete(document.uri)
 
     try {
       if (token?.isCancellationRequested)
@@ -47,6 +54,7 @@ export class PickierDiagnosticProvider {
         return
 
       this.diagnosticCollection.set(document.uri, diagnostics)
+      this.onDiagnosticsUpdated?.()
     }
     catch (error) {
       const errorMessage = error instanceof Error ? error.message : 'Unknown error'
@@ -56,85 +64,32 @@ export class PickierDiagnosticProvider {
 
   private async lintDocument(document: vscode.TextDocument, token?: vscode.CancellationToken): Promise<vscode.Diagnostic[]> {
     const documentText = document.getText()
-
-    // Prefer programmatic API if available to avoid stdout capture and temp files
-    try {
-      const mod: any = await import('pickier')
-      const cfg = await (async () => mod.defaultConfig as any)()
-      if (typeof mod.lintText === 'function') {
-        const signal = token ? tokenToAbortSignal(token) : undefined
-        const issues = await mod.lintText(documentText, cfg, document.fileName, signal)
-        if (token?.isCancellationRequested)
-          return []
-        return issues.map(issue => convertIssueToDiagnostic(issue, documentText, document.uri))
-      }
-    }
-    catch (e) {
-      // If dynamic import or programmatic API fails, fall back to stdout approach
-      this.outputChannel.appendLine(`Programmatic lint unavailable, falling back. Reason: ${(e as any)?.message || e}`)
-    }
-
-    // Fallback: temp file + stdout JSON capture
-    const options = { reporter: 'json' as const, maxWarnings: -1 }
-    const lintResult = await runPickierAndParseJson([document.fileName], options, this.outputChannel, token, documentText)
-    if (token?.isCancellationRequested)
-      return []
-    return lintResult.issues.map(issue => convertIssueToDiagnostic(issue, documentText, document.uri))
-  }
-}
-
-// Helper: run pickier on paths and return parsed JSON
-async function runPickierAndParseJson(
-  paths: string[],
-  options: { reporter: 'json', maxWarnings: number },
-  output: vscode.OutputChannel,
-  token?: vscode.CancellationToken,
-  docTextForActive?: string,
-): Promise<LintResult> {
-  // Capture stdout to get JSON results
-  // eslint-disable-next-line no-console
-  const originalLog = console.log
-  const originalError = console.error
-  let capturedOutput = ''
-
-  // eslint-disable-next-line no-console
-  console.log = (message: string) => {
-    capturedOutput += `${message}\n`
-  }
-
-  console.error = () => {} // Suppress error output
-
-  try {
     const mod: any = await import('pickier')
-    if (token?.isCancellationRequested)
-      return { errors: 0, warnings: 0, issues: [] }
-    // If only a single path represents the active unsaved doc, prefer lintText when available
-    if (docTextForActive && typeof mod.lintText === 'function') {
-      const signal = token ? tokenToAbortSignal(token) : undefined
-      const issues = await mod.lintText(docTextForActive, mod.defaultConfig, paths[0], signal)
-      return { errors: issues.filter((i: any) => i.severity === 'error').length, warnings: issues.filter((i: any) => i.severity === 'warning').length, issues }
-    }
-    await mod.runLint(paths, options)
-  }
-  finally {
-    // eslint-disable-next-line no-console
-    console.log = originalLog
-    console.error = originalError
-  }
 
-  // Parse the JSON output
-  try {
-    if (token?.isCancellationRequested)
-      return { errors: 0, warnings: 0, issues: [] }
-    const jsonMatch = capturedOutput.match(/\{[\s\S]*\}/)
-    if (jsonMatch) {
-      return JSON.parse(jsonMatch[0]) as LintResult
+    let cfg: any
+    try {
+      const workspaceRoot = getWorkspaceRootForDocument(document)
+      cfg = workspaceRoot ? await getPickierConfig(workspaceRoot) : mod.defaultConfig
     }
-    return { errors: 0, warnings: 0, issues: [] }
-  }
-  catch (parseError) {
-    output.appendLine(`Failed to parse lint results: ${parseError}`)
-    return { errors: 0, warnings: 0, issues: [] }
+    catch {
+      cfg = mod.defaultConfig
+    }
+
+    if (typeof mod.lintText !== 'function') {
+      this.outputChannel.appendLine('Pickier lintText API is unavailable.')
+      return []
+    }
+
+    const abortBridge = token ? tokenToAbortSignal(token) : undefined
+    try {
+      const issues = await mod.lintText(documentText, cfg, document.fileName, abortBridge?.signal)
+      if (token?.isCancellationRequested)
+        return []
+      return issues.map((issue: LintResult['issues'][number]) => convertIssueToDiagnostic(issue, documentText, document.uri))
+    }
+    finally {
+      abortBridge?.dispose()
+    }
   }
 }
 
@@ -227,7 +182,6 @@ function convertIssueToDiagnostic(issue: LintResult['issues'][number], documentT
 // Exported helper: lint multiple file paths and map diagnostics by file
 export async function lintPathsToDiagnostics(paths: string[], output: vscode.OutputChannel): Promise<Record<string, vscode.Diagnostic[]>> {
   const options = { reporter: 'json' as const, maxWarnings: -1 }
-  // Try programmatic batch lint first
   try {
     const mod: any = await import('pickier')
     if (typeof mod.runLintProgrammatic === 'function') {
@@ -242,15 +196,8 @@ export async function lintPathsToDiagnostics(paths: string[], output: vscode.Out
     }
   }
   catch (e) {
-    output.appendLine(`Programmatic workspace lint unavailable, falling back. Reason: ${(e as any)?.message || e}`)
+    output.appendLine(`Programmatic workspace lint failed: ${(e as any)?.message || e}`)
   }
 
-  const result = await runPickierAndParseJson(paths, options, output)
-  const map: Record<string, vscode.Diagnostic[]> = {}
-  for (const issue of result.issues) {
-    const list = map[issue.filePath] || (map[issue.filePath] = [])
-    const uri = vscode.Uri.file(issue.filePath)
-    list.push(convertIssueToDiagnostic(issue, undefined, uri))
-  }
-  return map
+  return {}
 }

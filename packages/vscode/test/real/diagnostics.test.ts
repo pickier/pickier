@@ -24,6 +24,7 @@ describe('PickierDiagnosticProvider', () => {
     const { PickierDiagnosticProvider } = await import('../../src/diagnostics')
     const output = vscode.window.createOutputChannel('Pickier')
     const coll = vscode.languages.createDiagnosticCollection('pickier')
+    ;(coll.set as any).mockClear()
     const provider = new PickierDiagnosticProvider(coll, output)
 
     // Use real pickier to lint code - we're testing the integration, not pickier itself
@@ -38,8 +39,7 @@ describe('PickierDiagnosticProvider', () => {
 
     await provider.provideDiagnostics(doc)
 
-    // Both delete (to clear old diagnostics) and set should be called
-    expect(coll.delete).toHaveBeenCalled()
+    // set should be called directly without pre-clearing (prevents diagnostic squiggle flicker)
     expect(coll.set).toHaveBeenCalled()
 
     // NOTE: We've verified pickier works correctly with real code in separate direct tests.
@@ -53,6 +53,7 @@ describe('PickierDiagnosticProvider', () => {
     const { defaultConfig } = await import('pickier')
     const output = vscode.window.createOutputChannel('Pickier')
     const coll = vscode.languages.createDiagnosticCollection('pickier')
+    ;(coll.set as any).mockClear()
     const provider = new PickierDiagnosticProvider(coll, output)
 
     // Clean code with no errors. Exported, because two unused `const`s are
@@ -74,8 +75,7 @@ export const y = 2
 
     await provider.provideDiagnostics(doc)
 
-    // Should still be called even with no issues
-    expect(coll.delete).toHaveBeenCalled()
+    // set should be called with empty diagnostics for clean code
     expect(coll.set).toHaveBeenCalled()
   })
 
@@ -85,6 +85,7 @@ export const y = 2
     const { PickierDiagnosticProvider } = await import('../../src/diagnostics')
     const output = vscode.window.createOutputChannel('Pickier')
     const coll = vscode.languages.createDiagnosticCollection('pickier')
+    ;(coll.set as any).mockClear()
     const provider = new PickierDiagnosticProvider(coll, output)
 
     const cts = new vscode.CancellationTokenSource()
@@ -92,8 +93,8 @@ export const y = 2
     const p = provider.provideDiagnostics(doc, cts.token)
     cts.cancel()
     await p
-    // set may or may not be called depending on cancellation timing; but delete should have been called initially
-    expect(coll.delete).toHaveBeenCalled()
+    // Cancelled lint must not publish stale diagnostics
+    expect(coll.set).not.toHaveBeenCalled()
   })
 })
 

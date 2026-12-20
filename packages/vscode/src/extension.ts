@@ -1,26 +1,60 @@
 import * as vscode from 'vscode'
 import { PickierCodeLensProvider } from './codelens'
 import { organizeImports, restartExtension, showOutputChannel } from './commands'
-import { clearConfigCache, disposeConfigWatcher, getPickierConfig, watchConfigFile } from './config'
+import { clearConfigCache, disposeConfigWatcher, getPickierConfig, getWorkspaceRootForDocument, watchConfigFile } from './config'
 import { lintPathsToDiagnostics, PickierDiagnosticProvider } from './diagnostics'
 import { PickierFormattingProvider } from './formatter'
 import { PickierHoverProvider } from './hover'
 import { PickierStatusBar } from './status-bar'
 
+export const SUPPORTED_LANGUAGES: readonly string[] = [
+  'typescript',
+  'typescriptreact',
+  'javascript',
+  'javascriptreact',
+  'json',
+  'jsonc',
+  'html',
+  'css',
+  'markdown',
+  'yaml',
+  'shellscript',
+  'stx',
+]
+
 let diagnosticCollection: vscode.DiagnosticCollection
 let statusBarItem: PickierStatusBar
 let outputChannel: vscode.OutputChannel
+let codeLensProviderInstance: PickierCodeLensProvider | null = null
 const changeDebounceTimers = new Map<string, NodeJS.Timeout>()
 const lintTokenSources = new Map<string, vscode.CancellationTokenSource>()
 
 function resetLintToken(document: vscode.TextDocument): vscode.CancellationToken {
   const key = document.uri.toString()
   const existing = lintTokenSources.get(key)
-  if (existing)
+  if (existing) {
     existing.cancel()
+    existing.dispose()
+  }
   const cts = new vscode.CancellationTokenSource()
   lintTokenSources.set(key, cts)
   return cts.token
+}
+
+function cleanupDocumentState(document: vscode.TextDocument): void {
+  const key = document.uri.toString()
+  const timer = changeDebounceTimers.get(key)
+  if (timer) {
+    clearTimeout(timer)
+    changeDebounceTimers.delete(key)
+  }
+  const existing = lintTokenSources.get(key)
+  if (existing) {
+    existing.cancel()
+    existing.dispose()
+    lintTokenSources.delete(key)
+  }
+  diagnosticCollection?.delete(document.uri)
 }
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
@@ -37,10 +71,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // Register formatter provider
   const formattingProvider = new PickierFormattingProvider()
 
-  // Register formatters for supported languages
-  const supportedLanguages = ['typescript', 'javascript', 'json', 'jsonc', 'html', 'css', 'markdown', 'yaml']
-
-  supportedLanguages.forEach((language) => {
+  SUPPORTED_LANGUAGES.forEach((language) => {
     context.subscriptions.push(
       vscode.languages.registerDocumentFormattingEditProvider(language, formattingProvider),
       vscode.languages.registerDocumentRangeFormattingEditProvider(language, formattingProvider),
@@ -50,7 +81,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   // Register code actions provider (dynamic import to avoid circular dependency)
   const { PickierCodeActionProvider } = await import('./code-actions')
   const codeActionProvider = new PickierCodeActionProvider()
-  supportedLanguages.forEach((language) => {
+  SUPPORTED_LANGUAGES.forEach((language) => {
     context.subscriptions.push(
       vscode.languages.registerCodeActionsProvider(
         language,
@@ -62,41 +93,48 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     )
   })
 
-  // Register diagnostic provider
-  const diagnosticProvider = new PickierDiagnosticProvider(diagnosticCollection, outputChannel)
-
-  // Register hover provider
-  const hoverProvider = new PickierHoverProvider(diagnosticCollection)
-  supportedLanguages.forEach((language) => {
-    context.subscriptions.push(
-      vscode.languages.registerHoverProvider(language, hoverProvider),
-    )
-  })
-
   // Register CodeLens provider
   const codeLensProvider = new PickierCodeLensProvider(diagnosticCollection)
-  supportedLanguages.forEach((language) => {
+  codeLensProviderInstance = codeLensProvider
+  SUPPORTED_LANGUAGES.forEach((language) => {
     context.subscriptions.push(
       vscode.languages.registerCodeLensProvider(language, codeLensProvider),
     )
   })
 
-  // Watch config file for changes
+  // Register diagnostic provider (wired to refresh CodeLens on update)
+  const diagnosticProvider = new PickierDiagnosticProvider(
+    diagnosticCollection,
+    outputChannel,
+    () => codeLensProvider.refresh(),
+  )
+
+  // Register hover provider
+  const hoverProvider = new PickierHoverProvider(diagnosticCollection)
+  SUPPORTED_LANGUAGES.forEach((language) => {
+    context.subscriptions.push(
+      vscode.languages.registerHoverProvider(language, hoverProvider),
+    )
+  })
+
+  // Watch config files across all workspace folders (multi-root support)
   const workspaceFolders = vscode.workspace.workspaceFolders
   if (workspaceFolders && workspaceFolders.length > 0) {
-    const watcher = watchConfigFile(workspaceFolders[0].uri.fsPath, async () => {
-      outputChannel.appendLine('Config file changed, reloading...')
-      clearConfigCache()
+    for (const folder of workspaceFolders) {
+      const watcher = watchConfigFile(folder.uri.fsPath, async () => {
+        outputChannel.appendLine(`Config file changed in ${folder.uri.fsPath}, reloading...`)
+        clearConfigCache(folder.uri.fsPath)
 
-      // Re-lint all open documents
-      for (const editor of vscode.window.visibleTextEditors) {
-        if (supportedLanguages.includes(editor.document.languageId)) {
-          const token = resetLintToken(editor.document)
-          await diagnosticProvider.provideDiagnostics(editor.document, token)
+        // Re-lint all open documents
+        for (const editor of vscode.window.visibleTextEditors) {
+          if (SUPPORTED_LANGUAGES.includes(editor.document.languageId)) {
+            const token = resetLintToken(editor.document)
+            await diagnosticProvider.provideDiagnostics(editor.document, token)
+          }
         }
-      }
-    })
-    context.subscriptions.push(watcher)
+      })
+      context.subscriptions.push(watcher)
+    }
   }
 
   // Register commands
@@ -116,13 +154,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.commands.registerCommand('pickier.applyFix', async (document: vscode.TextDocument, diagnostic: vscode.Diagnostic) => {
       await applyFix(document, diagnostic)
     }),
-    vscode.commands.registerCommand('pickier.showRuleDocumentation', (ruleId: string) => showRuleDocumentation(ruleId)),
-    vscode.commands.registerCommand('pickier.disableRule', (ruleId: string) => disableRule(ruleId)),
+    vscode.commands.registerCommand('pickier.showRuleDocumentation', (ruleId?: string) => showRuleDocumentation(ruleId)),
+    vscode.commands.registerCommand('pickier.disableRule', (ruleId?: string) => disableRule(ruleId)),
     vscode.commands.registerCommand('pickier.showOutputChannel', () => showOutputChannel(outputChannel)),
     vscode.commands.registerCommand('pickier.restartExtension', () => restartExtension()),
     diagnosticCollection,
     statusBarItem,
     outputChannel,
+    codeLensProvider,
   )
 
   // Register event listeners
@@ -130,7 +169,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.workspace.onDidSaveTextDocument(async (document) => {
       const config = vscode.workspace.getConfiguration('pickier')
 
-      if (!supportedLanguages.includes(document.languageId)) {
+      if (!SUPPORTED_LANGUAGES.includes(document.languageId)) {
         return
       }
 
@@ -149,8 +188,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
 
     vscode.workspace.onDidChangeTextDocument(async (event) => {
+      if (!event.contentChanges || event.contentChanges.length === 0)
+        return
       const doc = event.document
-      if (doc.languageId && supportedLanguages.includes(doc.languageId)) {
+      if (doc.languageId && SUPPORTED_LANGUAGES.includes(doc.languageId)) {
         const key = doc.uri.toString()
         const existing = changeDebounceTimers.get(key)
         if (existing)
@@ -177,7 +218,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
 
     vscode.workspace.onDidOpenTextDocument(async (document) => {
-      if (supportedLanguages.includes(document.languageId)) {
+      if (SUPPORTED_LANGUAGES.includes(document.languageId)) {
         statusBarItem.showWorking()
         try {
           const token = resetLintToken(document)
@@ -191,76 +232,24 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
 
     vscode.window.onDidChangeActiveTextEditor((editor) => {
-      if (editor && supportedLanguages.includes(editor.document.languageId)) {
+      if (editor && SUPPORTED_LANGUAGES.includes(editor.document.languageId)) {
         statusBarItem.update(editor.document, diagnosticCollection)
-      }
-    }),
-
-    // Format on paste support
-    vscode.workspace.onDidChangeTextDocument(async (event) => {
-      const config = vscode.workspace.getConfiguration('pickier')
-
-      if (!config.get('formatOnPaste', false)) {
-        return
-      }
-
-      if (!config.get('enable', true)) {
-        return
-      }
-
-      const document = event.document
-      if (!supportedLanguages.includes(document.languageId)) {
-        return
-      }
-
-      // Check if this is a paste operation (contentChanges with large text additions)
-      for (const change of event.contentChanges) {
-        // Heuristic: paste operations typically insert more than one line
-        if (change.text.length > 50 && change.text.includes('\n')) {
-          try {
-            const cfg = await getPickierConfig()
-            const { formatCode } = await import('pickier')
-
-            const formatted = formatCode(change.text, cfg, document.fileName)
-
-            if (formatted !== change.text) {
-              const editor = vscode.window.activeTextEditor
-              if (editor && editor.document === document) {
-                await editor.edit((editBuilder) => {
-                  editBuilder.replace(change.range, formatted)
-                })
-              }
-            }
-          }
-          catch (error) {
-            console.error('Error formatting pasted text:', error)
-          }
-          break // Only process the first large paste
-        }
       }
     }),
   )
 
-  // Auto-configure format-on-save when pickier.formatOnSave is enabled
-  const pickierConfig = vscode.workspace.getConfiguration('pickier')
-  if (pickierConfig.get('formatOnSave', true)) {
-    const editorConfig = vscode.workspace.getConfiguration('editor')
-    const currentFormatter = editorConfig.get<string>('defaultFormatter')
-
-    // Only auto-configure if no default formatter is set or it's already pickier
-    if (!currentFormatter || currentFormatter === 'pickier.pickier-vscode') {
-      // Enable format on save at workspace level if not explicitly set
-      const formatOnSaveInspect = editorConfig.inspect<boolean>('formatOnSave')
-      if (formatOnSaveInspect?.workspaceValue === undefined && formatOnSaveInspect?.workspaceFolderValue === undefined) {
-        outputChannel.appendLine('Auto-enabling editor.formatOnSave for Pickier')
-      }
-    }
+  if (typeof vscode.workspace.onDidCloseTextDocument === 'function') {
+    context.subscriptions.push(
+      vscode.workspace.onDidCloseTextDocument((document) => {
+        cleanupDocumentState(document)
+      }),
+    )
   }
 
   // Initialize for currently open documents
   if (vscode.window.activeTextEditor) {
     const document = vscode.window.activeTextEditor.document
-    if (supportedLanguages.includes(document.languageId)) {
+    if (SUPPORTED_LANGUAGES.includes(document.languageId)) {
       statusBarItem.update(document, diagnosticCollection)
       const token = resetLintToken(document)
       await diagnosticProvider.provideDiagnostics(document, token)
@@ -269,6 +258,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 }
 
 export function deactivate(): void {
+  // Clear all pending debounce timers
+  for (const [, timer] of changeDebounceTimers) {
+    clearTimeout(timer)
+  }
+  changeDebounceTimers.clear()
+
   if (diagnosticCollection) {
     diagnosticCollection.dispose()
   }
@@ -278,6 +273,10 @@ export function deactivate(): void {
   if (outputChannel) {
     outputChannel.dispose()
   }
+  if (codeLensProviderInstance) {
+    codeLensProviderInstance.dispose()
+    codeLensProviderInstance = null
+  }
   // Cancel and dispose all outstanding lint tokens
   for (const [, cts] of lintTokenSources) {
     cts.cancel()
@@ -285,7 +284,7 @@ export function deactivate(): void {
   }
   lintTokenSources.clear()
 
-  // Dispose config watcher
+  // Dispose config watchers
   disposeConfigWatcher()
 
   // Clear config cache
@@ -321,7 +320,8 @@ async function formatSelection() {
   statusBarItem.showWorking()
 
   try {
-    const config = await getPickierConfig()
+    const workspaceRoot = getWorkspaceRootForDocument(document)
+    const config = await getPickierConfig(workspaceRoot)
     const { formatCode } = await import('pickier')
     const formatted = formatCode(selectedText, config, document.fileName)
 
@@ -348,7 +348,8 @@ async function formatDocumentInternal(document: vscode.TextDocument) {
     return
 
   try {
-    const config = await getPickierConfig()
+    const workspaceRoot = getWorkspaceRootForDocument(document)
+    const config = await getPickierConfig(workspaceRoot)
     const { formatCode } = await import('pickier')
     const text = document.getText()
     const formatted = formatCode(text, config, document.fileName)
@@ -381,7 +382,11 @@ async function lintDocument() {
   statusBarItem.showWorking()
 
   try {
-    const diagnosticProvider = new PickierDiagnosticProvider(diagnosticCollection, outputChannel)
+    const diagnosticProvider = new PickierDiagnosticProvider(
+      diagnosticCollection,
+      outputChannel,
+      () => codeLensProviderInstance?.refresh(),
+    )
     const token = resetLintToken(editor.document)
     await diagnosticProvider.provideDiagnostics(editor.document, token)
   }
@@ -393,20 +398,21 @@ async function lintDocument() {
 
 async function lintWorkspace() {
   const workspaceFolders = vscode.workspace.workspaceFolders
-  if (!workspaceFolders) {
+  if (!workspaceFolders || workspaceFolders.length === 0) {
     vscode.window.showWarningMessage('No workspace folder found')
     return
   }
 
-  const workspaceRoot = workspaceFolders[0].uri.fsPath
+  const roots = workspaceFolders.map(folder => folder.uri.fsPath)
 
   try {
-    // Lint the whole workspace and populate Problems across files
-    const diagnosticsMap = await lintPathsToDiagnostics([workspaceRoot], outputChannel)
+    // Lint all workspace folders and populate Problems across files
+    const diagnosticsMap = await lintPathsToDiagnostics(roots, outputChannel)
     for (const [filePath, diags] of Object.entries(diagnosticsMap)) {
       const uri = vscode.Uri.file(filePath)
       diagnosticCollection.set(uri, diags)
     }
+    codeLensProviderInstance?.refresh()
 
     const totalIssues = Object.values(diagnosticsMap).reduce((n, arr) => n + arr.length, 0)
     const msg = totalIssues === 0
@@ -425,58 +431,55 @@ async function lintWorkspace() {
   }
 }
 
-function showRuleDocumentation(ruleId: string) {
-  const config = vscode.workspace.getConfiguration('pickier')
-  const baseUrl = config.get<string>('documentation.baseUrl', 'https://pickier.netlify.app')
+export function buildRuleDocumentationUrl(ruleId: string | undefined, rawBaseUrl: string): string | null {
+  let baseUrl: string
+  try {
+    const parsed = new URL(rawBaseUrl)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:')
+      return null
+    baseUrl = rawBaseUrl.replace(/\/+$/, '')
+  }
+  catch {
+    return null
+  }
 
-  // Strip plugin prefix to get bare rule name
-  const ruleName = ruleId.includes('/') ? ruleId.split('/')[1] : ruleId
+  if (!ruleId || !ruleId.trim())
+    return `${baseUrl}/rules`
 
-  // Build documentation URL
-  let url: string
+  // Preserve multi-segment rule names after the first plugin prefix (e.g. `node/prefer-global/buffer`)
+  const slashIdx = ruleId.indexOf('/')
+  const prefix = slashIdx !== -1 ? ruleId.slice(0, slashIdx) : ''
+  const ruleName = slashIdx !== -1 ? ruleId.slice(slashIdx + 1) : ruleId
 
-  // Map built-in rules
   const builtInRules = ['quotes', 'indent', 'no-debugger', 'no-console', 'no-template-curly-in-string', 'no-cond-assign']
-  if (builtInRules.includes(ruleName)) {
-    url = `${baseUrl}/rules/${ruleName}`
-  }
-  // Map pickier plugin rules
-  else if (ruleId.startsWith('pickier/')) {
-    if (ruleName.startsWith('sort-')) {
-      url = `${baseUrl}/rules/pickier-${ruleName}`
-    }
-    else {
-      url = `${baseUrl}/rules/${ruleName}`
-    }
-  }
-  // Map regexp rules
-  else if (ruleId.startsWith('regexp/')) {
-    url = `${baseUrl}/rules/regexp-${ruleName}`
-  }
-  // Map markdown rules
-  else if (ruleId.startsWith('markdown/')) {
-    url = `${baseUrl}/rules/markdown-${ruleName}`
-  }
-  // Map style rules
-  else if (ruleId.startsWith('style/')) {
-    url = `${baseUrl}/rules/style-${ruleName}`
-  }
-  // Map TypeScript rules
-  else if (ruleId.startsWith('ts/')) {
-    url = `${baseUrl}/rules/ts-${ruleName}`
-  }
-  // Fallback to rules index
-  else {
-    url = `${baseUrl}/rules`
-  }
+  if (builtInRules.includes(ruleName))
+    return `${baseUrl}/rules/${ruleName}`
+  if (prefix === 'pickier')
+    return ruleName.startsWith('sort-') ? `${baseUrl}/rules/pickier-${ruleName}` : `${baseUrl}/rules/${ruleName}`
+  if (prefix)
+    return `${baseUrl}/rules/${prefix}-${ruleName.replace(/\//g, '-')}`
+  return `${baseUrl}/rules`
+}
 
+function showRuleDocumentation(ruleId?: string) {
+  const config = vscode.workspace.getConfiguration('pickier')
+  const rawBaseUrl = config.get<string>('documentation.baseUrl', 'https://pickier.dev')
+  const url = buildRuleDocumentationUrl(ruleId, rawBaseUrl)
+  if (!url) {
+    vscode.window.showWarningMessage(`Pickier: Invalid documentation base URL "${rawBaseUrl}" (must be http:// or https://).`)
+    return
+  }
   vscode.env.openExternal(vscode.Uri.parse(url))
 }
 
-function disableRule(ruleId: string) {
+function disableRule(ruleId?: string) {
+  if (!ruleId || !ruleId.trim()) {
+    vscode.window.showInformationMessage('Select a Pickier diagnostic to disable a specific rule, or edit pluginRules in pickier.config.ts.')
+    return
+  }
   const message = `To disable ${ruleId}, add this to your pickier.config.ts:\n\npluginRules: {\n  '${ruleId}': 'off'\n}`
   vscode.window.showInformationMessage(message, 'Copy Config')
-    .then((selection) => {
+    ?.then((selection) => {
       if (selection === 'Copy Config') {
         vscode.env.clipboard.writeText(`'${ruleId}': 'off'`)
         vscode.window.showInformationMessage('Config copied to clipboard')

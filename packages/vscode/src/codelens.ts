@@ -5,16 +5,35 @@ import * as vscode from 'vscode'
  * Shows quick stats and actions for Pickier issues
  */
 export class PickierCodeLensProvider implements vscode.CodeLensProvider {
+  private readonly _onDidChangeCodeLenses: vscode.EventEmitter<void> | null
+  public readonly onDidChangeCodeLenses?: vscode.Event<void>
+
   constructor(
     private diagnosticCollection: vscode.DiagnosticCollection,
-  ) {}
+  ) {
+    if (typeof vscode.EventEmitter === 'function') {
+      this._onDidChangeCodeLenses = new vscode.EventEmitter<void>()
+      this.onDidChangeCodeLenses = this._onDidChangeCodeLenses.event
+    }
+    else {
+      this._onDidChangeCodeLenses = null
+    }
+  }
+
+  refresh(): void {
+    this._onDidChangeCodeLenses?.fire()
+  }
+
+  dispose(): void {
+    this._onDidChangeCodeLenses?.dispose()
+  }
 
   async provideCodeLenses(
     document: vscode.TextDocument,
     _token: vscode.CancellationToken,
   ): Promise<vscode.CodeLens[]> {
     const config = vscode.workspace.getConfiguration('pickier')
-    if (!config.get('codeLens.enable', true)) {
+    if (!config.get('enable', true) || !config.get('codeLens.enable', true)) {
       return []
     }
 
@@ -130,7 +149,6 @@ export class PickierCodeLensProvider implements vscode.CodeLensProvider {
       'no-debugger',
       'quotes',
       'indent',
-      'no-console',
       'prefer-const',
       'prefer-template',
       'sort-imports',

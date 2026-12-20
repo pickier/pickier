@@ -100,6 +100,15 @@ export function createVscodeMock(overrides: Partial<any> = {}): any {
   class PositionImpl { constructor(public line: number, public character: number) {} }
   class RangeImpl {
     constructor(public start: any, public end: any) {}
+    contains(pos: { line: number, character: number }) {
+      if (pos.line < this.start.line || pos.line > this.end.line)
+        return false
+      if (pos.line === this.start.line && pos.character < this.start.character)
+        return false
+      if (pos.line === this.end.line && pos.character > this.end.character)
+        return false
+      return true
+    }
   }
 
   // Minimal TextEdit
@@ -314,6 +323,23 @@ export function createVscodeMock(overrides: Partial<any> = {}): any {
   const onDidSaveTextDocument = makeEvent<any>()
   const onDidChangeTextDocument = makeEvent<any>()
   const onDidOpenTextDocument = makeEvent<any>()
+  const onDidCloseTextDocument = makeEvent<any>()
+
+  class VsCodeEventEmitter<T = any> {
+    private emitter = new EventEmitter()
+    event = (listener: (e: T) => any) => {
+      this.emitter.on('data', listener)
+      return { dispose: () => this.emitter.removeListener('data', listener) }
+    }
+
+    fire(data: T) {
+      this.emitter.emit('data', data)
+    }
+
+    dispose() {
+      this.emitter.removeAllListeners()
+    }
+  }
 
   // Window events
   const onDidChangeActiveTextEditor = makeEvent<any>()
@@ -337,10 +363,20 @@ export function createVscodeMock(overrides: Partial<any> = {}): any {
     CodeActionKind,
     WorkspaceEdit: WorkspaceEditImpl,
     RelativePattern: RelativePatternImpl,
+    EventEmitter: VsCodeEventEmitter,
     CodeActionProvider: null as any, // Interface for TypeScript checking
 
     // namespace APIs
-    Uri: { file: (fsPath: string) => ({ fsPath, toString: () => `file://${fsPath}` }) },
+    Uri: {
+      file: (fsPath: string) => ({ fsPath, toString: () => `file://${fsPath}` }),
+      parse: (value: string) => ({ value, toString: () => value }),
+    },
+    env: {
+      openExternal: mock(async () => true),
+      clipboard: {
+        writeText: mock(async () => {}),
+      },
+    },
 
     window: {
       createStatusBarItem: mock(() => statusBarItem),
@@ -382,6 +418,9 @@ export function createVscodeMock(overrides: Partial<any> = {}): any {
       onDidSaveTextDocument: onDidSaveTextDocument.event,
       onDidChangeTextDocument: onDidChangeTextDocument.event,
       onDidOpenTextDocument: onDidOpenTextDocument.event,
+      onDidCloseTextDocument: onDidCloseTextDocument.event,
+      isTrusted: true,
+      getWorkspaceFolder: mock(() => ({ uri: { fsPath: '/workspace' } })),
       get workspaceFolders() { return [{ uri: { fsPath: '/workspace' } }] },
     },
 

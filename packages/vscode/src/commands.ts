@@ -1,5 +1,5 @@
 import * as vscode from 'vscode'
-import { getPickierConfig } from './config'
+import { getPickierConfig, getWorkspaceRootForDocument } from './config'
 
 /**
  * Organize imports in the current document
@@ -14,7 +14,8 @@ export async function organizeImports(): Promise<void> {
   const document = editor.document
 
   try {
-    const cfg = await getPickierConfig()
+    const workspaceRoot = getWorkspaceRootForDocument(document)
+    const cfg = await getPickierConfig(workspaceRoot)
 
     // Enable sort-imports rule temporarily if not already enabled
     const tempConfig = {
@@ -26,9 +27,11 @@ export async function organizeImports(): Promise<void> {
       },
     }
 
-    const { formatCode } = await import('pickier')
+    const pickier: any = await import('pickier')
     const text = document.getText()
-    const formatted = formatCode(text, tempConfig, document.fileName)
+    const formatted = typeof pickier.fixText === 'function'
+      ? await pickier.fixText(text, tempConfig, document.fileName)
+      : pickier.formatCode(text, tempConfig, document.fileName)
 
     if (formatted !== text) {
       const fullRange = new vscode.Range(
