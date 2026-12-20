@@ -1,3 +1,18 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.4.0...v0.4.1)
+
+## ✨ Features
+
+- **rules**: add URL param, defaults import, and unused type-import auto-fixers to stacks-route-hygiene ([53391d6](https://github.com/pickier/pickier/commit/53391d6)) _(by Chris)_
+- **rules**: add route.group prefix awareness, smarter webhook/file naming, and import blank-line preservation to no-inline-route-handlers ([2c7b55d](https://github.com/pickier/pickier/commit/2c7b55d)) _(by Chris)_
+
+## 🐛 Bug Fixes
+
+- **style**: preserve JSDoc blocks, multi-line control headers, and import blank lines in padding-line-between-statements ([a013ade](https://github.com/pickier/pickier/commit/a013ade)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.3.1...v0.4.0)
 
 ## ✨ Features
