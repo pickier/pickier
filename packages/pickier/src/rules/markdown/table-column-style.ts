@@ -1,4 +1,5 @@
 import type { LintIssue, RuleModule } from '../../types'
+import { getCodeBlockLines } from './_fence-tracking'
 
 /**
  * MD060 - Table column style
@@ -10,8 +11,11 @@ export const tableColumnStyleRule: RuleModule = {
   check: (text, ctx) => {
     const issues: LintIssue[] = []
     const lines = text.split(/\r?\n/)
+    const codeLines = getCodeBlockLines(lines)
 
     for (let i = 0; i < lines.length; i++) {
+      if (codeLines.has(i))
+        continue
       const line = lines[i]
 
       // Check if line is a table separator (contains : and -)

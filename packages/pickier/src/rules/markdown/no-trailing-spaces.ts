@@ -1,4 +1,5 @@
 import type { LintIssue, RuleModule } from '../../types'
+import { getCodeBlockLines } from './_fence-tracking'
 
 /**
  * MD009 - Trailing spaces
@@ -10,18 +11,17 @@ export const noTrailingSpacesRule: RuleModule = {
   check: (text, ctx) => {
     const issues: LintIssue[] = []
     const lines = text.split(/\r?\n/)
+    const codeLines = getCodeBlockLines(lines)
+    const options = (ctx.options as { br_spaces?: number }) || {}
+    const brSpaces = options.br_spaces !== undefined ? options.br_spaces : 2
 
     for (let i = 0; i < lines.length; i++) {
+      if (codeLines.has(i))
+        continue
       const line = lines[i]
 
-      // Check for trailing spaces (excluding line breaks which use 2+ trailing spaces)
-      const match = line.match(/\s+$/)
-
+      const match = line.match(/[ \t]+$/)
       if (match) {
-        // Allow exactly 2 trailing spaces for hard line breaks
-        const options = (ctx.options as { br_spaces?: number }) || {}
-        const brSpaces = options.br_spaces !== undefined ? options.br_spaces : 2
-
         if (brSpaces === 0 || match[0].length !== brSpaces) {
           issues.push({
             filePath: ctx.filePath,
@@ -38,22 +38,25 @@ export const noTrailingSpacesRule: RuleModule = {
     return issues
   },
   fix: (text, ctx) => {
+    const eol = text.includes('\r\n') ? '\r\n' : '\n'
     const lines = text.split(/\r?\n/)
+    const codeLines = getCodeBlockLines(lines)
     const options = (ctx.options as { br_spaces?: number }) || {}
     const brSpaces = options.br_spaces !== undefined ? options.br_spaces : 2
 
-    const fixedLines = lines.map((line) => {
-      const match = line.match(/\s+$/)
+    const fixedLines = lines.map((line, i) => {
+      if (codeLines.has(i))
+        return line
+      const match = line.match(/[ \t]+$/)
       if (match) {
-        // Keep exactly brSpaces if configured, otherwise remove all
         if (brSpaces > 0 && match[0].length === brSpaces) {
           return line
         }
-        return line.replace(/\s+$/, '')
+        return line.replace(/[ \t]+$/, '')
       }
       return line
     })
 
-    return fixedLines.join('\n')
+    return fixedLines.join(eol)
   },
 }

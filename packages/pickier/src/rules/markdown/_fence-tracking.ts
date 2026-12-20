@@ -25,6 +25,7 @@
  */
 const RE_FENCE_OPEN = /^(`{3,}|~{3,})(.*)$/
 const RE_FENCE_CLOSE = /^(`{3,}|~{3,})\s*$/
+const RE_BQ_PREFIX = /^[ \t>]+/
 
 export function getCodeBlockLines(lines: string[]): Set<number> {
   const out = new Set<number>()
@@ -37,14 +38,16 @@ export function getCodeBlockLines(lines: string[]): Set<number> {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
     const trimmed = line.trim()
-    const firstCh = trimmed.length > 0 ? trimmed.charCodeAt(0) : 0
+    // Also strip leading blockquote markers (`> ```js`) when checking for fences
+    const unquoted = trimmed.startsWith('>') ? trimmed.replace(RE_BQ_PREFIX, '') : trimmed
+    const firstCh = unquoted.length > 0 ? unquoted.charCodeAt(0) : 0
     // Fence boundary detection.
     if (fenceChar === null) {
       // Look for an opener: 3+ ticks or tildes, followed by an info string
       // that does NOT contain any backtick (CommonMark forbids this for
       // backtick fences) and does NOT include another fence run.
       if (firstCh === 96 || firstCh === 126) {
-        const open = RE_FENCE_OPEN.exec(trimmed)
+        const open = RE_FENCE_OPEN.exec(unquoted)
         if (open) {
           const run = open[1]
           const info = open[2]
@@ -71,7 +74,7 @@ export function getCodeBlockLines(lines: string[]): Set<number> {
       // Check if THIS line closes the fence: same char, >= len ticks,
       // empty info (only trailing whitespace).
       if (firstCh === 96 || firstCh === 126) {
-        const close = RE_FENCE_CLOSE.exec(trimmed)
+        const close = RE_FENCE_CLOSE.exec(unquoted)
         if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) {
           fenceChar = null
           fenceLen = 0

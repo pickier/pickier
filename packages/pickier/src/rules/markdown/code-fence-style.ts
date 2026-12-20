@@ -1,39 +1,48 @@
 import type { LintIssue, RuleModule } from '../../types'
 
-/**
- * Return the 0-indexed lines that are REAL fence boundaries (openers and
- * their matching closers). Lines that merely look like fences but sit
- * inside another fence — e.g. a ``` example documented inside a ~~~ block —
- * are content and must not be styled or rewritten.
- */
-function fenceBoundaryLines(lines: string[]): Set<number> {
-  const out = new Set<number>()
-  let fenceChar: '`' | '~' | null = null
-  let fenceLen = 0
+interface FenceBlock {
+  openIdx: number
+  closeIdx: number // -1 if unclosed
+  char: '`' | '~'
+  len: number
+}
+
+function findFenceBlocks(lines: string[]): FenceBlock[] {
+  const blocks: FenceBlock[] = []
+  let active: FenceBlock | null = null
   for (let i = 0; i < lines.length; i++) {
     const trimmed = lines[i].trim()
-    if (fenceChar === null) {
+    if (active === null) {
       const open = trimmed.match(/^(`{3,}|~{3,})(.*)$/)
       if (open) {
         const ch = open[1][0] as '`' | '~'
-        // CommonMark: a backtick fence's info string cannot contain backticks
         if (ch === '`' && open[2].includes('`'))
           continue
-        fenceChar = ch
-        fenceLen = open[1].length
-        out.add(i)
+        active = { openIdx: i, closeIdx: -1, char: ch, len: open[1].length }
       }
     }
     else {
       const close = trimmed.match(/^(`{3,}|~{3,})\s*$/)
-      if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) {
-        out.add(i)
-        fenceChar = null
-        fenceLen = 0
+      if (close && close[1][0] === active.char && close[1].length >= active.len) {
+        active.closeIdx = i
+        blocks.push(active)
+        active = null
       }
     }
   }
-  return out
+  if (active !== null)
+    blocks.push(active)
+  return blocks
+}
+
+function blockContainsCharRun(lines: string[], block: FenceBlock, ch: '`' | '~'): boolean {
+  const needle = ch.repeat(3)
+  const end = block.closeIdx === -1 ? lines.length : block.closeIdx
+  for (let i = block.openIdx + 1; i < end; i++) {
+    if (lines[i].includes(needle))
+      return true
+  }
+  return false
 }
 
 /**
@@ -46,28 +55,38 @@ export const codeFenceStyleRule: RuleModule = {
   check: (text, ctx) => {
     const issues: LintIssue[] = []
     const lines = text.split(/\r?\n/)
-    const boundaries = fenceBoundaryLines(lines)
+    const blocks = findFenceBlocks(lines)
 
     const options = (ctx.options as { style?: 'backtick' | 'tilde' | 'consistent' }) || {}
     const style = options.style || 'consistent'
 
     let detectedStyle: 'backtick' | 'tilde' | null = null
 
-    for (const i of boundaries) {
-      const line = lines[i]
-      const isBacktick = /^`{3,}/.test(line.trim())
-      const fenceStyle: 'backtick' | 'tilde' = isBacktick ? 'backtick' : 'tilde'
+    for (const block of blocks) {
+      const fenceStyle: 'backtick' | 'tilde' = block.char === '`' ? 'backtick' : 'tilde'
+      const targetChar: '`' | '~' | null = style === 'backtick'
+        ? '`'
+        : style === 'tilde'
+          ? '~'
+          : (detectedStyle === 'backtick' ? '`' : detectedStyle === 'tilde' ? '~' : null)
 
+      // Skip alternate-character wrapper blocks that intentionally wrap inner fences of targetChar
+      if (targetChar && block.char !== targetChar && blockContainsCharRun(lines, block, targetChar))
+        continue
+
+      const lineIndices = block.closeIdx !== -1 ? [block.openIdx, block.closeIdx] : [block.openIdx]
       if (style === 'backtick' || style === 'tilde') {
         if (fenceStyle !== style) {
-          issues.push({
-            filePath: ctx.filePath,
-            line: i + 1,
-            column: 1,
-            ruleId: 'markdown/code-fence-style',
-            message: style === 'tilde' ? 'Expected tilde (~~~) code fence' : 'Expected backtick (```) code fence',
-            severity: 'error',
-          })
+          for (const idx of lineIndices) {
+            issues.push({
+              filePath: ctx.filePath,
+              line: idx + 1,
+              column: 1,
+              ruleId: 'markdown/code-fence-style',
+              message: style === 'tilde' ? 'Expected tilde (~~~) code fence' : 'Expected backtick (```) code fence',
+              severity: 'error',
+            })
+          }
         }
       }
       else if (style === 'consistent') {
@@ -75,14 +94,16 @@ export const codeFenceStyleRule: RuleModule = {
           detectedStyle = fenceStyle
         }
         else if (detectedStyle !== fenceStyle) {
-          issues.push({
-            filePath: ctx.filePath,
-            line: i + 1,
-            column: 1,
-            ruleId: 'markdown/code-fence-style',
-            message: 'Code fence style should be consistent throughout document',
-            severity: 'error',
-          })
+          for (const idx of lineIndices) {
+            issues.push({
+              filePath: ctx.filePath,
+              line: idx + 1,
+              column: 1,
+              ruleId: 'markdown/code-fence-style',
+              message: 'Code fence style should be consistent throughout document',
+              severity: 'error',
+            })
+          }
         }
       }
     }
@@ -92,32 +113,37 @@ export const codeFenceStyleRule: RuleModule = {
   fix: (text, ctx) => {
     const options = (ctx.options as { style?: 'backtick' | 'tilde' | 'consistent' }) || {}
     const style = options.style || 'consistent'
-
+    const eol = text.includes('\r\n') ? '\r\n' : '\n'
     const lines = text.split(/\r?\n/)
-    const boundaries = fenceBoundaryLines(lines)
+    const blocks = findFenceBlocks(lines)
+    if (blocks.length === 0)
+      return text
 
-    // Determine target fence style
     let targetStyle: 'backtick' | 'tilde' = 'backtick'
     if (style === 'backtick' || style === 'tilde') {
       targetStyle = style
     }
     else {
-      // consistent: match the first real fence in the document
-      for (const i of boundaries) {
-        targetStyle = /^`{3,}/.test(lines[i].trim()) ? 'backtick' : 'tilde'
-        break
-      }
+      targetStyle = blocks[0]!.char === '`' ? 'backtick' : 'tilde'
     }
 
-    const targetChar = targetStyle === 'backtick' ? '`' : '~'
+    const targetChar: '`' | '~' = targetStyle === 'backtick' ? '`' : '~'
     const sourceRun = targetStyle === 'backtick' ? /^(\s*)(~{3,})(.*)$/ : /^(\s*)(`{3,})(.*)$/
+    const out = [...lines]
+    let changed = false
 
-    const fixedLines = lines.map((line, i) => {
-      if (!boundaries.has(i))
-        return line
-      // Preserve the run length so >=3-char closers keep matching their opener
-      return line.replace(sourceRun, (_m, ws, run, rest) => `${ws}${targetChar.repeat(run.length)}${rest}`)
-    })
-    return fixedLines.join('\n')
+    for (const block of blocks) {
+      if (block.char === targetChar)
+        continue
+      // Never convert an outer fence that wraps inner fences of `targetChar` (would break nesting)
+      if (blockContainsCharRun(lines, block, targetChar))
+        continue
+      out[block.openIdx] = out[block.openIdx].replace(sourceRun, (_m, ws, run, rest) => `${ws}${targetChar.repeat(run.length)}${rest}`)
+      if (block.closeIdx !== -1)
+        out[block.closeIdx] = out[block.closeIdx].replace(sourceRun, (_m, ws, run, rest) => `${ws}${targetChar.repeat(run.length)}${rest}`)
+      changed = true
+    }
+
+    return changed ? out.join(eol) : text
   },
 }

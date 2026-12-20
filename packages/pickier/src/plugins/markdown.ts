@@ -69,6 +69,30 @@ import { ulIndentRule } from '../rules/markdown/ul-indent'
 // List rules
 import { ulStyleRule } from '../rules/markdown/ul-style'
 
+const MD_FILE_RE = /\.md$/i
+
+function findFrontmatterEndIndex(lines: string[]): number {
+  if (lines[0]?.trim() !== '---')
+    return -1
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i].trim() === '---') {
+      // Distinguish YAML frontmatter from a document starting with `---` horizontal rules:
+      // empty frontmatter (`---\n---`) or at least one `key: ...` YAML entry inside.
+      if (i === 1)
+        return i
+      const inner = lines.slice(1, i)
+      const hasYamlKey = inner.some(l => /^[A-Za-z0-9_.-]+\s*:/.test(l.trim()))
+      if (hasYamlKey)
+        return i
+      return -1
+    }
+  }
+  return -1
+}
+
+let _lastStripInput: string | null = null
+let _lastStripResult: { text: string, frontmatter: string[] | null, frontmatterEndLine: number } | null = null
+
 /**
  * Strip YAML frontmatter from markdown content, replacing it with blank lines
  * to preserve line numbers. Returns the stripped text, original frontmatter,
@@ -77,65 +101,59 @@ import { ulStyleRule } from '../rules/markdown/ul-style'
  * Used by the `check` path so reported line numbers match the source file.
  */
 function stripFrontmatter(content: string): { text: string, frontmatter: string[] | null, frontmatterEndLine: number } {
-  const lines = content.split(/\r?\n/)
-  if (lines[0]?.trim() !== '---')
-    return { text: content, frontmatter: null, frontmatterEndLine: 0 }
+  if (_lastStripInput === content && _lastStripResult)
+    return _lastStripResult
 
-  for (let i = 1; i < lines.length; i++) {
-    if (lines[i].trim() === '---') {
-      const frontmatter = lines.slice(0, i + 1)
-      const blanked = frontmatter.map(() => '')
-      return {
-        text: [...blanked, ...lines.slice(i + 1)].join('\n'),
-        frontmatter,
-        frontmatterEndLine: i + 1,
-      }
+  const lines = content.split(/\r?\n/)
+  const endIdx = findFrontmatterEndIndex(lines)
+  let res: { text: string, frontmatter: string[] | null, frontmatterEndLine: number }
+  if (endIdx !== -1) {
+    const frontmatter = lines.slice(0, endIdx + 1)
+    const blanked = frontmatter.map(() => '')
+    const eol = content.includes('\r\n') ? '\r\n' : '\n'
+    res = {
+      text: [...blanked, ...lines.slice(endIdx + 1)].join(eol),
+      frontmatter,
+      frontmatterEndLine: endIdx + 1,
     }
   }
-  return { text: content, frontmatter: null, frontmatterEndLine: 0 }
+  else {
+    res = { text: content, frontmatter: null, frontmatterEndLine: 0 }
+  }
+  _lastStripInput = content
+  _lastStripResult = res
+  return res
 }
 
 /**
  * Split content into frontmatter header and body without padding. The header
  * is the raw frontmatter block (including the surrounding `---` lines); the
  * body is everything after the closing `---`.
- *
- * The fix path uses this instead of blanking the frontmatter, because rules
- * that remove blank lines (e.g. no-multiple-blanks) would otherwise collapse
- * the placeholder blanks and shift body content into the slice that gets
- * dropped during restore — silently deleting real lines.
  */
-function splitFrontmatter(content: string): { header: string | null, body: string } {
+function splitFrontmatter(content: string): { header: string | null, body: string, eol: string } {
+  const eol = content.includes('\r\n') ? '\r\n' : '\n'
   const lines = content.split(/\r?\n/)
-  if (lines[0]?.trim() !== '---')
-    return { header: null, body: content }
-  for (let i = 1; i < lines.length; i++) {
-    if (lines[i].trim() === '---') {
-      return {
-        header: lines.slice(0, i + 1).join('\n'),
-        body: lines.slice(i + 1).join('\n'),
-      }
+  const endIdx = findFrontmatterEndIndex(lines)
+  if (endIdx !== -1) {
+    return {
+      header: lines.slice(0, endIdx + 1).join(eol),
+      body: lines.slice(endIdx + 1).join(eol),
+      eol,
     }
   }
-  return { header: null, body: content }
+  return { header: null, body: content, eol }
 }
 
 /**
  * Wrap a rule so it only runs on `.md` files but receives the full
- * file content — no frontmatter stripping. Used for rules whose
- * semantics depend on the WHOLE text (e.g. trailing-newline rules
- * need to see the file's actual final bytes; if we hand them just
- * the body, a frontmatter-only file with `'---\n\n'` at EOF gives
- * body=`'\n'`, the rule says "ok, single newline", and the wrapper
- * happily reattaches `header + '\n' + '\n'` = the same broken
- * trailing.)
+ * file content — no frontmatter stripping.
  */
 function markdownOnlyWholeFile(rule: RuleModule): RuleModule {
   return {
     meta: rule.meta,
-    check: (content, context) => context.filePath.endsWith('.md') ? rule.check(content, context) : [],
+    check: (content, context) => MD_FILE_RE.test(context.filePath) ? rule.check(content, context) : [],
     fix: rule.fix
-      ? (content, context) => context.filePath.endsWith('.md') ? rule.fix!(content, context) : content
+      ? (content, context) => MD_FILE_RE.test(context.filePath) ? rule.fix!(content, context) : content
       : undefined,
   }
 }
@@ -146,27 +164,26 @@ function markdownOnly(rule: RuleModule): RuleModule {
   return {
     meta: rule.meta,
     check: (content: string, context: RuleContext): LintIssue[] => {
-      if (!context.filePath.endsWith('.md'))
+      if (!MD_FILE_RE.test(context.filePath))
         return []
       const { text, frontmatterEndLine } = stripFrontmatter(content)
       const issues = rule.check(text, context)
-      // Filter out issues on frontmatter lines and the boundary line after
-      // (frontmatter stripping creates blank lines that can trigger false positives)
+      // Filter out issues on frontmatter lines only (keep line immediately after closing `---`)
       if (frontmatterEndLine > 0)
-        return issues.filter(issue => issue.line > frontmatterEndLine + 1)
+        return issues.filter(issue => issue.line > frontmatterEndLine)
       return issues
     },
     fix: rule.fix
       ? (content: string, context: RuleContext): string => {
-          if (!context.filePath.endsWith('.md'))
+          if (!MD_FILE_RE.test(context.filePath))
             return content
-          const { header, body } = splitFrontmatter(content)
+          const { header, body, eol } = splitFrontmatter(content)
           if (header === null)
             return rule.fix!(content, context)
           const fixedBody = rule.fix!(body, context)
           if (fixedBody === body)
             return content
-          return `${header}\n${fixedBody}`
+          return `${header}${eol}${fixedBody}`
         }
       : undefined,
   }

@@ -1,6 +1,16 @@
 import type { LintIssue, RuleModule } from '../../types'
 import { getCodeBlockLines } from './_fence-tracking'
 
+function isSetextCandidate(line: string): boolean {
+  const t = line.trim()
+  if (!t)
+    return false
+  // Blockquotes, list items, ATX headings, and table rows cannot be Setext headings
+  if (/^(?:#{1,6}\s|>|[-*+]\s|\d+[.)]\s|\|)/.test(t))
+    return false
+  return true
+}
+
 /**
  * MD003 - Heading style
  */
@@ -29,7 +39,7 @@ export const headingStyleRule: RuleModule = {
       const nextLine = i + 1 < lines.length ? lines[i + 1] : ''
 
       const atxMatch = line.match(/^#{1,6}\s/)
-      const setextMatch = nextLine.match(/^(?:=+|-+)\s*$/) && line.trim().length > 0 && !inCode.has(i + 1)
+      const setextMatch = nextLine.match(/^(?:=+|-+)\s*$/) && isSetextCandidate(line) && !inCode.has(i + 1)
 
       if (atxMatch) {
         if (style === 'setext') {
@@ -109,7 +119,7 @@ export const headingStyleRule: RuleModule = {
           target = 'atx'
           break
         }
-        if (/^(?:=+|-+)\s*$/.test(nextLine) && line.trim().length > 0 && !inCode.has(i + 1)) {
+        if (/^(?:=+|-+)\s*$/.test(nextLine) && isSetextCandidate(line) && !inCode.has(i + 1)) {
           target = 'setext'
           break
         }
@@ -134,7 +144,7 @@ export const headingStyleRule: RuleModule = {
         const setextEq = /^=+\s*$/.test(nextLine)
         const setextDash = /^-+\s*$/.test(nextLine)
         const nextIsCode = inCode.has(i + 1)
-        if ((setextEq || setextDash) && !nextIsCode && line.trim().length > 0 && !/^#{1,6}\s/.test(line)) {
+        if ((setextEq || setextDash) && !nextIsCode && isSetextCandidate(line)) {
           const hashes = setextEq ? '#' : '##'
           result.push(`${hashes} ${line.trim()}`)
           i++ // skip the underline

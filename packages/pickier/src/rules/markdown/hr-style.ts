@@ -1,4 +1,5 @@
 import type { LintIssue, RuleModule } from '../../types'
+import { getCodeBlockLines } from './_fence-tracking'
 
 /**
  * MD035 - Horizontal rule style
@@ -10,6 +11,7 @@ export const hrStyleRule: RuleModule = {
   check: (text, ctx) => {
     const issues: LintIssue[] = []
     const lines = text.split(/\r?\n/)
+    const codeLines = getCodeBlockLines(lines)
 
     const options = (ctx.options as { style?: string }) || {}
     const style = options.style || 'consistent'
@@ -17,6 +19,8 @@ export const hrStyleRule: RuleModule = {
     let detectedStyle: string | null = null
 
     for (let i = 0; i < lines.length; i++) {
+      if (codeLines.has(i))
+        continue
       const line = lines[i].trim()
 
       // Check for horizontal rules (---, ***, ___)

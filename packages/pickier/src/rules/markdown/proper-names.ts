@@ -25,14 +25,21 @@ export const properNamesRule: RuleModule = {
     // in-code-block tracking.
     const inCode = getCodeBlockLines(lines)
 
+    const compiledNames = properNames.map((properName) => {
+      const escaped = properName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      const prefix = /^\w/.test(properName) ? '\\b' : '(?<!\\w)'
+      const suffix = /\w$/.test(properName) ? '\\b' : '(?!\\w)'
+      return { properName, regex: new RegExp(`${prefix}${escaped}${suffix}`, 'gi') }
+    })
+
     for (let i = 0; i < lines.length; i++) {
       if (inCode.has(i) && !checkCodeBlocks)
         continue
       const line = lines[i]
 
       // Check each proper name
-      for (const properName of properNames) {
-        const regex = new RegExp(`\\b${properName}\\b`, 'gi')
+      for (const { properName, regex } of compiledNames) {
+        regex.lastIndex = 0
         const matches = line.matchAll(regex)
 
         for (const match of matches) {

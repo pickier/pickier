@@ -1,5 +1,5 @@
 import type { LintIssue, RuleModule } from '../../types'
-import { getCodeBlockLines } from './_fence-tracking'
+import { getCodeBlockLines, replaceOutsideInlineCode } from './_fence-tracking'
 
 /**
  * MD054 - Link and image style
@@ -173,40 +173,43 @@ export const linkImageStyleRule: RuleModule = {
       return text
 
     let changed = false
+    let inHtmlComment = false
     for (let i = 0; i < lines.length; i++) {
       if (inCode.has(i))
         continue
       const original = lines[i]
+      if (original.includes('<!--'))
+        inHtmlComment = true
+      if (inHtmlComment) {
+        if (original.includes('-->'))
+          inHtmlComment = false
+        continue
+      }
       // Don't rewrite definition lines.
       if (/^\s*\[(?:[^\]]+)\]:\s*\S+/.test(original))
         continue
-      // Replace `[text][label]`, `![alt][label]`, `[text][]`, `![alt][]`.
-      // Real-world badges nest these — `[![alt][src]][href]` — so an
-      // inside-out pass is needed: keep rewriting until the line stops
-      // changing or we hit the safety cap. The simple bracket regex
-      // can't match `[text][label]` when `text` itself contains `]`,
-      // which is what happens once we've resolved the inner image.
-      let rewritten = original
-      for (let pass = 0; pass < 8; pass++) {
-        const next = rewritten.replace(
-          // The alternatives start on different characters and each inner run
-          // stops at the one character that ends it, so there is only ever one
-          // way to match: no backtracking blow-up despite the nesting.
-          // eslint-disable-next-line regexp/no-super-linear-backtracking
-          /(!?)\[((?:[^[\]]|\[[^\]]*\]\([^)]*\))+)\]\[([^\]]*)\]/g,
-          (whole, bang: string, textPart: string, labelPart: string) => {
-            const labelKey = (labelPart.trim() === '' ? textPart : labelPart).toLowerCase()
-            const def = defs.get(labelKey)
-            if (!def)
-              return whole
-            const titlePart = def.title ? ` "${def.title}"` : ''
-            return `${bang}[${textPart}](${def.url}${titlePart})`
-          },
-        )
-        if (next === rewritten)
-          break
-        rewritten = next
-      }
+      // Only rewrite outside inline code spans (`...`)
+      const rewritten = replaceOutsideInlineCode(original, (segment) => {
+        let cur = segment
+        for (let pass = 0; pass < 8; pass++) {
+          const next = cur.replace(
+            // eslint-disable-next-line regexp/no-super-linear-backtracking
+            /(!?)\[((?:[^[\]]|\[[^\]]*\]\([^)]*\))+)\]\[([^\]]*)\]/g,
+            (whole, bang: string, textPart: string, labelPart: string) => {
+              const labelKey = (labelPart.trim() === '' ? textPart : labelPart).toLowerCase()
+              const def = defs.get(labelKey)
+              if (!def)
+                return whole
+              const titlePart = def.title ? ` "${def.title}"` : ''
+              return `${bang}[${textPart}](${def.url}${titlePart})`
+            },
+          )
+          if (next === cur)
+            break
+          cur = next
+        }
+        return cur
+      })
       if (rewritten !== original) {
         lines[i] = rewritten
         changed = true

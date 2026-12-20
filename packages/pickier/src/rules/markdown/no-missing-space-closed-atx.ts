@@ -26,10 +26,15 @@ export const noMissingSpaceClosedAtxRule: RuleModule = {
       if (match) {
         const openHashes = match[1]
         const content = match[2]
-        const _closeHashes = match[3]
+        const closeHashes = match[3]
+
+        // Only treat trailing `#` as a closing ATX sequence when its hash count matches
+        // the opener (or >= 2 hashes) and doesn't end a language name like `C#` / `F#`.
+        const looksLikeLangSharp = closeHashes.length === 1 && /(?:^|\s)[CF]$/.test(content)
+        const isClosingSequence = !looksLikeLangSharp && (closeHashes.length === openHashes.length || closeHashes.length >= 2)
 
         // Check if there's no space before closing hashes
-        if (!content.endsWith(' ')) {
+        if (isClosingSequence && !content.endsWith(' ')) {
           const column = openHashes.length + 1 + content.length
           issues.push({
             filePath: ctx.filePath,
@@ -42,17 +47,24 @@ export const noMissingSpaceClosedAtxRule: RuleModule = {
         }
       }
 
-      // Also check if opening has no space
-      const noOpenSpace = line.match(/^(#{1,6})(\S.+?#{1,6})\s*$/)
+      // Also check if opening has no space (must not backtrack into opening `#` run)
+      const noOpenSpace = line.match(/^(#{1,6})([^\s#].*?)(#{1,6})\s*$/)
       if (noOpenSpace) {
-        issues.push({
-          filePath: ctx.filePath,
-          line: i + 1,
-          column: noOpenSpace[1].length + 1,
-          ruleId: 'markdown/no-missing-space-closed-atx',
-          message: 'No space inside hashes on closed atx style heading',
-          severity: 'error',
-        })
+        const openHashes = noOpenSpace[1]
+        const content = noOpenSpace[2]
+        const closeHashes = noOpenSpace[3]
+        const looksLikeLangSharp = closeHashes.length === 1 && /(?:^|\s)[CF]$/.test(content)
+        const isClosingSequence = !looksLikeLangSharp && (closeHashes.length === openHashes.length || closeHashes.length >= 2)
+        if (isClosingSequence) {
+          issues.push({
+            filePath: ctx.filePath,
+            line: i + 1,
+            column: openHashes.length + 1,
+            ruleId: 'markdown/no-missing-space-closed-atx',
+            message: 'No space inside hashes on closed atx style heading',
+            severity: 'error',
+          })
+        }
       }
     }
 

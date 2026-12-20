@@ -1,4 +1,5 @@
 import type { LintIssue, RuleModule } from '../../types'
+import { getCodeBlockLines } from './_fence-tracking'
 
 /**
  * MD043 - Required heading structure
@@ -18,10 +19,13 @@ export const requiredHeadingsRule: RuleModule = {
       return issues // No required headings configured
     }
 
-    // Collect all headings
+    const codeLines = getCodeBlockLines(lines)
     const actualHeadings: string[] = []
 
-    for (const line of lines) {
+    for (let i = 0; i < lines.length; i++) {
+      if (codeLines.has(i))
+        continue
+      const line = lines[i]
       // Check for ATX headings
       const atxMatch = line.match(/^#{1,6}\s+(.+?)(?:\s*#+\s*)?$/)
       if (atxMatch) {

@@ -74,8 +74,8 @@ export const strongStyleRule: RuleModule = {
         }
       }
 
-      // Find double underscore strong
-      const underscoreMatches = line.matchAll(/__([^_]+)__/g)
+      // Find double underscore strong (excluding intraword underscores like `foo__bar__baz`)
+      const underscoreMatches = line.matchAll(/(?<![\w])__([^_]+)__(?![\w])/g)
 
       for (const match of underscoreMatches) {
         if (style === 'asterisk') {
@@ -142,7 +142,7 @@ export const strongStyleRule: RuleModule = {
             firstAsterisk = { line: i, col: m.index! }
         }
         if (firstUnderscore === null) {
-          const m = stripped.match(/__([^_]+)__/)
+          const m = stripped.match(/(?<![\w])__([^_]+)__(?![\w])/)
           if (m)
             firstUnderscore = { line: i, col: m.index! }
         }
@@ -169,7 +169,7 @@ export const strongStyleRule: RuleModule = {
       const before = lines[i]
       const after = replaceOutsideInlineCode(before, seg =>
         targetStyle === 'asterisk'
-          ? seg.replace(/__([^_]+)__/g, '**$1**')
+          ? seg.replace(/(?<![\w])__([^_]+)__(?![\w])/g, '**$1**')
           : seg.replace(/\*\*([^*]+)\*\*/g, '__$1__'))
       if (after !== before) {
         lines[i] = after

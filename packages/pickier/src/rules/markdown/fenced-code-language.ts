@@ -10,24 +10,24 @@ export const fencedCodeLanguageRule: RuleModule = {
   check: (text, ctx) => {
     const issues: LintIssue[] = []
     const lines = text.split(/\r?\n/)
+    let fenceChar: '`' | '~' | null = null
+    let fenceLen = 0
 
     for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
+      const trimmed = lines[i].trim()
 
-      // Check for code fence without language
-      const match = line.match(/^(?:`{3,}|~{3,})\s*$/)
-
-      if (match) {
-        // Check if this is an opening fence (not closing)
-        let isOpening = true
-        for (let j = i - 1; j >= 0; j--) {
-          if (/^(?:`{3,}|~{3,})/.test(lines[j])) {
-            isOpening = false
-            break
-          }
-        }
-
-        if (isOpening) {
+      if (fenceChar === null) {
+        const open = trimmed.match(/^(`{3,}|~{3,})(.*)$/)
+        if (!open)
+          continue
+        const ch = open[1][0] as '`' | '~'
+        const info = open[2]
+        // CommonMark: backtick fence info strings cannot contain backticks
+        if (ch === '`' && info.includes('`'))
+          continue
+        fenceChar = ch
+        fenceLen = open[1].length
+        if (info.trim().length === 0) {
           issues.push({
             filePath: ctx.filePath,
             line: i + 1,
@@ -36,6 +36,13 @@ export const fencedCodeLanguageRule: RuleModule = {
             message: 'Fenced code blocks should have a language specified',
             severity: 'error',
           })
+        }
+      }
+      else {
+        const close = trimmed.match(/^(`{3,}|~{3,})\s*$/)
+        if (close && close[1][0] === fenceChar && close[1].length >= fenceLen) {
+          fenceChar = null
+          fenceLen = 0
         }
       }
     }
