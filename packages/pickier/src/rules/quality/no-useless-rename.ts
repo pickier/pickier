@@ -1,4 +1,5 @@
 import type { RuleModule } from '../../types'
+import { maskNonCode, transformCodeRegions } from '../../lexer'
 
 export const noUselessRenameRule: RuleModule = {
   meta: {
@@ -7,13 +8,13 @@ export const noUselessRenameRule: RuleModule = {
   },
   check: (text, ctx) => {
     const issues: ReturnType<RuleModule['check']> = []
-    const lines = text.split(/\r?\n/)
+    const lines = maskNonCode(text).split(/\r?\n/)
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
 
       // Match import { foo as foo }
-      const importPattern = /import\s*\{[^}]*\b(\w+)\s+as\s+\1\b[^}]*\}/g
+      const importPattern = /\bimport(?:\s+type)?\s*\{[^}]*\b(\w+)\s+as\s+\1\b[^}]*\}/g
       let match
 
       for (match = importPattern.exec(line); match !== null; match = importPattern.exec(line)) {
@@ -28,7 +29,7 @@ export const noUselessRenameRule: RuleModule = {
       }
 
       // Match export { foo as foo }
-      const exportPattern = /export\s*\{[^}]*\b(\w+)\s+as\s+\1\b[^}]*\}/g
+      const exportPattern = /\bexport(?:\s+type)?\s*\{[^}]*\b(\w+)\s+as\s+\1\b[^}]*\}/g
       for (match = exportPattern.exec(line); match !== null; match = exportPattern.exec(line)) {
         issues.push({
           filePath: ctx.filePath,
@@ -40,8 +41,8 @@ export const noUselessRenameRule: RuleModule = {
         })
       }
 
-      // Match const { foo: foo } = obj
-      const destructPattern = /\{[^}]*\b(\w+)\s*:\s*\1\b[^}]*\}\s*=/g
+      // Match const/let/var { foo: foo } = obj
+      const destructPattern = /\b(?:const|let|var)\s*\{[^}]*\b(\w+)\s*:\s*\1\b[^}]*\}\s*=/g
       for (match = destructPattern.exec(line); match !== null; match = destructPattern.exec(line)) {
         issues.push({
           filePath: ctx.filePath,
@@ -57,12 +58,15 @@ export const noUselessRenameRule: RuleModule = {
     return issues
   },
   fix: (text) => {
-    let fixed = text
-
-    // Remove redundant renames
-    fixed = fixed.replace(/\b(\w+)\s+as\s+\1\b/g, '$1')
-    fixed = fixed.replace(/\{([^}]*)\b(\w+)\s*:\s*\2\b([^}]*)\}/g, '{$1$2$3}')
-
-    return fixed
+    return transformCodeRegions(text, (slice) => {
+      let fixed = slice
+      // Only fix redundant `as` inside import/export specifier lists
+      fixed = fixed.replace(/(\b(?:import|export)(?:\s+type)?\s*\{)([^}]*)(\})/g, (_m, open, inner: string, close) =>
+        `${open}${inner.replace(/\b(\w+)\s+as\s+\1\b/g, '$1')}${close}`)
+      // Only fix redundant `key: key` inside destructuring declarations (`const/let/var { ... } =`)
+      fixed = fixed.replace(/(\b(?:const|let|var)\s*\{)([^}]*)(\}\s*=)/g, (_m, open, inner: string, close) =>
+        `${open}${inner.replace(/\b(\w+)\s*:\s*\1\b/g, '$1')}${close}`)
+      return fixed
+    })
   },
 }

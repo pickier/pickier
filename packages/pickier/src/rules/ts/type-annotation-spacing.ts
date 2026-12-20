@@ -1,18 +1,18 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { maskNonCode } from '../../lexer'
 
-function isInStringOrComment(line: string, index: number): boolean {
-  const before = line.slice(0, index)
-  if (before.includes('//'))
-    return true
-  const singles = (before.match(/'/g) || []).length
-  const doubles = (before.match(/"/g) || []).length
-  const backticks = (before.match(/`/g) || []).length
-  return singles % 2 === 1 || doubles % 2 === 1 || backticks % 2 === 1
-}
-
-// Match type annotation patterns: identifier: Type or identifier?: Type
-// But not object keys in { key: value } or case: or http:// etc.
 const TYPE_ANNOTATION_RE = /([a-zA-Z_$][a-zA-Z0-9_$]*\??)\s*:\s*([A-Z][a-zA-Z0-9_$<>[\]|&]*|string|number|boolean|null|undefined|void|never|any|unknown|object|symbol|bigint)/g
+
+function isTernaryOrLabel(maskedLine: string, matchStart: number): boolean {
+  const before = maskedLine.slice(0, matchStart)
+  if (/\b(?:case|default)\s+$/.test(before))
+    return true
+  // A `?` followed by non-`:` before this colon indicates a ternary expression (`cond ? a : B`)
+  const lastQ = before.lastIndexOf('?')
+  if (lastQ !== -1 && before[lastQ + 1] !== '.' && before[lastQ + 1] !== '?' && !before.slice(lastQ + 1).includes(':'))
+    return true
+  return false
+}
 
 export const typeAnnotationSpacingRule: RuleModule = {
   meta: {
@@ -20,22 +20,20 @@ export const typeAnnotationSpacingRule: RuleModule = {
     recommended: true,
   },
   check(content: string, context: RuleContext): LintIssue[] {
+    if (!content.includes(':'))
+      return []
     const issues: LintIssue[] = []
-    const lines = content.split(/\r?\n/)
+    const maskedLines = maskNonCode(content).split(/\r?\n/)
 
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-      const trimmed = line.trim()
-
-      if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*'))
+    for (let i = 0; i < maskedLines.length; i++) {
+      const line = maskedLines[i]
+      if (!line.includes(':'))
         continue
 
-      // Look for type annotation patterns
       let match
       TYPE_ANNOTATION_RE.lastIndex = 0
-
       while ((match = TYPE_ANNOTATION_RE.exec(line)) !== null) {
-        if (isInStringOrComment(line, match.index))
+        if (isTernaryOrLabel(line, match.index))
           continue
 
         const fullMatch = match[0]
@@ -43,22 +41,15 @@ export const typeAnnotationSpacingRule: RuleModule = {
         const absColonIdx = match.index + colonIdx
 
         // Check: no space before colon (default)
-        if (colonIdx > 0 && fullMatch[colonIdx - 1] === ' ' && !fullMatch.startsWith('?')) {
-          // But allow space before : after ? in optional
-          const identifier = match[1]
-          if (!identifier.endsWith('?') || fullMatch[colonIdx - 1] === ' ') {
-            // Check if the space is really before the colon
-            if (line[absColonIdx - 1] === ' ' && !/\?\s*$/.test(match[1])) {
-              issues.push({
-                filePath: context.filePath,
-                line: i + 1,
-                column: absColonIdx + 1,
-                ruleId: 'ts/type-annotation-spacing',
-                message: 'Unexpected space before colon in type annotation',
-                severity: 'warning',
-              })
-            }
-          }
+        if (colonIdx > 0 && line[absColonIdx - 1] === ' ' && !/\?\s*$/.test(match[1])) {
+          issues.push({
+            filePath: context.filePath,
+            line: i + 1,
+            column: absColonIdx + 1,
+            ruleId: 'ts/type-annotation-spacing',
+            message: 'Unexpected space before colon in type annotation',
+            severity: 'warning',
+          })
         }
 
         // Check: require space after colon
@@ -78,20 +69,40 @@ export const typeAnnotationSpacingRule: RuleModule = {
     return issues
   },
   fix(content: string): string {
-    const lines = content.split(/\r?\n/)
-    const result: string[] = []
+    if (!content.includes(':'))
+      return content
+    const eol = content.includes('\r\n') ? '\r\n' : '\n'
+    const rawLines = content.split(/\r?\n/)
+    const maskedLines = maskNonCode(content).split(/\r?\n/)
+    let changed = false
 
-    for (const line of lines) {
-      let fixed = line
-      // Fix type annotations: ensure space after colon, no space before
-      // Match param: Type, param?:Type, etc.
-      fixed = fixed.replace(
-        /([a-zA-Z_$][a-zA-Z0-9_$]*\??)\s*:\s*([A-Z][a-zA-Z0-9_$<>[\]|&]*|string|number|boolean|null|undefined|void|never|any|unknown|object|symbol|bigint)/g,
-        '$1: $2',
-      )
-      result.push(fixed)
+    for (let i = 0; i < rawLines.length; i++) {
+      const masked = maskedLines[i] ?? ''
+      if (!masked.includes(':'))
+        continue
+      const edits: Array<{ start: number, end: number, replacement: string }> = []
+      TYPE_ANNOTATION_RE.lastIndex = 0
+      let m: RegExpExecArray | null
+      while ((m = TYPE_ANNOTATION_RE.exec(masked)) !== null) {
+        if (isTernaryOrLabel(masked, m.index))
+          continue
+        const replacement = `${m[1]}: ${m[2]}`
+        if (m[0] !== replacement)
+          edits.push({ start: m.index, end: m.index + m[0].length, replacement })
+      }
+      if (edits.length === 0)
+        continue
+      let raw = rawLines[i]
+      for (let k = edits.length - 1; k >= 0; k--) {
+        const e = edits[k]!
+        raw = raw.slice(0, e.start) + e.replacement + raw.slice(e.end)
+      }
+      if (raw !== rawLines[i]) {
+        rawLines[i] = raw
+        changed = true
+      }
     }
 
-    return result.join('\n')
+    return changed ? rawLines.join(eol) : content
   },
 }

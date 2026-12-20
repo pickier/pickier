@@ -1,18 +1,14 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
-import { transformCodeRegions } from '../../lexer'
+import { maskNonCode, transformCodeRegions } from '../../lexer'
 
-// Word operators that need space after them
-const WORD_OPS = ['typeof', 'void', 'delete', 'new', 'throw', 'yield', 'await']
-const WORD_OP_FIX_RE = /\b(typeof|void|delete|new|throw|yield|await)([^\s;,)])/g
+const WORD_OP_RE = /(?<!\.)\b(typeof|void|delete|new|throw|yield|await)([^\s;,):.\]])/g
+const UNARY_PRECEDE_RE = /[=(<[{,;|&\?:+\-*/!~^%]$/
 
-function isInStringOrComment(line: string, index: number): boolean {
-  const before = line.slice(0, index)
-  if (before.includes('//'))
+function isPrefixBang(source: string, idx: number): boolean {
+  const before = source.slice(0, idx).trimEnd()
+  if (!before)
     return true
-  const singles = (before.match(/'/g) || []).length
-  const doubles = (before.match(/"/g) || []).length
-  const backticks = (before.match(/`/g) || []).length
-  return singles % 2 === 1 || doubles % 2 === 1 || backticks % 2 === 1
+  return UNARY_PRECEDE_RE.test(before) || /\b(?:return|case|throw|yield|await)$/.test(before)
 }
 
 export const spaceUnaryOpsRule: RuleModule = {
@@ -22,47 +18,32 @@ export const spaceUnaryOpsRule: RuleModule = {
   },
   check(content: string, context: RuleContext): LintIssue[] {
     const issues: LintIssue[] = []
-    const lines = content.split(/\r?\n/)
+    const maskedLines = maskNonCode(content).split(/\r?\n/)
 
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-      const trimmed = line.trim()
-
-      if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*'))
+    for (let i = 0; i < maskedLines.length; i++) {
+      const line = maskedLines[i]
+      if (!line.trim())
         continue
 
-      // Check word operators need space after
-      for (const op of WORD_OPS) {
-        const re = new RegExp(`\\b${op}([^\\s;,)])`, 'g')
-        let match
-        while ((match = re.exec(line)) !== null) {
-          if (isInStringOrComment(line, match.index))
-            continue
-
-          issues.push({
-            filePath: context.filePath,
-            line: i + 1,
-            column: match.index + op.length + 1,
-            ruleId: 'style/space-unary-ops',
-            message: `Missing space after '${op}'`,
-            severity: 'warning',
-          })
-        }
+      WORD_OP_RE.lastIndex = 0
+      let match
+      while ((match = WORD_OP_RE.exec(line)) !== null) {
+        const op = match[1]
+        if (op === 'new' && match[2] === '.')
+          continue
+        issues.push({
+          filePath: context.filePath,
+          line: i + 1,
+          column: match.index + op.length + 1,
+          ruleId: 'style/space-unary-ops',
+          message: `Missing space after '${op}'`,
+          severity: 'warning',
+        })
       }
 
-      // Check ! should not have space after (prefix unary)
-      // Match ! followed by space then identifier/paren (but not != and !==)
-      const bangSpaceRe = /!\s+([a-zA-Z_$({[])/g
-      let match
+      const bangSpaceRe = /![ \t]+([a-zA-Z_$({[])/g
       while ((match = bangSpaceRe.exec(line)) !== null) {
-        if (isInStringOrComment(line, match.index))
-          continue
-
-        // Make sure the ! is a unary operator (preceded by operator or start)
-        const before = line.slice(0, match.index)
-        const prevChar = before.trimEnd().slice(-1)
-        const unaryPrecedeRe = new RegExp('[=(<[{,' + ';' + '|&?:+\\-*/!~^%]')
-        if (!prevChar || unaryPrecedeRe.test(prevChar) || before.trimEnd().endsWith('return') || before.trimEnd().endsWith('case')) {
+        if (isPrefixBang(line, match.index)) {
           issues.push({
             filePath: context.filePath,
             line: i + 1,
@@ -74,12 +55,8 @@ export const spaceUnaryOpsRule: RuleModule = {
         }
       }
 
-      // Check ~ should not have space after
-      const tildeSpaceRe = /~\s+([a-zA-Z_$({[])/g
+      const tildeSpaceRe = /~[ \t]+([a-zA-Z_$({[])/g
       while ((match = tildeSpaceRe.exec(line)) !== null) {
-        if (isInStringOrComment(line, match.index))
-          continue
-
         issues.push({
           filePath: context.filePath,
           line: i + 1,
@@ -95,14 +72,18 @@ export const spaceUnaryOpsRule: RuleModule = {
   },
   fix(content: string): string {
     return transformCodeRegions(content, (slice) => {
-      // Add space after word operators (preserving `new.target`)
-      let fixed = slice.replace(WORD_OP_FIX_RE, (m, op: string, after: string) => {
+      // Add space after word operators (preserving `map.delete(k)` and `new.target`)
+      let fixed = slice.replace(WORD_OP_RE, (m, op: string, after: string) => {
         if (op === 'new' && after === '.')
           return m
         return `${op} ${after}`
       })
-      // Remove space after ! and ~ (unary, horizontal whitespace only)
-      fixed = fixed.replace(/![ \t]+([a-zA-Z_$({[])/g, '!$1')
+      // Only remove space after prefix unary `!` (never TS postfix non-null assertion `foo! as string`)
+      fixed = fixed.replace(/![ \t]+([a-zA-Z_$({[])/g, (m, after: string, offset: number, str: string) => {
+        if (!isPrefixBang(str, offset))
+          return m
+        return `!${after}`
+      })
       fixed = fixed.replace(/~[ \t]+([a-zA-Z_$({[])/g, '~$1')
       return fixed
     })

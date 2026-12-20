@@ -1,4 +1,7 @@
 import type { RuleModule } from '../../types'
+import { maskNonCode } from '../../lexer'
+
+const RETURN_ASSIGN_RE = /\breturn\s[^;]*\b[\w$]+\s*(?<![!<>=])=(?![=>])/g
 
 export const noReturnAssignRule: RuleModule = {
   meta: {
@@ -7,26 +10,16 @@ export const noReturnAssignRule: RuleModule = {
   },
   check: (text, ctx) => {
     const issues: ReturnType<RuleModule['check']> = []
-    const lines = text.split(/\r?\n/)
+    const lines = maskNonCode(text).split(/\r?\n/)
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
+      if (!line.includes('return') || !line.includes('='))
+        continue
 
-      // Match return with assignment
-      // eslint-disable-next-line max-statements-per-line
-      const pattern = /\breturn\s[^;]*\b\w+\s*=\s*(?!=)/g
+      RETURN_ASSIGN_RE.lastIndex = 0
       let match
-
-      for (match = pattern.exec(line); match !== null; match = pattern.exec(line)) {
-        // Make sure it's not == or ===
-        const returnPart = match[0]
-        if (/===|==/.test(returnPart))
-          continue
-
-        // Skip if in comment
-        if (line.substring(0, match.index).includes('//'))
-          continue
-
+      for (match = RETURN_ASSIGN_RE.exec(line); match !== null; match = RETURN_ASSIGN_RE.exec(line)) {
         issues.push({
           filePath: ctx.filePath,
           line: i + 1,

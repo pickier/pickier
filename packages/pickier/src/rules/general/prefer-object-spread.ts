@@ -146,26 +146,115 @@ export const preferObjectSpreadRule: RuleModule = {
     return issues
   },
   fix: (text) => {
+    if (!text.includes('Object.assign'))
+      return text
+    const eol = text.includes('\r\n') ? '\r\n' : '\n'
     const lines = text.split(/\r?\n/)
-    const result: string[] = []
+    let changed = false
+
+    const splitTopLevelArgs = (src: string): string[] | null => {
+      const parts: string[] = []
+      let depth = 0
+      let quote: string | null = null
+      let escaped = false
+      let start = 0
+      for (let k = 0; k < src.length; k++) {
+        const ch = src[k]
+        if (escaped) {
+          escaped = false
+          continue
+        }
+        if (quote) {
+          if (ch === '\\') escaped = true
+          else if (ch === quote) quote = null
+          continue
+        }
+        if (ch === '\'' || ch === '"' || ch === '`') {
+          quote = ch
+        }
+        else if (ch === '(' || ch === '[' || ch === '{') {
+          depth++
+        }
+        else if (ch === ')' || ch === ']' || ch === '}') {
+          depth--
+          if (depth < 0) return null
+        }
+        else if (ch === ',' && depth === 0) {
+          parts.push(src.slice(start, k).trim())
+          start = k + 1
+        }
+      }
+      if (depth !== 0 || quote !== null)
+        return null
+      const tail = src.slice(start).trim()
+      if (tail)
+        parts.push(tail)
+      return parts
+    }
 
     for (let i = 0; i < lines.length; i++) {
       let line = lines[i]
+      if (!line.includes('Object.assign'))
+        continue
+      const trimmed = line.trim()
+      if (trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*'))
+        continue
 
-      // Simple fix for common case: Object.assign({}, ...)
-      // This is a basic fixer - complex cases may need manual intervention
-      line = line.replace(
-        /\bObject\.assign\s*\(\s*\{\}\s*,\s*([^)]+)\)/g,
-        (_match, args) => {
-          // Split args by comma (simple heuristic)
-          const argList = args.split(',').map((a: string) => a.trim())
-          return `{${argList.map((arg: string) => `...${arg}`).join(', ')}}`
-        },
-      )
-
-      result.push(line)
+      let searchFrom = 0
+      while (true) {
+        const match = /\bObject\.assign\s*\(/.exec(line.slice(searchFrom))
+        if (!match)
+          break
+        const callStart = searchFrom + match.index
+        const openParen = callStart + match[0].length - 1
+        // Find matching closing paren
+        let depth = 1
+        let quote: string | null = null
+        let escaped = false
+        let closeParen = -1
+        for (let k = openParen + 1; k < line.length; k++) {
+          const ch = line[k]
+          if (escaped) {
+            escaped = false
+            continue
+          }
+          if (quote) {
+            if (ch === '\\') escaped = true
+            else if (ch === quote) quote = null
+            continue
+          }
+          if (ch === '\'' || ch === '"' || ch === '`') quote = ch
+          else if (ch === '(') depth++
+          else if (ch === ')') {
+            depth--
+            if (depth === 0) {
+              closeParen = k
+              break
+            }
+          }
+        }
+        if (closeParen === -1)
+          break
+        const inner = line.slice(openParen + 1, closeParen)
+        const args = splitTopLevelArgs(inner)
+        if (args && args.length >= 2 && args[0] === '{}') {
+          const spreadArgs = args.slice(1).map((arg) => {
+            if (arg.startsWith('...'))
+              return arg
+            return `...${arg}`
+          })
+          const replacement = `{${spreadArgs.join(', ')}}`
+          line = line.slice(0, callStart) + replacement + line.slice(closeParen + 1)
+          searchFrom = callStart + replacement.length
+          changed = true
+        }
+        else {
+          searchFrom = closeParen + 1
+        }
+      }
+      lines[i] = line
     }
 
-    return result.join('\n')
+    return changed ? lines.join(eol) : text
   },
 }

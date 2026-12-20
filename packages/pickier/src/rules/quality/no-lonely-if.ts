@@ -96,16 +96,4 @@ export const noLonelyIfRule: RuleModule = {
 
     return issues
   },
-  fix: (text, ctx) => {
-    const issues = noLonelyIfRule.check!(text, ctx)
-    if (issues.length === 0)
-      return text
-
-    // This is complex to auto-fix properly, so we'll skip it for now
-    // A proper implementation would need to:
-    // 1. Remove the else { and }
-    // 2. Change if to else if
-    // 3. Adjust indentation
-    return text
-  },
 }

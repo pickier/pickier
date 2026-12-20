@@ -1,4 +1,5 @@
 import type { RuleModule } from '../../types'
+import { transformCodeRegions } from '../../lexer'
 
 export const preferOptionalChainRule: RuleModule = {
   meta: {
@@ -129,28 +130,22 @@ export const preferOptionalChainRule: RuleModule = {
     return issues
   },
   fix: (text) => {
-    // Auto-fix simple patterns
-    const lines = text.split(/\r?\n/)
-    const result: string[] = []
-
-    for (const line of lines) {
-      let fixedLine = line
-
-      // Fix pattern: foo && foo.bar => foo?.bar
-      fixedLine = fixedLine.replace(
-        /(\b[\w$]+)\s*&&\s*\1\.([\w$]+)/g,
+    if (!text.includes('&&'))
+      return text
+    return transformCodeRegions(text, (slice) => {
+      if (!slice.includes('&&'))
+        return slice
+      let fixed = slice
+      // Guard against negated LHS (`!a && a.b`) and assignment targets (`a && a.b = 1`)
+      fixed = fixed.replace(
+        /(?<![!\w$.])([\w$]+)\s*&&\s*\1\.([\w$]+)(?![ \t]*(?:=(?!=)|\+\+|--))/g,
         '$1?.$2',
       )
-
-      // Fix pattern: obj.a && obj.a.b => obj.a?.b (only dotted chains)
-      fixedLine = fixedLine.replace(
-        /([\w$]+\.[\w$.]+)\s*&&\s*\1\.([\w$]+)/g,
+      fixed = fixed.replace(
+        /(?<![!\w$.])([\w$]+\.[\w$.]+)\s*&&\s*\1\.([\w$]+)(?![ \t]*(?:=(?!=)|\+\+|--))/g,
         '$1?.$2',
       )
-
-      result.push(fixedLine)
-    }
-
-    return result.join('\n')
+      return fixed
+    })
   },
 }

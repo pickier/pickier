@@ -1,4 +1,5 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { maskNonCode } from '../../lexer'
 
 export const commaStyleRule: RuleModule = {
   meta: {
@@ -8,20 +9,18 @@ export const commaStyleRule: RuleModule = {
   check(content: string, context: RuleContext): LintIssue[] {
     const issues: LintIssue[] = []
     const lines = content.split(/\r?\n/)
+    const maskedLines = maskNonCode(content).split(/\r?\n/)
 
     for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-      const trimmed = line.trim()
-
-      if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*'))
+      const trimmed = (maskedLines[i] ?? '').trim()
+      if (!trimmed)
         continue
 
-      // Check if line starts with a comma (comma-first style)
       if (trimmed.startsWith(',')) {
         issues.push({
           filePath: context.filePath,
           line: i + 1,
-          column: line.indexOf(',') + 1,
+          column: lines[i].indexOf(',') + 1,
           ruleId: 'style/comma-style',
           message: 'Comma should be placed at the end of the previous line',
           severity: 'warning',
@@ -32,26 +31,36 @@ export const commaStyleRule: RuleModule = {
     return issues
   },
   fix(content: string): string {
+    const eol = content.includes('\r\n') ? '\r\n' : '\n'
     const lines = content.split(/\r?\n/)
+    const maskedLines = maskNonCode(content).split(/\r?\n/)
     const result: string[] = []
+    let changed = false
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
-      const trimmed = line.trim()
+      const masked = maskedLines[i] ?? ''
+      const trimmedMasked = masked.trim()
 
-      if (trimmed.startsWith(',') && result.length > 0) {
-        // Move comma to end of previous line
+      if (trimmedMasked.startsWith(',') && result.length > 0) {
         const prevIdx = result.length - 1
-        result[prevIdx] = result[prevIdx].replace(/\s*$/, ',')
-        // Remove leading comma from current line
-        const indent = line.match(/^(\s*)/)?.[1] || ''
-        result.push(indent + trimmed.slice(1).trim())
+        const prevMasked = (maskedLines[i - 1] ?? '').replace(/(?:\/\/|\/\*\s*\*\/)\s*$/, '')
+        // Never append a comma to a comment-only line or after a trailing comment
+        if (prevMasked.trim().length > 0) {
+          let insertAt = prevMasked.length
+          while (insertAt > 0 && /\s/.test(prevMasked[insertAt - 1]))
+            insertAt--
+          result[prevIdx] = `${result[prevIdx].slice(0, insertAt)},${result[prevIdx].slice(insertAt)}`
+          const indent = line.match(/^(\s*)/)?.[1] || ''
+          const commaPos = line.indexOf(',')
+          result.push(indent + line.slice(commaPos + 1).trimStart())
+          changed = true
+          continue
+        }
       }
-      else {
-        result.push(line)
-      }
+      result.push(line)
     }
 
-    return result.join('\n')
+    return changed ? result.join(eol) : content
   },
 }

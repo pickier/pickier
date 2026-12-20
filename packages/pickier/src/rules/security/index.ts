@@ -1,4 +1,5 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { maskNonCode, maskSource } from '../../lexer'
 
 const CODE_FILE_RE = /\.(?:ts|js|tsx|jsx|mts|mjs|cts|cjs|stx|vue|svelte)$/i
 
@@ -50,48 +51,6 @@ export const noHardcodedSecretsRule: RuleModule = {
   },
 }
 
-function stripCommentsAndStringsForCodeScan(line: string): string {
-  // Replace string literals and comments with spaces while preserving column positions
-  let out = ''
-  let i = 0
-  let inQuote: string | null = null
-  while (i < line.length) {
-    const ch = line[i]
-    if (inQuote) {
-      out += ' '
-      if (ch === '\\' && i + 1 < line.length) {
-        out += ' '
-        i += 2
-        continue
-      }
-      if (ch === inQuote)
-        inQuote = null
-      i++
-      continue
-    }
-    if (ch === '\'' || ch === '"' || ch === '`') {
-      inQuote = ch
-      out += ' '
-      i++
-      continue
-    }
-    if (ch === '/' && line[i + 1] === '/') {
-      out += ' '.repeat(line.length - i)
-      break
-    }
-    if (ch === '/' && line[i + 1] === '*') {
-      const end = line.indexOf('*/', i + 2)
-      const stop = end === -1 ? line.length : end + 2
-      out += ' '.repeat(stop - i)
-      i = stop
-      continue
-    }
-    out += ch
-    i++
-  }
-  return out
-}
-
 // 2. security/no-inner-html
 export const noInnerHtmlRule: RuleModule = {
   meta: {
@@ -102,14 +61,13 @@ export const noInnerHtmlRule: RuleModule = {
     if (!CODE_FILE_RE.test(context.filePath))
       return []
     const issues: LintIssue[] = []
-    const lines = content.split(/\r?\n/)
+    const maskedLines = maskNonCode(content).split(/\r?\n/)
     const re = /\.(?:innerHTML|outerHTML)\s*(?:\+?=)|\.\s*insertAdjacentHTML\s*\(/g
 
-    for (let i = 0; i < lines.length; i++) {
-      const trimmed = lines[i].trim()
-      if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*'))
+    for (let i = 0; i < maskedLines.length; i++) {
+      const code = maskedLines[i]
+      if (!code.trim())
         continue
-      const code = stripCommentsAndStringsForCodeScan(lines[i])
       re.lastIndex = 0
       let m: RegExpExecArray | null
       while ((m = re.exec(code)) !== null) {
@@ -139,14 +97,13 @@ export const noDocumentWriteRule: RuleModule = {
     if (!CODE_FILE_RE.test(context.filePath))
       return []
     const issues: LintIssue[] = []
-    const lines = content.split(/\r?\n/)
+    const maskedLines = maskNonCode(content).split(/\r?\n/)
     const re = /\bdocument\s*\.\s*write(?:ln)?\s*\(/g
 
-    for (let i = 0; i < lines.length; i++) {
-      const trimmed = lines[i].trim()
-      if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*'))
+    for (let i = 0; i < maskedLines.length; i++) {
+      const code = maskedLines[i]
+      if (!code.trim())
         continue
-      const code = stripCommentsAndStringsForCodeScan(lines[i])
       re.lastIndex = 0
       let m: RegExpExecArray | null
       while ((m = re.exec(code)) !== null) {
@@ -176,20 +133,15 @@ export const noImpliedEvalRule: RuleModule = {
     if (!CODE_FILE_RE.test(context.filePath))
       return []
     const issues: LintIssue[] = []
-    const lines = content.split(/\r?\n/)
+    const noCommentLines = maskSource(content, { comments: true }).split(/\r?\n/)
+    const codeOnlyLines = maskNonCode(content).split(/\r?\n/)
     const timerStringRe = /\b(?:setTimeout|setInterval|execScript)\s*\(\s*['"`]/g
     const newFunctionRe = /\bnew\s+Function\s*\(/g
 
-    for (let i = 0; i < lines.length; i++) {
-      const rawLine = lines[i]
-      const trimmed = rawLine.trim()
-      if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*'))
+    for (let i = 0; i < noCommentLines.length; i++) {
+      const lineToCheck = noCommentLines[i]
+      if (!lineToCheck.trim())
         continue
-      // Strip trailing line comment only so string arguments to setTimeout remain visible
-      const commentIdx = rawLine.indexOf('//')
-      const lineToCheck = commentIdx !== -1 && !/['"`].*\/\//.test(rawLine.slice(0, commentIdx))
-        ? rawLine.slice(0, commentIdx)
-        : rawLine
 
       timerStringRe.lastIndex = 0
       let m: RegExpExecArray | null
@@ -205,7 +157,7 @@ export const noImpliedEvalRule: RuleModule = {
         })
       }
 
-      const codeOnly = stripCommentsAndStringsForCodeScan(rawLine)
+      const codeOnly = codeOnlyLines[i] ?? ''
       newFunctionRe.lastIndex = 0
       while ((m = newFunctionRe.exec(codeOnly)) !== null) {
         issues.push({

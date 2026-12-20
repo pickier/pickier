@@ -1,4 +1,5 @@
 import type { RuleModule } from '../../types'
+import { maskNonCode } from '../../lexer'
 
 export const preferNullishCoalescingRule: RuleModule = {
   meta: {
@@ -246,32 +247,47 @@ export const preferNullishCoalescingRule: RuleModule = {
     return issues
   },
   fix: (text) => {
-    // Conservative auto-fix: only replace in obvious cases
-    const lines = text.split(/\r?\n/)
-    const result: string[] = []
+    if (!text.includes('||'))
+      return text
+    const eol = text.includes('\r\n') ? '\r\n' : '\n'
+    const rawLines = text.split(/\r?\n/)
+    const maskedLines = maskNonCode(text).split(/\r?\n/)
+    let changed = false
 
-    for (const line of lines) {
-      // Simple pattern: variable || defaultValue
-      // Replace with variable ?? defaultValue
-      // Only for simple cases to avoid breaking boolean logic
-      let fixedLine = line
+    for (let i = 0; i < rawLines.length; i++) {
+      const masked = maskedLines[i] ?? ''
+      if (!masked.includes('||'))
+        continue
+      // Never rewrite inside boolean control-flow conditions or mixed with `&&` (syntax error: `a ?? b && c`)
+      if (/\b(?:if|while|for)\s*\(/.test(masked) || masked.includes('&&') || /\?[^?]/.test(masked))
+        continue
 
-      // Pattern: identifier || value (where value doesn't look like boolean)
-      const nullishRe = new RegExp('(\\b[\\w$.]+)\\s*\\|\\|\\s*([^|&]+?)(?=\\s*[' + ';' + ',)\\]}]|$)', 'g')
-      fixedLine = fixedLine.replace(
-        nullishRe,
-        (match, left, right) => {
-          // Don't replace if right side looks like boolean
-          if (/\b(?:true|false)\b/.test(right.trim())) {
-            return match
-          }
-          return `${left} ?? ${right}`
-        },
-      )
-
-      result.push(fixedLine)
+      const raw = rawLines[i]
+      // Only rewrite unmasked `||` tokens in assignment/return/default contexts where right side is not boolean
+      const re = /(\b[\w$.]+)\s*\|\|\s*([^|&]+?)(?=\s*[;,)\]}]|$)/g
+      const edits: Array<[number, number]> = []
+      let m: RegExpExecArray | null
+      while ((m = re.exec(masked)) !== null) {
+        const right = m[2].trim()
+        if (!right || /\b(?:true|false)\b/.test(right))
+          continue
+        const opIdx = masked.indexOf('||', m.index + m[1].length)
+        if (opIdx !== -1)
+          edits.push([opIdx, opIdx + 2])
+      }
+      if (edits.length === 0)
+        continue
+      let next = raw
+      for (let k = edits.length - 1; k >= 0; k--) {
+        const [s, e] = edits[k]!
+        next = `${next.slice(0, s)}??${next.slice(e)}`
+      }
+      if (next !== raw) {
+        rawLines[i] = next
+        changed = true
+      }
     }
 
-    return result.join('\n')
+    return changed ? rawLines.join(eol) : text
   },
 }

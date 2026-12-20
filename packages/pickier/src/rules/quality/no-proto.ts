@@ -2,7 +2,8 @@ import type { RuleModule } from '../../types'
 import { maskNonCode, transformCodeRegions } from '../../lexer'
 
 const PROTO_RE = /__proto__/g
-const PROTO_FIX_RE = /(\w+)\.__proto__/g
+// Do not rewrite assignment targets (`obj.__proto__ = p`), which would produce invalid `Object.getPrototypeOf(obj) = p`
+const PROTO_FIX_RE = /(\w+)\.__proto__(?![ \t]*=(?!=))/g
 
 export const noProtoRule: RuleModule = {
   meta: {

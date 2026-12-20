@@ -1,21 +1,46 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
-import { transformCodeRegions } from '../../lexer'
+import { maskNonCode } from '../../lexer'
 
-// Match `new Identifier` not followed by ( or preceded by keyword patterns
-// We want to catch `new Foo` but not `new Foo(` or `new Foo<T>(`
-const NEW_WITHOUT_PARENS_RE = new RegExp(
-  '\\bnew\\s+([A-Z][a-zA-Z0-9_$.]+)(?![a-zA-Z0-9_$])(?:\\s*<[^>]*>)?\\s*(?=[^(' + ';' + '\\n]|$)',
-  'g',
-)
+const NEW_CTOR_RE = /(?<!\.)\bnew\s+([A-Z][a-zA-Z0-9_$.]*)/g
 
-function isInStringOrComment(line: string, index: number): boolean {
-  const before = line.slice(0, index)
-  if (before.includes('//'))
-    return true
-  const singles = (before.match(/'/g) || []).length
-  const doubles = (before.match(/"/g) || []).length
-  const backticks = (before.match(/`/g) || []).length
-  return singles % 2 === 1 || doubles % 2 === 1 || backticks % 2 === 1
+interface NewWithoutParensHit {
+  start: number
+  insertPos: number
+  name: string
+}
+
+function findNewWithoutParens(masked: string): NewWithoutParensHit[] {
+  const hits: NewWithoutParensHit[] = []
+  NEW_CTOR_RE.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = NEW_CTOR_RE.exec(masked)) !== null) {
+    let end = m.index + m[0].length
+    // Skip balanced nested type arguments `<Map<string, Array<number>>>`
+    let afterWs = end
+    while (afterWs < masked.length && (masked[afterWs] === ' ' || masked[afterWs] === '\t'))
+      afterWs++
+    if (masked[afterWs] === '<') {
+      let depth = 1
+      let k = afterWs + 1
+      while (k < masked.length && depth > 0) {
+        if (masked[k] === '<') depth++
+        else if (masked[k] === '>' && masked[k - 1] !== '=') depth--
+        k++
+      }
+      if (depth !== 0)
+        continue
+      end = k
+    }
+    let nextIdx = end
+    while (nextIdx < masked.length && (masked[nextIdx] === ' ' || masked[nextIdx] === '\t'))
+      nextIdx++
+    const nextCh = masked[nextIdx]
+    // Already invoked with `(` or indexed `[` or member access `.`
+    if (nextCh === '(' || nextCh === '[' || nextCh === '.')
+      continue
+    hits.push({ start: m.index, insertPos: end, name: m[1] })
+  }
+  return hits
 }
 
 export const newParensRule: RuleModule = {
@@ -27,38 +52,19 @@ export const newParensRule: RuleModule = {
     if (!content.includes('new'))
       return []
     const issues: LintIssue[] = []
-    const lines = content.split(/\r?\n/)
+    const maskedLines = maskNonCode(content).split(/\r?\n/)
 
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-      const trimmed = line.trim()
-
-      if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*'))
+    for (let i = 0; i < maskedLines.length; i++) {
+      const line = maskedLines[i]
+      if (!line.includes('new'))
         continue
-
-      // Find all `new ClassName` patterns
-      let match
-      NEW_WITHOUT_PARENS_RE.lastIndex = 0
-
-      while ((match = NEW_WITHOUT_PARENS_RE.exec(line)) !== null) {
-        if (isInStringOrComment(line, match.index))
-          continue
-
-        // Check what follows the constructor name
-        const afterMatch = line.slice(match.index + match[0].length)
-        // If immediately followed by (, it has parens - skip
-        if (afterMatch.startsWith('('))
-          continue
-        // If it's part of a longer expression like `new.target`, skip
-        if (match[0].includes('new.'))
-          continue
-
+      for (const hit of findNewWithoutParens(line)) {
         issues.push({
           filePath: context.filePath,
           line: i + 1,
-          column: match.index + 1,
+          column: hit.start + 1,
           ruleId: 'style/new-parens',
-          message: `Missing parentheses invoking constructor '${match[1]}'`,
+          message: `Missing parentheses invoking constructor '${hit.name}'`,
           severity: 'warning',
           help: 'Add () after the constructor name.',
         })
@@ -70,14 +76,29 @@ export const newParensRule: RuleModule = {
   fix(content: string): string {
     if (!content.includes('new'))
       return content
-    return transformCodeRegions(content, (slice) => {
-      if (!slice.includes('new'))
-        return slice
-      // Add () after `new Constructor` in code regions while preserving trailing whitespace
-      return slice.replace(
-        /\bnew\s+([A-Z][a-zA-Z0-9_$.]*)(?![a-zA-Z0-9_$.])(\s*<[^>]*>)?(?![ \t]*[(\[])/g,
-        (_match, name, generics) => `new ${name}${generics || ''}()`,
-      )
-    })
+    const eol = content.includes('\r\n') ? '\r\n' : '\n'
+    const rawLines = content.split(/\r?\n/)
+    const maskedLines = maskNonCode(content).split(/\r?\n/)
+    let changed = false
+
+    for (let i = 0; i < rawLines.length; i++) {
+      const masked = maskedLines[i] ?? ''
+      if (!masked.includes('new'))
+        continue
+      const hits = findNewWithoutParens(masked)
+      if (hits.length === 0)
+        continue
+      let raw = rawLines[i]
+      for (let k = hits.length - 1; k >= 0; k--) {
+        const pos = hits[k]!.insertPos
+        raw = `${raw.slice(0, pos)}()${raw.slice(pos)}`
+      }
+      if (raw !== rawLines[i]) {
+        rawLines[i] = raw
+        changed = true
+      }
+    }
+
+    return changed ? rawLines.join(eol) : content
   },
 }

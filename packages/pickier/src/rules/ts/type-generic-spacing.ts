@@ -1,24 +1,42 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { maskNonCode } from '../../lexer'
 
-function isInStringOrComment(line: string, index: number): boolean {
-  const before = line.slice(0, index)
-  if (before.includes('//'))
-    return true
-  const singles = (before.match(/'/g) || []).length
-  const doubles = (before.match(/"/g) || []).length
-  const backticks = (before.match(/`/g) || []).length
-  return singles % 2 === 1 || doubles % 2 === 1 || backticks % 2 === 1
+const JS_KEYWORDS = new Set([
+  'if', 'else', 'for', 'while', 'do', 'switch', 'case', 'return', 'throw',
+  'typeof', 'void', 'delete', 'await', 'yield', 'in', 'of', 'new', 'const', 'let', 'var',
+])
+
+// Find balanced `<...>` generic argument spans directly attached to an identifier (`Ident<...>`).
+// Requiring no space before `<` avoids matching binary comparison expressions like `if (a < b && c > d)`.
+function findGenericSpans(maskedLine: string): Array<{ open: number, close: number }> {
+  const spans: Array<{ open: number, close: number }> = []
+  const openRe = /([A-Za-z_$][A-Za-z0-9_$]*)<(?!<|=)/g
+  let m: RegExpExecArray | null
+  while ((m = openRe.exec(maskedLine)) !== null) {
+    if (JS_KEYWORDS.has(m[1]))
+      continue
+    const open = m.index + m[1].length
+    let depth = 1
+    let close = -1
+    for (let j = open + 1; j < maskedLine.length; j++) {
+      const ch = maskedLine[j]
+      if (ch === ';' || (ch === '&' && maskedLine[j + 1] === '&') || (ch === '|' && maskedLine[j + 1] === '|'))
+        break
+      if (ch === '<') depth++
+      else if (ch === '>' && maskedLine[j - 1] !== '=') {
+        depth--
+        if (depth === 0) {
+          close = j
+          break
+        }
+      }
+    }
+    if (close > open) {
+      spans.push({ open, close })
+    }
+  }
+  return spans
 }
-
-// Detect space after `<` in generic position: TypeName< T
-const GENERIC_OPEN_SPACE_RE = /([A-Za-z_$][A-Za-z0-9_$]*)\s*<(\s+)/g
-// Detect space before `>` in generic position (but not `=>`)
-const GENERIC_CLOSE_SPACE_RE = /(\s+)>(?!=)/g
-
-// Fix: remove spaces after `<` in generic contexts
-const FIX_OPEN_RE = /([A-Za-z_$][A-Za-z0-9_$]*)\s*<\s+/g
-// Fix: remove spaces before `>` (not `=>`)
-const FIX_CLOSE_RE = /\s+>(?!=)/g
 
 export const typeGenericSpacingRule: RuleModule = {
   meta: {
@@ -26,94 +44,84 @@ export const typeGenericSpacingRule: RuleModule = {
     recommended: true,
   },
   check(content: string, context: RuleContext): LintIssue[] {
+    if (!content.includes('<'))
+      return []
     const issues: LintIssue[] = []
-    const lines = content.split(/\r?\n/)
+    const maskedLines = maskNonCode(content).split(/\r?\n/)
 
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-      const trimmed = line.trim()
-
-      if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*'))
+    for (let i = 0; i < maskedLines.length; i++) {
+      const line = maskedLines[i]
+      if (!line.includes('<'))
         continue
 
-      // Check for space after `<` in generic positions
-      GENERIC_OPEN_SPACE_RE.lastIndex = 0
-      let match
-      while ((match = GENERIC_OPEN_SPACE_RE.exec(line)) !== null) {
-        const angleBracketIdx = match.index + match[1].length
-        // Skip to the actual `<` position (account for optional spaces before <)
-        const ltIdx = line.indexOf('<', angleBracketIdx)
-        if (ltIdx === -1)
-          continue
-        if (isInStringOrComment(line, ltIdx))
-          continue
-
-        issues.push({
-          filePath: context.filePath,
-          line: i + 1,
-          column: ltIdx + 2,
-          ruleId: 'ts/type-generic-spacing',
-          message: 'Unexpected space after \'<\' in generic type',
-          severity: 'warning',
-        })
-      }
-
-      // Check for space before `>` (not `=>`)
-      // We need to verify this `>` is likely a generic close, not a comparison
-      // Heuristic: look for matching `<` earlier on the line from an identifier
-      GENERIC_CLOSE_SPACE_RE.lastIndex = 0
-      while ((match = GENERIC_CLOSE_SPACE_RE.exec(line)) !== null) {
-        const gtIdx = match.index + match[1].length
-        if (isInStringOrComment(line, gtIdx))
-          continue
-
-        // Heuristic: check if there's an opening `<` preceded by an identifier somewhere before
-        const beforeGt = line.slice(0, gtIdx)
-        const hasGenericOpen = /[A-Za-z_$][A-Za-z0-9_$]*\s*</.test(beforeGt)
-        if (!hasGenericOpen)
-          continue
-
-        issues.push({
-          filePath: context.filePath,
-          line: i + 1,
-          column: gtIdx + 1,
-          ruleId: 'ts/type-generic-spacing',
-          message: 'Unexpected space before \'>\' in generic type',
-          severity: 'warning',
-        })
+      for (const { open, close } of findGenericSpans(line)) {
+        if (open + 1 < close && (line[open + 1] === ' ' || line[open + 1] === '\t')) {
+          issues.push({
+            filePath: context.filePath,
+            line: i + 1,
+            column: open + 2,
+            ruleId: 'ts/type-generic-spacing',
+            message: 'Unexpected space after \'<\' in generic type',
+            severity: 'warning',
+          })
+        }
+        if (close > open + 1 && (line[close - 1] === ' ' || line[close - 1] === '\t')) {
+          issues.push({
+            filePath: context.filePath,
+            line: i + 1,
+            column: close + 1,
+            ruleId: 'ts/type-generic-spacing',
+            message: 'Unexpected space before \'>\' in generic type',
+            severity: 'warning',
+          })
+        }
       }
     }
 
     return issues
   },
   fix(content: string, _context: RuleContext): string {
-    const lines = content.split(/\r?\n/)
-    const result: string[] = []
+    if (!content.includes('<'))
+      return content
+    const eol = content.includes('\r\n') ? '\r\n' : '\n'
+    const rawLines = content.split(/\r?\n/)
+    const maskedLines = maskNonCode(content).split(/\r?\n/)
+    let changed = false
 
-    for (const line of lines) {
-      const trimmed = line.trim()
-
-      if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) {
-        result.push(line)
+    for (let i = 0; i < rawLines.length; i++) {
+      const masked = maskedLines[i] ?? ''
+      if (!masked.includes('<'))
         continue
+      const spans = findGenericSpans(masked)
+      if (spans.length === 0)
+        continue
+      let raw = rawLines[i]
+      // Collect single-character range deletions from right to left
+      const deletes: Array<[number, number]> = []
+      for (const { open, close } of spans) {
+        let afterOpen = open + 1
+        while (afterOpen < close && (masked[afterOpen] === ' ' || masked[afterOpen] === '\t'))
+          afterOpen++
+        if (afterOpen > open + 1)
+          deletes.push([open + 1, afterOpen])
+        let beforeClose = close
+        while (beforeClose > open + 1 && (masked[beforeClose - 1] === ' ' || masked[beforeClose - 1] === '\t'))
+          beforeClose--
+        if (beforeClose < close)
+          deletes.push([beforeClose, close])
       }
-
-      let fixed = line
-
-      // Remove spaces after `<` in generic type positions: `Foo< T>` -> `Foo<T>`
-      fixed = fixed.replace(FIX_OPEN_RE, (_match, ident) => {
-        return `${ident}<`
-      })
-
-      // Remove spaces before `>` (not `=>`): `Foo<T >` -> `Foo<T>`
-      // Only when there's a generic open `<` preceded by an identifier
-      if (/[A-Za-z_$][A-Za-z0-9_$]*\s*</.test(fixed)) {
-        fixed = fixed.replace(FIX_CLOSE_RE, '>')
+      if (deletes.length === 0)
+        continue
+      deletes.sort((a, b) => b[0] - a[0])
+      for (const [s, e] of deletes) {
+        raw = raw.slice(0, s) + raw.slice(e)
       }
-
-      result.push(fixed)
+      if (raw !== rawLines[i]) {
+        rawLines[i] = raw
+        changed = true
+      }
     }
 
-    return result.join('\n')
+    return changed ? rawLines.join(eol) : content
   },
 }

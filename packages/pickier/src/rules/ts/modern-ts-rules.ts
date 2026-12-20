@@ -1,5 +1,5 @@
 import type { LintIssue, RuleModule } from '../../types'
-import { maskNonCode } from '../../lexer'
+import { lexSource, maskNonCode } from '../../lexer'
 
 const TS_EXT_RE = /\.(?:ts|tsx|mts|cts)$/i
 
@@ -137,31 +137,43 @@ export const preferAsConstRule: RuleModule = {
     if (!TS_EXT_RE.test(ctx.filePath) || !content.includes(' as '))
       return []
     const issues: LintIssue[] = []
-    const lines = content.split('\n')
+    const lexed = lexSource(content)
+    const masked = maskNonCode(content)
+    const stringStarts = new Set<number>()
+    for (const r of lexed.regions) {
+      if (r.kind === 'string')
+        stringStarts.add(r.start - 1)
+    }
 
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]!
-      if (!line.includes(' as '))
+    REDUNDANT_AS_STRING_RE.lastIndex = 0
+    let m: RegExpExecArray | null
+    while ((m = REDUNDANT_AS_STRING_RE.exec(content)) !== null) {
+      if (!stringStarts.has(m.index))
         continue
-      const trimmed = line.trim()
-      if (trimmed.startsWith('//') || trimmed.startsWith('*'))
-        continue
+      const pos = offsetToLineCol(content, m.index)
+      issues.push({
+        filePath: ctx.filePath,
+        line: pos.line,
+        column: pos.column,
+        ruleId: 'ts/prefer-as-const',
+        message: 'Expected `as const` instead of a redundant literal type assertion',
+        severity: 'warning',
+        help: 'Replace the repeated literal type with `as const`, or run with --fix.',
+      })
+    }
 
-      for (const re of [REDUNDANT_AS_STRING_RE, REDUNDANT_AS_NUMBER_RE]) {
-        re.lastIndex = 0
-        let m: RegExpExecArray | null
-        while ((m = re.exec(line)) !== null) {
-          issues.push({
-            filePath: ctx.filePath,
-            line: i + 1,
-            column: m.index + 1,
-            ruleId: 'ts/prefer-as-const',
-            message: 'Expected `as const` instead of a redundant literal type assertion',
-            severity: 'warning',
-            help: 'Replace the repeated literal type with `as const`, or run with --fix.',
-          })
-        }
-      }
+    REDUNDANT_AS_NUMBER_RE.lastIndex = 0
+    while ((m = REDUNDANT_AS_NUMBER_RE.exec(masked)) !== null) {
+      const pos = offsetToLineCol(content, m.index)
+      issues.push({
+        filePath: ctx.filePath,
+        line: pos.line,
+        column: pos.column,
+        ruleId: 'ts/prefer-as-const',
+        message: 'Expected `as const` instead of a redundant literal type assertion',
+        severity: 'warning',
+        help: 'Replace the repeated literal type with `as const`, or run with --fix.',
+      })
     }
 
     return issues
@@ -170,26 +182,36 @@ export const preferAsConstRule: RuleModule = {
   fix: (content, ctx) => {
     if (!TS_EXT_RE.test(ctx.filePath) || !content.includes(' as '))
       return content
-    const lines = content.split('\n')
-    let changed = false
+    const lexed = lexSource(content)
+    const masked = maskNonCode(content)
+    const stringStarts = new Set<number>()
+    for (const r of lexed.regions) {
+      if (r.kind === 'string')
+        stringStarts.add(r.start - 1)
+    }
+    const edits: Array<{ start: number, end: number, replacement: string }> = []
 
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]!
-      if (!line.includes(' as '))
+    REDUNDANT_AS_STRING_RE.lastIndex = 0
+    let m: RegExpExecArray | null
+    while ((m = REDUNDANT_AS_STRING_RE.exec(content)) !== null) {
+      if (!stringStarts.has(m.index))
         continue
-      const trimmed = line.trim()
-      if (trimmed.startsWith('//') || trimmed.startsWith('*'))
-        continue
-
-      let next = line.replace(REDUNDANT_AS_STRING_RE, '$1$2$1 as const')
-      next = next.replace(REDUNDANT_AS_NUMBER_RE, '$1 as const')
-      if (next !== line) {
-        lines[i] = next
-        changed = true
-      }
+      edits.push({ start: m.index, end: m.index + m[0].length, replacement: `${m[1]}${m[2]}${m[1]} as const` })
     }
 
-    return changed ? lines.join('\n') : content
+    REDUNDANT_AS_NUMBER_RE.lastIndex = 0
+    while ((m = REDUNDANT_AS_NUMBER_RE.exec(masked)) !== null) {
+      edits.push({ start: m.index, end: m.index + m[0].length, replacement: `${m[1]} as const` })
+    }
+
+    if (edits.length === 0)
+      return content
+    edits.sort((a, b) => b.start - a.start)
+    let out = content
+    for (const e of edits) {
+      out = out.slice(0, e.start) + e.replacement + out.slice(e.end)
+    }
+    return out
   },
 }
 
@@ -213,9 +235,9 @@ export const arrayTypeRule: RuleModule = {
     SIMPLE_ARRAY_TYPE_RE.lastIndex = 0
     let m: RegExpExecArray | null
     while ((m = SIMPLE_ARRAY_TYPE_RE.exec(masked)) !== null) {
-      // Skip `new Array<string>()` constructor invocations
-      const before = masked.slice(Math.max(0, m.index - 8), m.index)
-      if (/\bnew\s+$/.test(before))
+      // Skip `new Array<string>()` constructor invocations and `class X extends Array<string>`
+      const before = masked.slice(Math.max(0, m.index - 12), m.index)
+      if (/\b(?:new|extends)\s+$/.test(before))
         continue
       const pos = offsetToLineCol(content, m.index)
       const expected = m[1] === 'ReadonlyArray' ? `readonly ${m[2]}[]` : `${m[2]}[]`
@@ -240,8 +262,8 @@ export const arrayTypeRule: RuleModule = {
     SIMPLE_ARRAY_TYPE_RE.lastIndex = 0
     let m: RegExpExecArray | null
     while ((m = SIMPLE_ARRAY_TYPE_RE.exec(masked)) !== null) {
-      const before = masked.slice(Math.max(0, m.index - 8), m.index)
-      if (/\bnew\s+$/.test(before))
+      const before = masked.slice(Math.max(0, m.index - 12), m.index)
+      if (/\b(?:new|extends)\s+$/.test(before))
         continue
       const expected = m[1] === 'ReadonlyArray' ? `readonly ${m[2]}[]` : `${m[2]}[]`
       edits.push({ start: m.index, end: m.index + m[0].length, replacement: expected })
@@ -283,12 +305,22 @@ function isUsedOnlyAsType(localName: string, bodyMasked: string): boolean {
       return false
     if (/\btypeof\s+$/.test(before)) // `typeof Foo`
       return false
-    if (/^\s*\./.test(after)) // member access: `Foo.bar` (could be namespace type `Foo.Bar`, be conservative)
+    if (/\bclass\s+[\w$]+(?:\s*<[^>]*>)?\s+extends\s+$/.test(before)) // `class X extends Foo`
+      return false
+    if (/^\s*\./.test(after)) // member access: `Foo.bar`
       return false
 
-    // Check if preceded by a clear type context token
-    const isTypeContext = /(?::|as|satisfies|implements|extends|type\s+[\w$]+(?:\s*<[^>]*>)?\s*=|interface\s+[\w$]+\s+extends|[|<&,])\s*(?:readonly\s+)?$/.test(before)
-      || /^\s*(?:\[\]|>|\||&|[,)}\]])/.test(after)
+    // Only accept unambiguous type positions (never bare `,`, `)`, `]`, or `class extends`)
+    const lineStart = bodyMasked.lastIndexOf('\n', m.index) + 1
+    const lineBefore = bodyMasked.slice(lineStart, m.index)
+    const isColonType = /:\s*(?:readonly\s+)?$/.test(before)
+      && !/\?[^:]*:\s*$/.test(lineBefore)
+      && !/^\s*(?:const|let|var|return)?\s*\{[^}]*$/.test(lineBefore.trimStart())
+    const isTypeContext = isColonType
+      || /\b(?:as|satisfies|implements)\s+(?:readonly\s+)?$/.test(before)
+      || /\btype\s+[\w$]+(?:\s*<[^>]*>)?\s*=\s*(?:readonly\s+)?$/.test(lineBefore)
+      || /\binterface\s+[\w$]+(?:\s*<[^>]*>)?\s+extends\s+(?:[\w$.,\s<>]+,\s*)?$/.test(lineBefore)
+      || /(?:[|&]|<\s*)(?:readonly\s+)?$/.test(before)
     if (!isTypeContext)
       return false
   }

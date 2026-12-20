@@ -1,7 +1,7 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { maskNonCode } from '../../lexer'
 
-// Match interface/type members that use commas instead of semicolons or vice versa
-// Default: semicolons in interfaces, commas or semicolons in type literals
+const TYPE_BLOCK_START_RE = /^\s*(?:export\s+)?(?:declare\s+)?(?:interface\s+[\w$]+|type\s+[\w$]+(?:\s*<[^>]*>)?\s*=).*\{/
 
 export const memberDelimiterStyleRule: RuleModule = {
   meta: {
@@ -11,29 +11,32 @@ export const memberDelimiterStyleRule: RuleModule = {
   check(content: string, context: RuleContext): LintIssue[] {
     const issues: LintIssue[] = []
     const lines = content.split(/\r?\n/)
+    const maskedLines = maskNonCode(content).split(/\r?\n/)
 
     let inInterface = false
     let braceDepth = 0
+    let parenDepth = 0
     let interfaceDepth = 0
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
-      const trimmed = line.trim()
+      const masked = maskedLines[i] ?? line
+      const trimmed = masked.trim()
 
-      if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*'))
+      if (!trimmed)
         continue
 
-      // Track interface/type blocks
-      if (trimmed.match(/\b(interface|type)\b.*\{/)) {
+      if (TYPE_BLOCK_START_RE.test(masked)) {
         inInterface = true
         interfaceDepth = braceDepth + 1
       }
 
-      for (const ch of trimmed) {
-        if (ch === '{')
-          braceDepth++
-        if (ch === '}')
-          braceDepth--
+      const prevParenDepth = parenDepth
+      for (const ch of masked) {
+        if (ch === '{') braceDepth++
+        else if (ch === '}') braceDepth--
+        else if (ch === '(') parenDepth++
+        else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1)
       }
 
       if (inInterface && braceDepth < interfaceDepth) {
@@ -41,7 +44,7 @@ export const memberDelimiterStyleRule: RuleModule = {
         continue
       }
 
-      if (!inInterface || braceDepth !== interfaceDepth)
+      if (!inInterface || braceDepth !== interfaceDepth || prevParenDepth > 0 || parenDepth > 0)
         continue
 
       // Skip closing brace
@@ -50,7 +53,6 @@ export const memberDelimiterStyleRule: RuleModule = {
 
       // Check if line ends with comma (should be semicolon in interfaces)
       if (trimmed.endsWith(',')) {
-        // Skip if it looks like a tuple type or union/intersection continuation
         if (trimmed.startsWith('|') || trimmed.startsWith('&'))
           continue
 
@@ -66,7 +68,6 @@ export const memberDelimiterStyleRule: RuleModule = {
 
       // Check if member line is missing a delimiter entirely
       if (!trimmed.endsWith(';') && !trimmed.endsWith(',') && !trimmed.endsWith('{') && !trimmed.endsWith('(')) {
-        // This might be a member without delimiter
         if (trimmed.match(/^\w+[\s?]*:/) || trimmed.match(/^\[/) || trimmed.match(/^readonly\b/)) {
           issues.push({
             filePath: context.filePath,
@@ -83,28 +84,33 @@ export const memberDelimiterStyleRule: RuleModule = {
     return issues
   },
   fix(content: string): string {
+    const eol = content.includes('\r\n') ? '\r\n' : '\n'
     const lines = content.split(/\r?\n/)
+    const maskedLines = maskNonCode(content).split(/\r?\n/)
     const result: string[] = []
 
     let inInterface = false
     let braceDepth = 0
+    let parenDepth = 0
     let interfaceDepth = 0
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
-      const trimmed = line.trim()
+      const masked = maskedLines[i] ?? line
+      const trimmed = masked.trim()
 
-      if (trimmed.match(/\b(interface|type)\b.*\{/)) {
+      if (TYPE_BLOCK_START_RE.test(masked)) {
         inInterface = true
         interfaceDepth = braceDepth + 1
       }
 
       const prevBraceDepth = braceDepth
-      for (const ch of trimmed) {
-        if (ch === '{')
-          braceDepth++
-        if (ch === '}')
-          braceDepth--
+      const prevParenDepth = parenDepth
+      for (const ch of masked) {
+        if (ch === '{') braceDepth++
+        else if (ch === '}') braceDepth--
+        else if (ch === '(') parenDepth++
+        else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1)
       }
 
       if (inInterface && braceDepth < interfaceDepth) {
@@ -113,11 +119,12 @@ export const memberDelimiterStyleRule: RuleModule = {
         continue
       }
 
-      if (inInterface && prevBraceDepth === interfaceDepth && trimmed !== '}' && trimmed !== '};' && trimmed !== '},') {
+      if (inInterface && prevBraceDepth === interfaceDepth && prevParenDepth === 0 && parenDepth === 0 && trimmed !== '}' && trimmed !== '};' && trimmed !== '},') {
         let fixed = line
-        // Replace trailing comma with semicolon
         if (trimmed.endsWith(',')) {
-          fixed = line.replace(/,\s*$/, ';')
+          const commaIdx = masked.lastIndexOf(',')
+          if (commaIdx !== -1)
+            fixed = `${line.slice(0, commaIdx)};${line.slice(commaIdx + 1)}`
         }
         result.push(fixed)
         continue
@@ -126,6 +133,6 @@ export const memberDelimiterStyleRule: RuleModule = {
       result.push(line)
     }
 
-    return result.join('\n')
+    return result.join(eol)
   },
 }

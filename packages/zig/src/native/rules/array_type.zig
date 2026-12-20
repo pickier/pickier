@@ -37,18 +37,21 @@ fn isTypeCont(c: u8) bool {
     return text.isWordByte(c) or c == '$' or c == '.';
 }
 
-/// Mirrors `/\bnew\s+$/.test(masked.slice(Math.max(0, kw_start - 8), kw_start))`.
+/// Mirrors `/\b(?:new|extends)\s+$/.test(masked.slice(Math.max(0, kw_start - 12), kw_start))`.
 fn precededByNew(masked: []const u8, kw_start: usize) bool {
-    const win_start = kw_start -| 8;
+    const win_start = kw_start -| 12;
     const before = masked[win_start..kw_start];
     if (before.len < 4) return false;
     // Trim trailing JS whitespace; require at least one whitespace char
     const trimmed = text.trimEnd(before);
     if (trimmed.len == before.len) return false;
-    if (!std.mem.endsWith(u8, trimmed, "new")) return false;
-    const new_pos = trimmed.len - 3;
-    if (new_pos > 0 and text.isWordByte(trimmed[new_pos - 1])) return false;
-    return true;
+    for ([_][]const u8{ "new", "extends" }) |kw| {
+        if (std.mem.endsWith(u8, trimmed, kw)) {
+            const kw_pos = trimmed.len - kw.len;
+            if (kw_pos == 0 or !text.isWordByte(trimmed[kw_pos - 1])) return true;
+        }
+    }
+    return false;
 }
 
 pub fn check(ctx: *const types.RuleContext, out: *std.ArrayList(types.Issue)) anyerror!void {

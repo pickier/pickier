@@ -1,4 +1,5 @@
 import type { RuleModule } from '../../types'
+import { maskNonCode, transformCodeRegions } from '../../lexer'
 
 export const noUnsafeNegationRule: RuleModule = {
   meta: {
@@ -7,14 +8,14 @@ export const noUnsafeNegationRule: RuleModule = {
   },
   check: (text, ctx) => {
     const issues: ReturnType<RuleModule['check']> = []
-    const lines = text.split(/\r?\n/)
+    const lines = maskNonCode(text).split(/\r?\n/)
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
 
       // Match patterns like: !x in obj, !x instanceof Foo
-      const inPattern = /!\s*\w+\s+in\s+/g
-      const instanceofPattern = /!\s*\w+\s+instanceof\s+/g
+      const inPattern = /!\s*[\w$.]+\s+in\s+/g
+      const instanceofPattern = /!\s*[\w$.]+\s+instanceof\s+/g
 
       let match
       for (match = inPattern.exec(line); match !== null; match = inPattern.exec(line)) {
@@ -43,14 +44,10 @@ export const noUnsafeNegationRule: RuleModule = {
     return issues
   },
   fix: (text) => {
-    let fixed = text
-
-    // Fix: !x in obj => !(x in obj)
-    fixed = fixed.replace(/!\s*(\w+)\s+in\s+/g, '!($1 in ')
-
-    // Fix: !x instanceof Foo => !(x instanceof Foo)
-    fixed = fixed.replace(/!\s*(\w+)\s+instanceof\s+/g, '!($1 instanceof ')
-
-    return fixed
+    return transformCodeRegions(text, slice =>
+      slice
+        .replace(/!\s*([\w$.]+)\s+in\s+([\w$.]+)/g, '!($1 in $2)')
+        .replace(/!\s*([\w$.]+)\s+instanceof\s+([\w$.]+)/g, '!($1 instanceof $2)'),
+    )
   },
 }

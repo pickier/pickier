@@ -1,22 +1,6 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { maskNonCode } from '../../lexer'
 
-function isInStringOrComment(line: string, index: number): boolean {
-  const before = line.slice(0, index)
-  if (before.includes('//'))
-    return true
-  const singles = (before.match(/'/g) || []).length
-  const doubles = (before.match(/"/g) || []).length
-  const backticks = (before.match(/`/g) || []).length
-  return singles % 2 === 1 || doubles % 2 === 1 || backticks % 2 === 1
-}
-
-// Named tuple member without space after colon: [name:string]
-// Matches identifier followed by colon and a type (without space after colon)
-// The pattern looks inside square brackets for `identifier:Type` (no space after colon)
-const _NAMED_TUPLE_NO_SPACE_RE = /\[\s*([a-zA-Z_$][a-zA-Z0-9_$?]*):(\S)/g
-
-// Also handle multiple members: [name:string, age:number]
-// We check each `identifier:Type` pair that lacks a space
 const TUPLE_MEMBER_NO_SPACE_RE = /([a-zA-Z_$][a-zA-Z0-9_$?]*):(\S)/g
 
 export const typeNamedTupleSpacingRule: RuleModule = {
@@ -25,38 +9,23 @@ export const typeNamedTupleSpacingRule: RuleModule = {
     recommended: true,
   },
   check(content: string, context: RuleContext): LintIssue[] {
+    if (!content.includes('[') || !content.includes(':'))
+      return []
     const issues: LintIssue[] = []
-    const lines = content.split(/\r?\n/)
+    const maskedLines = maskNonCode(content).split(/\r?\n/)
 
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-      const trimmed = line.trim()
-
-      if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*'))
+    for (let i = 0; i < maskedLines.length; i++) {
+      const line = maskedLines[i]
+      if (!line.includes('[') || !line.includes(':') || !isLikelyTypeContext(line))
         continue
 
-      // Only check lines that appear to be in a type context with square brackets
-      // Look for patterns like `type X = [name:string` or `[name:string,`
-      // We need to find square bracket regions that contain named tuples
       const bracketRegions = findBracketRegions(line)
-
       for (const region of bracketRegions) {
-        // Check if this looks like a named tuple (contains identifier:Type pattern)
         TUPLE_MEMBER_NO_SPACE_RE.lastIndex = 0
         let match
         while ((match = TUPLE_MEMBER_NO_SPACE_RE.exec(region.text)) !== null) {
           const absIdx = region.start + match.index
           const colonIdx = absIdx + match[1].length
-
-          if (isInStringOrComment(line, colonIdx))
-            continue
-
-          // Make sure this looks like a type context (not a ternary, object literal, etc.)
-          // Named tuples appear in type positions: after `=`, in function params typed as tuples, etc.
-          // Heuristic: the line should contain `type ` or be inside a type annotation context
-          if (!isLikelyTypeContext(line))
-            continue
-
           issues.push({
             filePath: context.filePath,
             line: i + 1,
@@ -72,42 +41,40 @@ export const typeNamedTupleSpacingRule: RuleModule = {
     return issues
   },
   fix(content: string, _context: RuleContext): string {
-    const lines = content.split(/\r?\n/)
-    const result: string[] = []
+    if (!content.includes('[') || !content.includes(':'))
+      return content
+    const eol = content.includes('\r\n') ? '\r\n' : '\n'
+    const rawLines = content.split(/\r?\n/)
+    const maskedLines = maskNonCode(content).split(/\r?\n/)
+    let changed = false
 
-    for (const line of lines) {
-      const trimmed = line.trim()
-
-      if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) {
-        result.push(line)
+    for (let i = 0; i < rawLines.length; i++) {
+      const masked = maskedLines[i] ?? ''
+      if (!masked.includes('[') || !masked.includes(':') || !isLikelyTypeContext(masked))
         continue
-      }
 
-      if (!isLikelyTypeContext(line)) {
-        result.push(line)
-        continue
-      }
-
-      let fixed = line
-      const bracketRegions = findBracketRegions(line)
-
-      // Process regions from right to left so indices remain valid
-      for (let r = bracketRegions.length - 1; r >= 0; r--) {
-        const region = bracketRegions[r]
-        // Fix colon spacing in named tuple members within this region
-        const fixedRegion = region.text.replace(
-          /([a-zA-Z_$][a-zA-Z0-9_$?]*):(\S)/g,
-          '$1: $2',
-        )
-        if (fixedRegion !== region.text) {
-          fixed = fixed.slice(0, region.start) + fixedRegion + fixed.slice(region.start + region.text.length)
+      const inserts: number[] = []
+      for (const region of findBracketRegions(masked)) {
+        TUPLE_MEMBER_NO_SPACE_RE.lastIndex = 0
+        let match
+        while ((match = TUPLE_MEMBER_NO_SPACE_RE.exec(region.text)) !== null) {
+          inserts.push(region.start + match.index + match[1].length + 1)
         }
       }
-
-      result.push(fixed)
+      if (inserts.length === 0)
+        continue
+      let raw = rawLines[i]
+      for (let k = inserts.length - 1; k >= 0; k--) {
+        const pos = inserts[k]!
+        raw = `${raw.slice(0, pos)} ${raw.slice(pos)}`
+      }
+      if (raw !== rawLines[i]) {
+        rawLines[i] = raw
+        changed = true
+      }
     }
 
-    return result.join('\n')
+    return changed ? rawLines.join(eol) : content
   },
 }
 
@@ -144,10 +111,10 @@ function findBracketRegions(line: string): BracketRegion[] {
 
 function isLikelyTypeContext(line: string): boolean {
   const trimmed = line.trim()
-  // Common type contexts: type declarations, function parameter types, return types, interface members
+  // Type declarations, type annotations, assertions, generics, extends/implements
+  // (never plain runtime array literals like `const urls = ['https://example.com']`)
   return /\btype\s/.test(trimmed)
     || /:\s*\[/.test(trimmed)
-    || /=\s*\[/.test(trimmed)
     || /\bas\s/.test(trimmed)
     || /<[^>]*\[/.test(trimmed)
     || /\bextends\s/.test(trimmed)

@@ -2,6 +2,8 @@ import type { RuleModule } from '../../types'
 import { maskNonCode, transformCodeRegions } from '../../lexer'
 
 const VAR_RE = /\bvar\s+/g
+// Never rewrite property accesses like `obj.var = 1`
+const VAR_FIX_RE = /(?<!\.)\bvar\s+/g
 
 export const noVarRule: RuleModule = {
   meta: {
@@ -43,7 +45,7 @@ export const noVarRule: RuleModule = {
     return transformCodeRegions(text, (slice) => {
       if (!slice.includes('var'))
         return slice
-      return slice.replace(VAR_RE, 'let ')
+      return slice.replace(VAR_FIX_RE, 'let ')
     })
   },
 }

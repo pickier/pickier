@@ -1,4 +1,5 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { lexSource } from '../../lexer'
 
 /**
  * Disallow multiple consecutive spaces in code (except for indentation).
@@ -67,71 +68,58 @@ export const noMultiSpaces: RuleModule = {
     return issues
   },
   fix(content: string): string {
-    const eol = content.includes('\r\n') ? '\r\n' : '\n'
-    const lines = content.split(/\r?\n/)
+    if (!content.includes('  '))
+      return content
+    const { regions } = lexSource(content)
+    // Build protected byte spans (comments, strings, templates, regexes)
+    // and only collapse multiple spaces outside leading indentation and protected spans.
+    let regionIdx = 0
+    let out = ''
+    let atLineStart = true
+    let i = 0
     let changed = false
 
-    const fixed = lines.map((line) => {
-      const trimmed = line.trim()
-      if (!trimmed || trimmed.startsWith('*') || trimmed.startsWith('/*') || trimmed.startsWith('//'))
-        return line
-
-      const leadingWhitespace = line.match(/^(\s*)/)?.[1] || ''
-      const codeAfterIndent = line.slice(leadingWhitespace.length)
-      if (!codeAfterIndent.includes('  '))
-        return line
-
-      let out = ''
-      let inQuote: string | null = null
-      let i = 0
-      while (i < codeAfterIndent.length) {
-        const ch = codeAfterIndent[i]
-        if (inQuote) {
-          out += ch
-          if (ch === '\\' && i + 1 < codeAfterIndent.length) {
-            out += codeAfterIndent[i + 1]
-            i += 2
-            continue
-          }
-          if (ch === inQuote)
-            inQuote = null
-          i++
-          continue
-        }
-        if (ch === '\'' || ch === '"' || ch === '`') {
-          inQuote = ch
-          out += ch
-          i++
-          continue
-        }
-        if (ch === '/' && codeAfterIndent[i + 1] === '/') {
-          out += codeAfterIndent.slice(i)
-          break
-        }
-        if (ch === '/' && codeAfterIndent[i + 1] === '*') {
-          const end = codeAfterIndent.indexOf('*/', i + 2)
-          if (end === -1) {
-            out += codeAfterIndent.slice(i)
-            break
-          }
-          out += codeAfterIndent.slice(i, end + 2)
-          i = end + 2
-          continue
-        }
-        if (ch === ' ' && codeAfterIndent[i + 1] === ' ') {
-          out += ' '
-          while (i < codeAfterIndent.length && codeAfterIndent[i] === ' ')
-            i++
-          changed = true
-          continue
-        }
-        out += ch
-        i++
+    while (i < content.length) {
+      // Advance region pointer past regions ending at or before i
+      while (regionIdx < regions.length && regions[regionIdx]!.end <= i)
+        regionIdx++
+      const r = regions[regionIdx]
+      if (r && i >= r.start - 1 && i < r.end) {
+        // Inside a string/template/regex/comment: copy verbatim
+        const end = r.end
+        out += content.slice(i, end)
+        atLineStart = content.lastIndexOf('\n', end - 1) === end - 1
+        i = end
+        continue
       }
 
-      return leadingWhitespace + out
-    })
+      const ch = content[i]
+      if (ch === '\n' || ch === '\r') {
+        out += ch
+        atLineStart = true
+        i++
+        continue
+      }
+      if (atLineStart) {
+        if (ch === ' ' || ch === '\t') {
+          out += ch
+          i++
+          continue
+        }
+        atLineStart = false
+      }
+      if (ch === ' ' && content[i + 1] === ' ') {
+        // Keep spaces right before a trailing comment untouched? Collapsing multiple spaces in code:
+        out += ' '
+        while (i < content.length && content[i] === ' ')
+          i++
+        changed = true
+        continue
+      }
+      out += ch
+      i++
+    }
 
-    return changed ? fixed.join(eol) : content
+    return changed ? out : content
   },
 }

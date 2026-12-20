@@ -1,4 +1,5 @@
 import type { RuleModule } from '../../types'
+import { maskNonCode } from '../../lexer'
 
 export const noExplicitAnyRule: RuleModule = {
   meta: {
@@ -113,27 +114,43 @@ export const noExplicitAnyRule: RuleModule = {
     return issues
   },
   fix: (text) => {
-    // Automatic fixing of 'any' is dangerous as it requires type inference
-    // We can provide a conservative fix by replacing with 'unknown' in some cases
-    const lines = text.split(/\r?\n/)
-    const result: string[] = []
+    if (!text.includes('any'))
+      return text
+    const eol = text.includes('\r\n') ? '\r\n' : '\n'
+    const rawLines = text.split(/\r?\n/)
+    const maskedLines = maskNonCode(text).split(/\r?\n/)
+    let changed = false
 
-    for (const line of lines) {
-      // Only auto-fix very obvious cases where 'any' can be safely replaced with 'unknown'
-      // For example: function foo(x: any) => function foo(x: unknown)
-      // But skip casts like 'as any' which are often intentional
-      let fixedLine = line
-
-      // Replace : any (but not as any)
-      fixedLine = fixedLine.replace(/:\s*any\b(?!\s*\))/g, (match) => {
-        // Check if it's in a context where unknown is safe
-        // This is conservative - we only replace in parameter/variable declarations
-        return match.replace('any', 'unknown')
-      })
-
-      result.push(fixedLine)
+    for (let i = 0; i < rawLines.length; i++) {
+      const masked = maskedLines[i] ?? ''
+      if (!masked.includes('any'))
+        continue
+      // Only replace `: any` in clear TypeScript declaration/type contexts (not object literals `{ a: any }`)
+      const isDeclContext = /\b(?:function|const|let|var|interface|type|class|public|private|protected|readonly)\b|\)\s*:\s*any\b|\([^)]*:\s*any\b/.test(masked)
+        && !/(?:=|return)\s*\{[^}]*:\s*any\b/.test(masked)
+      if (!isDeclContext)
+        continue
+      const raw = rawLines[i]
+      const edits: Array<[number, number]> = []
+      const re = /:\s*(any)\b(?!\s*\))/g
+      let m: RegExpExecArray | null
+      while ((m = re.exec(masked)) !== null) {
+        const anyStart = m.index + m[0].lastIndexOf('any')
+        edits.push([anyStart, anyStart + 3])
+      }
+      if (edits.length === 0)
+        continue
+      let next = raw
+      for (let k = edits.length - 1; k >= 0; k--) {
+        const [s, e] = edits[k]!
+        next = `${next.slice(0, s)}unknown${next.slice(e)}`
+      }
+      if (next !== raw) {
+        rawLines[i] = next
+        changed = true
+      }
     }
 
-    return result.join('\n')
+    return changed ? rawLines.join(eol) : text
   },
 }

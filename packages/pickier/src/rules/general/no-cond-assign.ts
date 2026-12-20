@@ -1,4 +1,7 @@
 import type { RuleModule } from '../../types'
+import { maskNonCode } from '../../lexer'
+
+const COND_ASSIGN_RE = /\b(?:if|while)\s*\([^)]*\b[\w$]+\s*(?<![!<>=])=(?![=>])[^)]*\)/g
 
 export const noCondAssignRule: RuleModule = {
   meta: {
@@ -7,26 +10,16 @@ export const noCondAssignRule: RuleModule = {
   },
   check: (text, ctx) => {
     const issues: ReturnType<RuleModule['check']> = []
-    const lines = text.split(/\r?\n/)
+    const lines = maskNonCode(text).split(/\r?\n/)
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i]
+      if (!line.includes('='))
+        continue
 
-      // Match if/while with assignment in condition
-      // Looking for: if (x = value) or while (x = value)
-      const pattern = /\b(if|while)\s*\([^)]*\b(\w+)\s*=\s*(?!=)[^)]*\)/g
+      COND_ASSIGN_RE.lastIndex = 0
       let match
-
-      for (match = pattern.exec(line); match !== null; match = pattern.exec(line)) {
-        // Check it's not == or ===
-        const conditionPart = match[0]
-        if (/===|==/.test(conditionPart))
-          continue
-
-        // Skip if in comment
-        if (line.substring(0, match.index).includes('//'))
-          continue
-
+      for (match = COND_ASSIGN_RE.exec(line); match !== null; match = COND_ASSIGN_RE.exec(line)) {
         issues.push({
           filePath: ctx.filePath,
           line: i + 1,

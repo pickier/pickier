@@ -1,27 +1,17 @@
 import type { LintIssue, RuleContext, RuleModule } from '../../types'
+import { maskNonCode } from '../../lexer'
 
-// Keywords that can be followed by space+( and should NOT be flagged
+// Keywords (including TS contextual keywords) that can legitimately precede ` (`
 const KEYWORDS = new Set([
   'if', 'for', 'while', 'switch', 'catch', 'function', 'return',
   'typeof', 'void', 'delete', 'throw', 'new', 'await', 'class',
   'import', 'export', 'from', 'of', 'in', 'case', 'default',
   'yield', 'else', 'do', 'try', 'finally', 'with', 'async',
   'super', 'this', 'extends', 'implements', 'instanceof',
+  'as', 'satisfies', 'is', 'keyof', 'infer', 'readonly', 'asserts',
 ])
 
-// Match identifier followed by whitespace then (
-// Captures: the identifier and the space
-const CALL_SPACE_RE = /([a-zA-Z_$][a-zA-Z0-9_$]*)\s+\(/g
-
-function isInStringOrComment(line: string, index: number): boolean {
-  const before = line.slice(0, index)
-  if (before.includes('//'))
-    return true
-  const singles = (before.match(/'/g) || []).length
-  const doubles = (before.match(/"/g) || []).length
-  const backticks = (before.match(/`/g) || []).length
-  return singles % 2 === 1 || doubles % 2 === 1 || backticks % 2 === 1
-}
+const CALL_SPACE_RE = /([a-zA-Z_$][a-zA-Z0-9_$]*)[ \t]+\(/g
 
 export const functionCallSpacingRule: RuleModule = {
   meta: {
@@ -29,45 +19,31 @@ export const functionCallSpacingRule: RuleModule = {
     recommended: true,
   },
   check(content: string, context: RuleContext): LintIssue[] {
+    if (!content.includes('('))
+      return []
     const issues: LintIssue[] = []
-    const lines = content.split(/\r?\n/)
+    const maskedLines = maskNonCode(content).split(/\r?\n/)
 
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-      const trimmed = line.trim()
-
-      if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*'))
+    for (let i = 0; i < maskedLines.length; i++) {
+      const line = maskedLines[i]
+      if (!line.includes('('))
         continue
 
       let match
       CALL_SPACE_RE.lastIndex = 0
-
       while ((match = CALL_SPACE_RE.exec(line)) !== null) {
         const identifier = match[1]
         const idx = match.index
-
-        if (isInStringOrComment(line, idx))
-          continue
-
-        // Skip keywords
         if (KEYWORDS.has(identifier))
           continue
 
-        // Skip function declarations: 'function name ('
-        // Check if 'function' keyword precedes the identifier
         const beforeIdent = line.slice(0, idx).trimEnd()
         if (beforeIdent.endsWith('function') || beforeIdent.endsWith('function*'))
           continue
-
-        // Skip if preceded by 'async' keyword for 'async name (' pattern in declarations
-        // e.g., 'async function foo (' - the 'foo' would match but 'function' check above handles it
-        // But 'async foo(' as a method declaration could be tricky - skip class method declarations
-        // Check if this looks like a method definition (preceded by async, get, set, static, etc.)
         if (/\b(?:get|set)\s*$/.test(beforeIdent))
           continue
 
         const spaceStart = idx + identifier.length
-
         issues.push({
           filePath: context.filePath,
           line: i + 1,
@@ -82,34 +58,28 @@ export const functionCallSpacingRule: RuleModule = {
     return issues
   },
   fix(content: string, _context: RuleContext): string {
-    const lines = content.split(/\r?\n/)
-    const result: string[] = []
+    if (!content.includes('('))
+      return content
+    const eol = content.includes('\r\n') ? '\r\n' : '\n'
+    const rawLines = content.split(/\r?\n/)
+    const maskedLines = maskNonCode(content).split(/\r?\n/)
+    let changed = false
 
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i]
-      const trimmed = line.trim()
-
-      if (!trimmed || trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('/*')) {
-        result.push(line)
+    for (let i = 0; i < rawLines.length; i++) {
+      const masked = maskedLines[i] ?? ''
+      if (!masked.includes('('))
         continue
-      }
 
-      let fixed = line
-      // Process replacements from right to left to preserve indices
       const matches: Array<{ index: number, fullMatch: string, identifier: string }> = []
       let match
-
       CALL_SPACE_RE.lastIndex = 0
-      while ((match = CALL_SPACE_RE.exec(line)) !== null) {
+      while ((match = CALL_SPACE_RE.exec(masked)) !== null) {
         const identifier = match[1]
         const idx = match.index
-
-        if (isInStringOrComment(line, idx))
-          continue
         if (KEYWORDS.has(identifier))
           continue
 
-        const beforeIdent = line.slice(0, idx).trimEnd()
+        const beforeIdent = masked.slice(0, idx).trimEnd()
         if (beforeIdent.endsWith('function') || beforeIdent.endsWith('function*'))
           continue
         if (/\b(?:get|set)\s*$/.test(beforeIdent))
@@ -117,18 +87,22 @@ export const functionCallSpacingRule: RuleModule = {
 
         matches.push({ index: idx, fullMatch: match[0], identifier })
       }
+      if (matches.length === 0)
+        continue
 
-      // Apply fixes from right to left
+      let fixed = rawLines[i]
       for (let j = matches.length - 1; j >= 0; j--) {
         const m = matches[j]
         const start = m.index
         const end = start + m.fullMatch.length
         fixed = `${fixed.slice(0, start)}${m.identifier}(${fixed.slice(end)}`
       }
-
-      result.push(fixed)
+      if (fixed !== rawLines[i]) {
+        rawLines[i] = fixed
+        changed = true
+      }
     }
 
-    return result.join('\n')
+    return changed ? rawLines.join(eol) : content
   },
 }
