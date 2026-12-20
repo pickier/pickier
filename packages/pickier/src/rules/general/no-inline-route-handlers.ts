@@ -41,6 +41,15 @@ const DEFAULT_ACTIONS_DIR = 'app/Actions'
 const CODE_FILE_EXT_RE = /\.(?:ts|js|mts|mjs|cts|cjs)$/i
 const NON_ROUTE_FILE_RE = /(?:\.d\.ts|\.(?:test|spec)\.(?:ts|js|mjs|cjs))$/i
 const ROUTE_CALL_RE = /\broute\.(get|post|put|patch|delete|options|any|match|fallback)\s*\(/g
+const ROUTE_GROUP_RE = /\broute\.group\s*\(/g
+
+const NON_PLURAL_WORDS = new Set([
+  'ses', 'aws', 'sms', 'rss', 'css', 'dns', 'cms', 'pos', 'ios', 'ops',
+  'api', 'jwt', 'sso', 'sql', 'pdf', 'csv', 'xml', 'json', 'html', 'js',
+  'ts', 'txt', 'svg', 'png', 'jpg', 'webp', 'status', 'canvas', 'alias',
+  'focus', 'campus', 'news', 'series', 'species', 'metrics', 'analytics',
+  'settings', 'prefs', 'preferences', 'cors', 'tls', 'https', 'ws', 'wss',
+])
 
 const VERB_LIKE_SEGMENTS = new Set([
   'search', 'health', 'status', 'ping', 'me', 'login', 'logout', 'register',
@@ -238,7 +247,7 @@ function parseInlineFunction(raw: string, maskedSlice: string): ParsedInlineFn |
     while (cursor < trimmedMasked.length && /\s/.test(trimmedMasked[cursor]!)) cursor++
   }
 
-  // Case 1a: `function(...) { ... }`
+  // Case 1a: `function [name](...) { ... }`
   if (/^function\b/.test(trimmedMasked.slice(cursor))) {
     const openParen = trimmedMasked.indexOf('(', cursor)
     if (openParen === -1)
@@ -341,12 +350,61 @@ function extractFirstParamName(paramsRaw: string): string | null {
   return ident ? ident[1]! : null
 }
 
+interface RouteGroupSpan {
+  start: number
+  end: number
+  prefix: string
+}
+
+/**
+ * Find `route.group({ prefix: '...' }, () => { ... })` spans so inline routes
+ * inside a group inherit its URL prefix when deriving Action domains & names.
+ */
+function findRouteGroupSpans(content: string, masked: string): RouteGroupSpan[] {
+  const spans: RouteGroupSpan[] = []
+  ROUTE_GROUP_RE.lastIndex = 0
+  let m: RegExpExecArray | null
+  while ((m = ROUTE_GROUP_RE.exec(masked)) !== null) {
+    const callStart = m.index
+    if (callStart > 0 && masked[callStart - 1] === '.')
+      continue
+    const openParenIdx = masked.indexOf('(', callStart + m[0].length - 1)
+    if (openParenIdx === -1)
+      continue
+    const closeParenIdx = findMatchingDelim(masked, openParenIdx, '(', ')')
+    if (closeParenIdx === -1)
+      continue
+    const args = splitTopLevelArgs(masked, openParenIdx, closeParenIdx)
+    if (args.length < 2)
+      continue
+    const optionsRaw = content.slice(args[0]!.start, args[0]!.end)
+    const prefixMatch = /\bprefix\s*:\s*(['"`])([^'"`$]+)\1/.exec(optionsRaw)
+    if (!prefixMatch)
+      continue
+    const prefix = prefixMatch[2]!.trim()
+    if (!prefix)
+      continue
+    spans.push({ start: args[1]!.start, end: args[1]!.end, prefix })
+  }
+  return spans
+}
+
+function joinRoutePrefixes(prefixes: string[], pathLiteral: string | null): string | null {
+  if (!pathLiteral)
+    return null
+  const parts = [...prefixes, pathLiteral]
+    .map(p => p.replace(/^\/+|\/+$/g, ''))
+    .filter(Boolean)
+  return `/${parts.join('/')}`
+}
+
 /**
  * Find all inline route handler calls in a route file.
  */
 export function findInlineRouteHandlers(content: string): InlineRouteMatch[] {
   const masked = maskNonCode(content)
   const lineStarts = buildLineStarts(content)
+  const groupSpans = findRouteGroupSpans(content, masked)
   const matches: InlineRouteMatch[] = []
 
   ROUTE_CALL_RE.lastIndex = 0
@@ -403,7 +461,14 @@ export function findInlineRouteHandlers(content: string): InlineRouteMatch[] {
     const handlerSpanLines = handlerEndLoc.line - handlerStartLoc.line + 1
 
     const pathRaw = pathArg ? content.slice(pathArg.start, pathArg.end) : null
-    const pathLiteral = pathRaw ? parseStringLiteral(pathRaw) : null
+    const rawPathLiteral = pathRaw ? parseStringLiteral(pathRaw) : null
+    const enclosingPrefixes = groupSpans
+      .filter(g => g.start <= callStart && callStart < g.end)
+      .sort((a, b) => a.start - b.start)
+      .map(g => g.prefix)
+    const pathLiteral = enclosingPrefixes.length > 0
+      ? joinRoutePrefixes(enclosingPrefixes, rawPathLiteral)
+      : rawPathLiteral
 
     matches.push({
       method,
@@ -439,13 +504,14 @@ function toPascalCase(input: string): string {
 }
 
 function singularize(word: string): string {
-  if (word.length <= 2)
+  const lower = word.toLowerCase()
+  if (lower.length <= 3 || NON_PLURAL_WORDS.has(lower))
     return word
-  if (word.endsWith('ies') && word.length > 4)
+  if (lower.endsWith('ies') && lower.length > 4)
     return `${word.slice(0, -3)}y`
-  if (/(?:ses|xes|zes|ches|shes)$/.test(word))
+  if (lower.length > 4 && /(?:ses|xes|zes|ches|shes)$/.test(lower))
     return word.slice(0, -2)
-  if (word.endsWith('s') && !word.endsWith('ss') && !word.endsWith('us') && !word.endsWith('is'))
+  if (lower.endsWith('s') && !lower.endsWith('ss') && !lower.endsWith('us') && !lower.endsWith('is'))
     return word.slice(0, -1)
   return word
 }
@@ -485,12 +551,21 @@ export function deriveActionTarget(
   const isParam = (seg: string) => seg.startsWith('{') || seg.startsWith(':') || seg === '*'
   const staticSegments = trimmedSegments.filter(s => !isParam(s))
   const endsWithParam = trimmedSegments.length > 0 && isParam(trimmedSegments[trimmedSegments.length - 1]!)
+  const hasFileExtension = (seg: string) => /\.[a-z0-9]{1,5}$/i.test(seg)
 
   let domainFolder = !genericFile ? toPascalCase(fileStem) : ''
   let actionCore = ''
 
   if (staticSegments.length === 0) {
     actionCore = httpMethod === 'GET' ? 'Index' : toPascalCase(httpMethod.toLowerCase())
+  }
+  else if (staticSegments.some(s => /^webhooks?$/i.test(s))) {
+    // Webhook routes: `/webhooks/email/ses` -> `SesWebhookAction`, `/webhooks/stripe` -> `StripeWebhookAction`
+    const nonWebhook = staticSegments.filter(s => !/^webhooks?$/i.test(s))
+    if (!domainFolder && nonWebhook.length > 1)
+      domainFolder = toPascalCase(nonWebhook[0]!)
+    const targetSeg = nonWebhook.length > 0 ? nonWebhook[nonWebhook.length - 1]! : 'Handle'
+    actionCore = `${toPascalCase(targetSeg)}Webhook`
   }
   else if (staticSegments.length === 1) {
     const seg = staticSegments[0]!.toLowerCase()
@@ -506,7 +581,7 @@ export function deriveActionTarget(
       else if (httpMethod === 'POST') actionCore = `Create${singularPascal}`
       else actionCore = `${toPascalCase(httpMethod.toLowerCase())}${singularPascal}`
     }
-    else if (VERB_LIKE_SEGMENTS.has(seg)) {
+    else if (hasFileExtension(seg) || VERB_LIKE_SEGMENTS.has(seg)) {
       actionCore = httpMethod === 'GET' || httpMethod === 'POST'
         ? segPascal
         : `${toPascalCase(httpMethod.toLowerCase())}${segPascal}`
@@ -537,7 +612,7 @@ export function deriveActionTarget(
       else if (httpMethod === 'DELETE') actionCore = `Delete${singularLast}`
       else actionCore = `${toPascalCase(httpMethod.toLowerCase())}${restPascal}`
     }
-    else if (VERB_LIKE_SEGMENTS.has(last)) {
+    else if (hasFileExtension(last) || VERB_LIKE_SEGMENTS.has(last)) {
       actionCore = restPascal
     }
     else {
@@ -793,6 +868,21 @@ function renderExtractedActionFile(
   if (!hasActionImport)
     importLines.unshift(`import { Action } from ${quote}@stacksjs/actions/runtime${quote}`)
 
+  // Sort imports cleanly: type imports first, then external packages, then relative paths
+  importLines.sort((a, b) => {
+    const aType = /^import\s+type\b/.test(a) ? 0 : 1
+    const bType = /^import\s+type\b/.test(b) ? 0 : 1
+    if (aType !== bType)
+      return aType - bType
+    const aSrc = /from\s+['"]([^'"]+)['"]/.exec(a)?.[1] ?? ''
+    const bSrc = /from\s+['"]([^'"]+)['"]/.exec(b)?.[1] ?? ''
+    const aRel = aSrc.startsWith('.') ? 1 : 0
+    const bRel = bSrc.startsWith('.') ? 1 : 0
+    if (aRel !== bRel)
+      return aRel - bRel
+    return aSrc.localeCompare(bSrc)
+  })
+
   const paramName = match.paramName || 'request'
   // Always let Stacks infer `request` — never carry `: any` / redundant type annotations into the Action.
   const handleSig = match.paramName
@@ -890,7 +980,7 @@ function pruneMovedImports(content: string, movedBindings: Set<string>): string 
   if (unusedMoved.size === 0)
     return content
 
-  return content.replace(/^import\s+(type\s+)?([\s\S]*?)\s+from\s+(['"][^'"]+['"])\s*;?[ \t]*(\r?\n)?/gm, (full, typeKw, clauseRaw, sourceLit, trailingEol) => {
+  const pruned = content.replace(/^import\s+(type\s+)?([\s\S]*?)\s+from\s+(['"][^'"]+['"])\s*;?[ \t]*(\r?\n)?/gm, (full, typeKw, clauseRaw, sourceLit, trailingEol) => {
     const clause = String(clauseRaw).trim()
     const nsMatch = /^\*\s+as\s+([A-Za-z_$][\w$]*)$/.exec(clause)
     if (nsMatch)
@@ -942,6 +1032,23 @@ function pruneMovedImports(content: string, movedBindings: Set<string>): string 
 
     return full
   })
+
+  // Ensure a clean blank line remains between imports and the first route statement
+  // and collapse any excess blank lines left behind by removed imports.
+  const eol = content.includes('\r\n') ? '\r\n' : '\n'
+  const lines = pruned.split(/\r?\n/)
+  let lastImportLine = -1
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim()
+    if (/^import\b/.test(trimmed) && !/^import\s*\(/.test(trimmed))
+      lastImportLine = i
+    else if (lastImportLine >= 0 && trimmed !== '' && !trimmed.startsWith('//') && !trimmed.startsWith('/*') && !trimmed.startsWith('*'))
+      break
+  }
+  if (lastImportLine >= 0 && lastImportLine + 1 < lines.length && lines[lastImportLine + 1]!.trim() !== '')
+    lines.splice(lastImportLine + 1, 0, '')
+
+  return lines.join(eol).replace(/(\r?\n){3,}/g, `${eol}${eol}`)
 }
 
 export const noInlineRouteHandlersRule: RuleModule = {
