@@ -602,6 +602,13 @@ function analyzePaddingBoundaries(content: string, rawOptions?: unknown): Pendin
     // Case A: Pure closing line (e.g. `}`, `})`, `}).middleware('auth')`, `};`)
     if (leadingCloses > 0 && /^\}+(?:\s*[)\].,;].*)?$/.test(codeLine)) {
       pendingBracelessIfDepth = null
+      // Closing a callback/object inside a multi-line `if (...)` header (`if (xs.some(x => {\n...\n}))\n  throw ...`)
+      if (pendingControlHeader === 'if' && blockStack.length === pendingControlHeaderDepth && parenDepth === baseParen && !codeLine.includes('{')) {
+        pendingControlHeader = null
+        pendingBracelessIfDepth = blockStack.length
+        pendingBracelessIfIndent = rawLine.length - rawLine.trimStart().length
+        continue
+      }
       if (closedFrame && postCloseInStatementScope && closedFrame.openLine < i) {
         const isClosedStmtBlock = closedFrame.kind !== 'object-or-type' && (
           closedFrame.headerKind === 'if'
@@ -678,7 +685,7 @@ function analyzePaddingBoundaries(content: string, rawOptions?: unknown): Pendin
     // Evaluate statement boundary when we are at statement level (at this block's base paren/bracket depth)
     const atStatementStart = preParenDepth === baseParen && preBracketDepth === baseBracket && postCloseInStatementScope && leadingCloses === 0
     const opensNetBrace = lineBraceDelta > 0
-    const opensMultiLineControlHeader = atStatementStart && !opensNetBrace && parenDepth > baseParen && classifyControlHeaderStart(afterLeadingCloses) !== null
+    const opensMultiLineControlHeader = atStatementStart && parenDepth > baseParen && classifyControlHeaderStart(afterLeadingCloses) !== null
     const blockStartKind = atStatementStart ? classifyMultiLineBlockStart(afterLeadingCloses, opensNetBrace, opensMultiLineControlHeader, opts) : null
 
     if (atStatementStart && postCloseScope.prevStmtEndLine >= 0 && !CHAIN_CONTINUATION_RE.test(afterLeadingCloses)) {
@@ -760,10 +767,12 @@ function analyzePaddingBoundaries(content: string, rawOptions?: unknown): Pendin
     // Update block stack for any braces opened on this line (minus any non-leading closes)
     const remainingDelta = lineBraceDelta + leadingCloses
     if (remainingDelta > 0) {
-      const matchedPending = pendingControlHeader !== null && blockStack.length === pendingControlHeaderDepth
+      const matchedPending = !opensMultiLineControlHeader && pendingControlHeader !== null && blockStack.length === pendingControlHeaderDepth
         ? pendingControlHeader
         : null
-      const openInfo = classifyOpeningBrace(afterLeadingCloses, matchedPending)
+      const openInfo = opensMultiLineControlHeader
+        ? { kind: (/=>\s*\{$/.test(afterLeadingCloses) ? 'function-body' : 'object-or-type') as BlockKind, headerKind: 'other' as HeaderKind, ownsRouteCall: false }
+        : classifyOpeningBrace(afterLeadingCloses, matchedPending)
       if (matchedPending)
         pendingControlHeader = null
       for (let b = 0; b < remainingDelta; b++) {

@@ -259,6 +259,23 @@ export function compute(x: number, y: number) {
     expect(paddingLineBetweenStatementsRule.check(fixed, { filePath: 'jsdoc2.ts', config: enabledCfg })).toEqual([])
   })
 
+  it('never splits a braceless if body after an arrow callback inside the if condition', () => {
+    const input = `function verify(items: number[], rows: number[]) {
+  const byId = new Map(rows.map(r => [r, r]))
+
+  if (rows.length !== items.length || items.some((item) => {
+    const row = byId.get(item)
+    return !row
+  }))
+    throw new Error('Changed')
+
+  return true
+}
+`
+    expect(paddingLineBetweenStatementsRule.check(input, { filePath: 'cond-arrow.ts', config: enabledCfg })).toEqual([])
+    expect(paddingLineBetweenStatementsRule.fix!(input, { filePath: 'cond-arrow.ts', config: enabledCfg })).toBe(input)
+  })
+
   it('works end-to-end through lintText and fixText when enabled', async () => {
     const input = `export function check(x: number) {
   const value = x * 2
