@@ -86,6 +86,27 @@ describe('stx a11y, security, and template hygiene rules', () => {
     expect(noDuplicateIdRule.check(componentProps, ctx)).toHaveLength(0)
   })
 
+  test('no-duplicate-id allows an id in each branch of an @if, and still catches one repeated within a branch', () => {
+    const branches = '@if(onPage)\n<button id="tab"></button>\n@elseif(other)\n<span id="tab"></span>\n@else\n<a id="tab"></a>\n@endif\n'
+    expect(noDuplicateIdRule.check(branches, ctx)).toHaveLength(0)
+
+    const unless = '@unless(x)\n<p id="note"></p>\n@else\n<p id="note"></p>\n@endunless\n'
+    expect(noDuplicateIdRule.check(unless, ctx)).toHaveLength(0)
+
+    const sameBranch = '@if(a)\n<p id="dup"></p>\n<p id="dup"></p>\n@endif\n'
+    expect(noDuplicateIdRule.check(sameBranch, ctx)).toHaveLength(1)
+
+    const outside = '<p id="x"></p>\n@if(a)\n<p id="x"></p>\n@else\n<i></i>\n@endif\n'
+    expect(noDuplicateIdRule.check(outside, ctx)).toHaveLength(1)
+
+    const nested = '@if(a)\n@if(b)\n<p id="n"></p>\n@else\n<p id="n"></p>\n@endif\n@else\n<p id="n"></p>\n@endif\n'
+    expect(noDuplicateIdRule.check(nested, ctx)).toHaveLength(0)
+
+    // An email address is not a directive.
+    const email = '<p>a@if.example</p>\n<p id="e"></p>\n<p id="e"></p>\n'
+    expect(noDuplicateIdRule.check(email, ctx)).toHaveLength(1)
+  })
+
   test('no-useless-mustaches unwraps plain string literals but keeps escape literals', () => {
     const src = `<p>{{ 'Hello' }} and {{ "{{" }}</p>\n`
     expect(noUselessMustachesRule.check(src, ctx)).toHaveLength(1)

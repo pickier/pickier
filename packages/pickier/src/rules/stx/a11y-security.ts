@@ -316,6 +316,58 @@ export const noDuplicateClassRule: RuleModule = {
 // stx/no-duplicate-id
 // ---------------------------------------------------------------------------
 
+/** Where an element sits among `@if` / `@unless` branches: each enclosing block and the branch taken in it. */
+type BranchPath = ReadonlyArray<readonly [block: number, branch: number]>
+
+const BRANCH_DIRECTIVE_RE = /(?<![\w@])@(if|unless|elseif|else|endif|endunless)\b/g
+
+/**
+ * The branch path at every point a directive changes it, in source order. An `@if` (or `@unless`)
+ * opens a block in branch 0; each `@elseif` / `@else` moves to the next branch of the innermost
+ * block; `@endif` / `@endunless` closes it.
+ */
+function directiveBranches(content: string): Array<{ pos: number, path: BranchPath }> {
+  const changes: Array<{ pos: number, path: BranchPath }> = [{ pos: 0, path: [] }]
+  const stack: Array<[number, number]> = []
+  let blocks = 0
+  for (const match of content.matchAll(BRANCH_DIRECTIVE_RE)) {
+    const name = match[1]
+    if (name === 'if' || name === 'unless')
+      stack.push([blocks++, 0])
+    else if (name === 'elseif' || name === 'else') {
+      const top = stack.at(-1)
+      if (!top)
+        continue
+      top[1]++
+    }
+    else if (!stack.pop())
+      continue
+    changes.push({ pos: match.index!, path: stack.map(([block, branch]) => [block, branch] as const) })
+  }
+  return changes
+}
+
+function branchPathAt(changes: Array<{ pos: number, path: BranchPath }>, offset: number): BranchPath {
+  let path = changes[0]!.path
+  for (const change of changes) {
+    if (change.pos > offset)
+      break
+    path = change.path
+  }
+  return path
+}
+
+/** True when two elements sit in different branches of the same `@if` block, so at most one renders. */
+function exclusiveBranches(a: BranchPath, b: BranchPath): boolean {
+  for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    if (a[i]![0] !== b[i]![0])
+      return false
+    if (a[i]![1] !== b[i]![1])
+      return true
+  }
+  return false
+}
+
 export const noDuplicateIdRule: RuleModule = {
   meta: {
     docs: 'Disallow duplicate static `id="..."` attributes within the same STX template.',
@@ -325,10 +377,9 @@ export const noDuplicateIdRule: RuleModule = {
   check: (content, ctx) => {
     const parsed = parseStx(content)
     const issues: LintIssue[] = []
-    const seen = new Map<string, number>()
+    const seen = new Map<string, Array<{ line: number, path: BranchPath }>>()
+    const branches = directiveBranches(content)
 
-    // Track `@if` / `@else` branches lightly: skip flagging ids inside mutually exclusive `@if`/`@else`?
-    // Even simpler: skip ids inside `:for` elements or containing `{{ }}` interpolations.
     for (const tok of parsed.tokens) {
       if (tok.kind !== 'open')
         continue
@@ -350,21 +401,23 @@ export const noDuplicateIdRule: RuleModule = {
       if (tok.attributes.some(a => a.name === ':if' || a.name === ':else-if' || a.name === ':else'))
         continue
 
-      const firstLine = seen.get(val)
-      if (firstLine !== undefined) {
+      // The same id in another branch of the same `@if` is not a duplicate: only one branch renders.
+      const path = branchPathAt(branches, tok.start)
+      const earlier = seen.get(val) ?? []
+      const clash = earlier.find(other => !exclusiveBranches(other.path, path))
+      if (clash) {
         issues.push({
           filePath: ctx.filePath,
           line: idAttr.line,
           column: idAttr.column,
           ruleId: 'stx/no-duplicate-id',
-          message: `Duplicate static id '${val}' (first defined on line ${firstLine})`,
+          message: `Duplicate static id '${val}' (first defined on line ${clash.line})`,
           severity: 'error',
           help: 'HTML `id` values must be unique within a document. Rename one of the ids or bind dynamically with `:id`.',
         })
       }
-      else {
-        seen.set(val, idAttr.line)
-      }
+      earlier.push({ line: idAttr.line, path })
+      seen.set(val, earlier)
     }
 
     return issues
