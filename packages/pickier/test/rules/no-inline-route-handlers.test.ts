@@ -249,6 +249,31 @@ route.get('/search', async (request: any) => {
     expect(issues[0]!.help).toContain('localFormat')
   })
 
+  it('keeps a trimmed import on its own line when a comment follows the imports', () => {
+    const root = makeTempRepo(true)
+    const routePath = join(root, 'routes', 'api.ts')
+    mkdirSync(join(root, 'app', 'Support'), { recursive: true })
+    writeFileSync(join(root, 'app', 'Support', 'health.ts'), 'export function readiness() { return { ok: true } }\n')
+    const source = `import { response, route } from '@stacksjs/router'
+import { readiness } from '../app/Support/health'
+
+/**
+ * Public routes.
+ */
+
+route.get('/health', async () => {
+  const report = readiness()
+  return response.json(report)
+})
+`
+    writeFileSync(routePath, source)
+    const fixed = fixText(source, defaultConfig, routePath)
+    expect(existsSync(join(root, 'app', 'Actions', 'HealthAction.ts'))).toBe(true)
+    expect(fixed).toContain(`import { route } from '@stacksjs/router'\n`)
+    expect(fixed).toContain('\n/**\n * Public routes.\n */')
+    expect(fixed).not.toContain(`'@stacksjs/router'/**`)
+  })
+
   it('does not flag non-Stacks projects under default stacksOnly: true config', async () => {
     const root = makeTempRepo(false)
     const routePath = join(root, 'routes', 'api.ts')

@@ -980,7 +980,9 @@ function pruneMovedImports(content: string, movedBindings: Set<string>): string 
   if (unusedMoved.size === 0)
     return content
 
-  const pruned = content.replace(/^import\s+(type\s+)?([\s\S]*?)\s+from\s+(['"][^'"]+['"])\s*;?[ \t]*(\r?\n)?/gm, (full, typeKw, clauseRaw, sourceLit, trailingEol) => {
+  // Only spaces and tabs after the module name: `\s*` there also took the line break, so a
+  // rewritten import lost it and ran into whatever followed, such as a doc comment.
+  const pruned = content.replace(/^import\s+(type\s+)?([\s\S]*?)\s+from\s+(['"][^'"]+['"])[ \t]*;?[ \t]*(\r?\n)?/gm, (full, typeKw, clauseRaw, sourceLit, trailingEol) => {
     const clause = String(clauseRaw).trim()
     const nsMatch = /^\*\s+as\s+([A-Za-z_$][\w$]*)$/.exec(clause)
     if (nsMatch)
