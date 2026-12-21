@@ -36,6 +36,11 @@ describe('stx a11y, security, and template hygiene rules', () => {
     expect(preferButtonTypeRule.check('<button :type="btnType">Save</button>\n', ctx)).toHaveLength(0)
   })
 
+  test('prefer-button-type leaves a <Button> component alone', () => {
+    expect(preferButtonTypeRule.check('<Button :title="\'Scan\'" @click="scan()" />\n', ctx)).toHaveLength(0)
+    expect(preferButtonTypeRule.check('<Button>Save</Button>\n', ctx)).toHaveLength(0)
+  })
+
   test('no-target-blank flags and auto-fixes target="_blank" without rel noopener/noreferrer', () => {
     const single = '<a href="https://example.com" target="_blank">Docs</a>\n'
     expect(noTargetBlankRule.check(single, ctx)).toHaveLength(1)

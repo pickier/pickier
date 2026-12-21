@@ -19,6 +19,10 @@ export const preferButtonTypeRule: RuleModule = {
     for (const tok of parsed.tokens) {
       if (tok.kind !== 'open' || tok.tagName.toLowerCase() !== 'button')
         continue
+      // `<Button>` is a component (Craft's native button, a library's), not
+      // the HTML element: it submits no form, and its props are its own.
+      if (tok.isComponent)
+        continue
       if (isInsidePreformatted(parsed, tok.start))
         continue
       if (tok.hasTemplateDirective)
