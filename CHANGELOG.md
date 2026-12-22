@@ -1,3 +1,15 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.4.2...v0.4.3)
+
+## 🐛 Bug Fixes
+
+- **stx**: leave a Button component out of prefer-button-type ([c701dcf](https://github.com/pickier/pickier/commit/c701dcf)) _(by Chris)_
+- **routes**: keep a trimmed import on its own line when extracting handlers ([da9e750](https://github.com/pickier/pickier/commit/da9e750)) _(by Chris)_
+- **stx**: allow the same id in separate branches of an @if ([a1eec2c](https://github.com/pickier/pickier/commit/a1eec2c)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.4.1...v0.4.2)
 
 ## 🐛 Bug Fixes
