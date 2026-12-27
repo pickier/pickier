@@ -511,8 +511,22 @@ export const noUnusedVarsRule: RuleModule = {
       const stripTypes = (s: string): string => {
         let result = ''
         let i = 0
+        const brackets: string[] = []
         while (i < s.length) {
           const ch = s[i]
+
+          if (ch === '{' || ch === '[' || ch === '(') brackets.push(ch)
+          else if (ch === '}' || ch === ']' || ch === ')') brackets.pop()
+
+          // Types are skipped whole below, so a brace seen here opens a
+          // destructuring pattern. Its colon renames a property (`{ a: b }`)
+          // or opens a nested pattern (`{ a: { b } }`): the names come after it
+          // and the key before it is not one.
+          if (ch === ':' && brackets.at(-1) === '{') {
+            result = result.replace(/(?:[$\w]+|'[^']*'|"[^"]*"|\[[^\]]*\])\s*$/, '')
+            i++
+            continue
+          }
 
           // Found a type annotation
           if (ch === ':') {

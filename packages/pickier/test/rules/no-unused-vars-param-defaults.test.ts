@@ -29,3 +29,13 @@ test('a function type after a default does not swallow the next parameter\'s typ
   expect(unused('export function t(db: number, mode: \'a\' | \'b\' = \'a\', before?: (i: number) => void, tally?: Record<string, number>): number {\n  before?.(1)\n  return db + (mode ? 1 : 0) + (tally ? 1 : 0)\n}')).toEqual([])
   expect(unused('export function u(fn: (x: number) => string, map?: Map<string, number>): number {\n  return map?.size ?? fn(1).length\n}')).toEqual([])
 })
+
+test('a property key in a destructured parameter is not a name', () => {
+  for (const source of [
+    'export const a = ({ wait = sleep, on: { retry = sleep } }) => wait + retry',
+    'export function b({ size: width, \'data-id\': id }: { \'size\': number, \'data-id\': string }): string {\n  return id + width\n}',
+    'export function c([{ row: [first] }]: Row[], next: { row: number }): number {\n  return first + next.row\n}',
+  ]) expect(unused(source)).toEqual([])
+  expect(unused('export const d = ({ used: { a, b } }) => a')).toEqual(['b'])
+  expect(unused('export function e({ size: width }: { size: number }): number {\n  return 1\n}')).toEqual(['width'])
+})
