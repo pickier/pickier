@@ -323,7 +323,8 @@ export const noDuplicateClassRule: RuleModule = {
 /** Where an element sits among `@if` / `@unless` branches: each enclosing block and the branch taken in it. */
 type BranchPath = ReadonlyArray<readonly [block: number, branch: number]>
 
-const BRANCH_DIRECTIVE_RE = /(?<![\w@])@(if|unless|elseif|else|endif|endunless)\b/g
+// A closing directive may touch the text before it: `@if(locked)disabled@endif`.
+const BRANCH_DIRECTIVE_RE = /(?<!@)@(elseif|else|endif|endunless)\b|(?<![\w@])@(if|unless)\b/g
 
 /**
  * The branch path at every point a directive changes it, in source order. An `@if` (or `@unless`)
@@ -335,7 +336,7 @@ function directiveBranches(content: string): Array<{ pos: number, path: BranchPa
   const stack: Array<[number, number]> = []
   let blocks = 0
   for (const match of content.matchAll(BRANCH_DIRECTIVE_RE)) {
-    const name = match[1]
+    const name = match[1] ?? match[2]
     if (name === 'if' || name === 'unless')
       stack.push([blocks++, 0])
     else if (name === 'elseif' || name === 'else') {

@@ -95,6 +95,9 @@ describe('stx a11y, security, and template hygiene rules', () => {
     const branches = '@if(onPage)\n<button id="tab"></button>\n@elseif(other)\n<span id="tab"></span>\n@else\n<a id="tab"></a>\n@endif\n'
     expect(noDuplicateIdRule.check(branches, ctx)).toHaveLength(0)
 
+    const inline = '@if(choices)\n<select id="tab" @if(locked)disabled@endif></select>\n@else\n<input id="tab" @if(locked)readonly@endif>\n@endif\n'
+    expect(noDuplicateIdRule.check(inline, ctx)).toHaveLength(0)
+
     const unless = '@unless(x)\n<p id="note"></p>\n@else\n<p id="note"></p>\n@endunless\n'
     expect(noDuplicateIdRule.check(unless, ctx)).toHaveLength(0)
 
