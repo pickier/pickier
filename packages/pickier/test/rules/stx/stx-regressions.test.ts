@@ -1,12 +1,21 @@
 import { describe, expect, it } from 'bun:test'
 import { defaultConfig } from '../../../src/config'
 import { parseStx } from '../../../src/rules/stx/_parser'
+import { mustacheInterpolationSpacingRule } from '../../../src/rules/stx/template-formatting'
 import { noInlineDomAccessRule } from '../../../src/rules/stx/reactivity'
 import { noUnusedScriptImportsRule, scriptQuotesRule } from '../../../src/rules/stx/script-blocks'
 
 const ctx = { filePath: 'page.stx', config: defaultConfig }
 
 describe('STX parser & script rule regressions', () => {
+  it('a template comment is not output, and nothing inside it is read as markup', () => {
+    const src = '{{-- The reader\'s {{ name }} goes in <b>bold --}}\n<p>{{ name }}</p>\n'
+    const parsed = parseStx(src)
+    expect(parsed.mustaches.map(mustache => mustache.inner)).toEqual([' name '])
+    expect(parsed.tokens.filter(token => token.kind === 'open').map(token => token.tagName)).toEqual(['p'])
+    expect(mustacheInterpolationSpacingRule.fix!(src, ctx)).toBe(src)
+  })
+
   it('HTML quoted attributes do not treat trailing backslash as quote escape', () => {
     const parsed = parseStx('<input placeholder="C:\\" /><div id="ok">hi</div>')
     const div = parsed.tokens.find(t => t.tagName === 'div')

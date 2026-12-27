@@ -396,6 +396,15 @@ function parseStxUncached(source: string): ParsedStx {
   while (i < len) {
     const ch = source.charCodeAt(i)
 
+    // Template comment `{{-- ... --}}`: never output, whatever it contains
+    if (ch === 123 && source.startsWith('{{--', i)) {
+      const end = source.indexOf('--}}', i + 4)
+      if (end !== -1) {
+        i = end + 4
+        continue
+      }
+    }
+
     // Mustache interpolation in text content (outside pre/raw)
     if (ch === 123 && preDepth === 0) { // '{'
       if (source.charCodeAt(i + 1) === 123 && source.charCodeAt(i + 2) !== 123) {
