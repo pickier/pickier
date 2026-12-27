@@ -1,3 +1,14 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.4.4...v0.4.5)
+
+## 🐛 Bug Fixes
+
+- **stx**: see @if when it touches the text before it ([915fe4e](https://github.com/pickier/pickier/commit/915fe4e)) _(by Chris)_
+- **stx**: see @endif when it touches the text before it ([aa82494](https://github.com/pickier/pickier/commit/aa82494)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.4.3...v0.4.4)
 
 ## 🐛 Bug Fixes
