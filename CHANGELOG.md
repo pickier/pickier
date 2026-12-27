@@ -1,3 +1,13 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.4.3...v0.4.4)
+
+## 🐛 Bug Fixes
+
+- **no-unused-vars**: read past keys in destructured parameters ([36f7db1](https://github.com/pickier/pickier/commit/36f7db1)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.4.2...v0.4.3)
 
 ## 🐛 Bug Fixes
