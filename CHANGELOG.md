@@ -1,3 +1,13 @@
+[Compare changes](https://github.com/pickier/pickier/compare/v0.4.5...v0.4.6)
+
+## 🐛 Bug Fixes
+
+- **stx**: leave template comments alone ([5639aa0](https://github.com/pickier/pickier/commit/5639aa0)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/pickier/pickier/compare/v0.4.4...v0.4.5)
 
 ## 🐛 Bug Fixes
