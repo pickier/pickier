@@ -85,8 +85,8 @@
     "@stacksjs/ts-spell-check": "^0.1.1"
   },
   "devDependencies": {
-    "@stacksjs/stx": "^0.2.1025",
-    "bunfig": "^0.15.21",
+    "@stacksjs/stx": "^0.2.1122",
+    "bunfig": "^0.15.23",
     "very-happy-dom": "^0.4.2"
   }
 }
